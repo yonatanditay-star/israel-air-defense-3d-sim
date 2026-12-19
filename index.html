@@ -1,0 +1,742 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ПВО / ПРО Израиля — Интерактивная 3D-визуализация эшелонов</title>
+  <link rel="stylesheet" href="styles.css?v=20261217ay" />
+</head>
+<body>
+  <div class="viewport">
+    <canvas id="scene3d"></canvas>
+
+    <!-- Кнопка возврата HUD в режиме чистого экрана (клавиша H) -->
+    <button class="restore-hud-btn" id="btnRestoreHud" style="display: none;" title="Показать интерфейс (клавиша H)">
+      Показать интерфейс <kbd>H</kbd>
+    </button>
+
+    <!-- Тост-уведомления критических событий (видны даже при свёрнутой правой панели) -->
+    <div class="toast-stack" id="toastStack"></div>
+
+    <!-- Кнопки сворачивания/разворачивания левой и правой панелей -->
+    <button class="panel-collapse-tab panel-collapse-left" id="btnCollapseLeft" title="Свернуть/развернуть левую панель">‹</button>
+    <button class="panel-collapse-tab panel-collapse-right" id="btnCollapseRight" title="Свернуть/развернуть правую панель">›</button>
+
+    <!-- Верхняя тактическая панель -->
+    <header class="hud-top">
+      <div class="brand">
+        <div class="brand-emblem">
+          <span class="brand-dot"></span>
+        </div>
+        <div class="brand-text">
+          <div class="brand-title-row">
+            <h1>ПВО / ПРО ИЗРАИЛЯ</h1>
+            <span class="brand-tag">3D LIVE</span>
+          </div>
+          <p class="subtitle">Симулятор эшелонированной ПРО</p>
+        </div>
+      </div>
+
+      <div class="toolbar-groups">
+        <div class="control-group layers-dropdown-wrap" role="group" aria-label="Слои отображения">
+          <div class="layers-drawer" id="layersDropdown">
+            <button class="cam-btn icon-toggle active" id="btnMapStyle" title="Переключить стиль карты (Спутник / Тактическая)">Спутник</button>
+            <button class="cam-btn icon-toggle active" id="btnAtmosphere" title="Показать/скрыть реалистичную 1:1 атмосферу Земли">Атмосфера</button>
+            <button class="cam-btn icon-toggle active" id="btnClouds" title="Показать/скрыть пышные 3D-облака">Облака</button>
+            <button class="cam-btn icon-toggle active" id="btnTerrain3D" title="Показать/скрыть 3D-рельеф гор Израиля">3D-горы</button>
+            <button class="cam-btn icon-toggle active" id="btnBorders" title="Показать/скрыть границы стран по рельефу">Границы</button>
+            <button class="cam-btn icon-toggle" id="btnDomes" title="Показать/скрыть визуальные 3D-купола ПВО">Купола</button>
+            <button class="cam-btn icon-toggle" id="btnTrails" title="Показать/скрыть шлейфы траекторий (клавиша T)">Шлейфы</button>
+            <button class="cam-btn icon-toggle active" id="btnDots" title="Показать/скрыть маркеры целей">Точки</button>
+            <button class="cam-btn icon-toggle" id="btnLabels" title="Показать/скрыть подписи на карте">Подписи</button>
+          </div>
+          <button class="cam-btn icon-toggle" id="btnLayersMenu" title="Выдвинуть слои влево в верхнюю панель">‹ Слои</button>
+        </div>
+
+        <div class="control-group" role="group" aria-label="Камера">
+          <span class="group-label">ВИД</span>
+          <button class="cam-btn active" data-preset="iso" title="Стандартный 3D-ракурс над Израилем (клавиша 1)">Обзор</button>
+          <button class="cam-btn" data-preset="top" title="Тактический вид карты строго сверху (клавиша 2)">Сверху</button>
+        </div>
+
+        <div class="control-group" role="group" aria-label="Инструменты">
+          <button class="cam-btn icon-toggle active" id="btnSound" title="Включить/выключить звук двигателей и взрывов">Звук</button>
+          <button class="cam-btn icon-toggle" id="btnTrailer" title="Запустить кинематографичный 3D-трейлер всех систем ПВО">Трейлер</button>
+          <button class="cam-btn icon-toggle" id="btnToggleHud" title="Скрыть/показать боковые панели для чистого обзора неба (клавиша H)">Чистый экран</button>
+          <button class="cam-btn icon-toggle" id="btnOpenMenu" title="Открыть стартовое меню, шаблон и настройки КПД ПВО">Меню</button>
+          <button class="cam-btn icon-toggle" id="btnHelp" title="Краткая инструкция и горячие клавиши">Справка</button>
+        </div>
+      </div>
+    </header>
+
+    <!-- Левая панель: командный центр (ПВО / ПУ угроз / Сценарии) -->
+    <aside class="hud-panel hud-left">
+      <nav class="left-tabs" role="tablist" aria-label="Разделы управления">
+        <button class="left-tab active" data-left-tab="defense" role="tab" aria-selected="true">
+          <span>ПВО</span>
+          <span class="tab-count" id="tabDefCount">0/0</span>
+        </button>
+        <button class="left-tab" data-left-tab="launchers" role="tab" aria-selected="false">
+          <span>ПУ угроз</span>
+          <span class="tab-count" id="tabPuCount">0</span>
+        </button>
+        <button class="left-tab" data-left-tab="scenarios" role="tab" aria-selected="false" style="display: none;">
+          <span>Сценарии</span>
+        </button>
+      </nav>
+
+      <!-- ВКЛАДКА 1: ЭШЕЛОНЫ ЗАЩИТЫ (список ↔ гармоничная карточка выбранной ПВО) -->
+      <section class="left-tab-pane active" id="tabDefense">
+        <!-- Режим списка эшелонов -->
+        <div class="defense-list-view" id="defenseListView">
+          <div class="template-card" id="templateCard">
+            <div class="template-card-head">
+              <svg class="tpl-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <circle cx="12" cy="12" r="9" />
+                <circle cx="12" cy="12" r="4" />
+                <line x1="12" y1="3" x2="12" y2="12" />
+                <line x1="12" y1="12" x2="18.4" y2="8.2" />
+              </svg>
+              <div class="template-card-title">Базовый шаблон карты</div>
+            </div>
+            <div class="template-items">
+              <div class="template-row">
+                <svg class="tpl-row-svg" viewBox="0 0 24 24" fill="none" stroke="#38bdf8" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M12 3l7 3v5c0 4.5-3 8.3-7 10-4-1.7-7-5.5-7-10V6l7-3z" />
+                  <path d="M9.5 12l1.8 1.8L15 10" />
+                </svg>
+                <div>
+                  <div class="tpl-row-title">4 батареи ПВО (Тель-Авив)</div>
+                  <div class="tpl-row-sub">Железный купол · Праща Давида · Хец-2 · Хец-3</div>
+                </div>
+              </div>
+              <div class="template-row">
+                <svg class="tpl-row-svg" viewBox="0 0 24 24" fill="none" stroke="#f59e0b" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <circle cx="12" cy="12" r="7" />
+                  <line x1="12" y1="2" x2="12" y2="6" />
+                  <line x1="12" y1="18" x2="12" y2="22" />
+                  <line x1="2" y1="12" x2="6" y2="12" />
+                  <line x1="18" y1="12" x2="22" y2="12" />
+                </svg>
+                <div>
+                  <div class="tpl-row-title">5 пусковых точек угроз</div>
+                  <div class="tpl-row-sub">БПЛА · РСЗО «Град» · Сумар · Гадр · Шахаб-3</div>
+                </div>
+              </div>
+            </div>
+            <button class="template-load-btn" id="btnLoadTemplate">
+              <svg class="tpl-btn-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polyline points="8 17 12 21 16 17" />
+                <line x1="12" y1="12" x2="12" y2="21" />
+                <path d="M20.88 18.09A5 5 0 0 0 18 9h-1.26A8 8 0 1 0 3 16.29" />
+              </svg>
+              <span>Развернуть шаблон на карте</span>
+            </button>
+          </div>
+          <div class="sub-toolbar">
+            <button class="tool-pill tool-pill-primary" id="btnAddDefense" title="Добавить новую батарею ПВО в любую точку карты">
+              + Поставить ПВО
+            </button>
+            <button class="tool-pill map-pin-toggle" id="btnMarkBatteries" title="Показать/скрыть яркие тактические метки всех батарей ПВО на карте">
+              <svg class="pill-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M12 21s-6-5.3-6-10a6 6 0 1 1 12 0c0 4.7-6 10-6 10z" />
+                <circle cx="12" cy="11" r="2.2" />
+              </svg>
+              <span id="btnMarkBatteriesLabel">Метки ПВО: ВЫКЛ</span>
+            </button>
+            <button class="tool-pill" id="btnToggleAllDef" title="Быстро включить или выключить все батареи ПВО">
+              Выкл все
+            </button>
+          </div>
+
+          <!-- Выпадающий выбор типа ПВО -->
+          <div class="add-defense-picker" id="addDefensePicker" style="display: none;">
+            <div class="picker-title" id="pickerHint">Выберите комплекс и кликните на карте:</div>
+            <div class="picker-grid">
+              <button class="picker-btn" data-place-type="iron-dome" style="--p-c: #38bdf8">Железный купол</button>
+              <button class="picker-btn" data-place-type="davids-sling" style="--p-c: #a78bfa">Праща Давида</button>
+              <button class="picker-btn" data-place-type="arrow-2" style="--p-c: #f59e0b">Хец-2</button>
+              <button class="picker-btn" data-place-type="arrow-3" style="--p-c: #fb7185">Хец-3</button>
+            </div>
+            <button class="mini-btn picker-cancel" id="btnCancelPlace" style="display: none;">✕ Отменить установку (ESC)</button>
+          </div>
+
+          <div class="layer-list" id="layerList"></div>
+
+          <div class="panel-footnote">
+            Нажмите на любой комплекс для карточки ТТХ, перехода камеры и быстрого теста.
+          </div>
+        </div>
+
+        <!-- Режим выбранной системы ПВО (открывается гармонично при клике по комплексу) -->
+        <div class="defense-detail-view" id="defenseDetailView" style="display: none;">
+          <div class="detail-topbar">
+            <button class="back-btn" id="btnDefenseBack" title="Вернуться к списку всех эшелонов ПВО">
+              ← Все эшелоны
+            </button>
+            <label class="detail-status-switch" title="Включить или отключить эту батарею ПВО">
+              <span id="detailStatusText">Активна</span>
+              <input type="checkbox" class="layer-toggle" id="detailStatusToggle" />
+            </label>
+          </div>
+          <div class="defense-detail-body" id="defenseDetailBody"></div>
+          <div class="detail-nav-footer">
+            <button class="mini-btn" id="btnDefPrev">‹ Предыдущий</button>
+            <span class="detail-nav-pos" id="detailNavPos">1 / 4</span>
+            <button class="mini-btn" id="btnDefNext">Следующий ›</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- ВКЛАДКА 2: ПУСКОВЫЕ УСТАНОВКИ УГРОЗ (единый стиль с вкладкой ПВО) -->
+      <section class="left-tab-pane" id="tabLaunchers">
+        <div class="sub-toolbar">
+          <button class="tool-pill tool-pill-primary" id="btnAddThreat" title="Поставить новую пусковую установку угроз в любую точку карты">
+            + Поставить ПУ
+          </button>
+          <button class="tool-pill map-pin-toggle" id="btnMarkThreatLaunchers" title="Показать/скрыть яркие тактические метки всех ПУ угроз на карте">
+            <svg class="pill-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="7" />
+              <line x1="12" y1="2" x2="12" y2="6" />
+              <line x1="12" y1="18" x2="12" y2="22" />
+              <line x1="2" y1="12" x2="6" y2="12" />
+              <line x1="18" y1="12" x2="22" y2="12" />
+            </svg>
+            <span id="btnMarkThreatLaunchersLabel">Метки ПУ: ВЫКЛ</span>
+          </button>
+        </div>
+
+        <!-- Выпадающий выбор типа ПУ угроз (точно как выбор комплекса ПВО) -->
+        <div class="add-defense-picker" id="addThreatPicker" style="display: none;">
+          <div class="picker-title">Выберите тип ПУ и кликните на карте:</div>
+          <div class="picker-grid">
+            <button class="picker-btn" data-place-threat="drone" style="--p-c: #00f5d4" title="БПЛА (дальность 15–2000 км)">БПЛА «Шахед»</button>
+            <button class="picker-btn" data-place-threat="rocket" style="--p-c: #38bdf8" title="РСЗО (дальность 4–70 км)">РСЗО «Град»</button>
+            <button class="picker-btn" data-place-threat="cruise" style="--p-c: #a78bfa" title="Крылатая ракета (50–2500 км)">Крылатая «Сумар»</button>
+            <button class="picker-btn" data-place-threat="ballisticMid" style="--p-c: #f59e0b" title="БР «Гадр» (300–1600 км)">БР «Гадр»</button>
+            <button class="picker-btn" data-place-threat="ballisticSpace" style="--p-c: #fb7185; grid-column: 1 / -1;" title="БР «Шахаб-3» (500–2000 км)">БР «Шахаб-3» (космос)</button>
+          </div>
+          <button class="mini-btn picker-cancel" id="btnCancelPlaceThreat" style="display: none;">✕ Отменить установку (ESC)</button>
+        </div>
+
+        <div class="launcher-editor-list" id="launcherEditorList"></div>
+
+        <div class="panel-footnote">
+          Нажмите на любую установку для карточки ТТХ, перехода камеры, переноса, смены цели или пуска.
+        </div>
+      </section>
+
+      <!-- ВКЛАДКА 3: ГОТОВЫЕ БОЕВЫЕ СЦЕНАРИИ И УПРАВЛЕНИЕ -->
+      <section class="left-tab-pane" id="tabScenarios">
+        <div class="scenarios-scroll">
+          <div class="section-caption">БОЕВЫЕ СЦЕНАРИИ (АККОРДЕОН)</div>
+
+          <div class="scenario-accordion" data-scenario-item="sync-april-2024" style="--sc-c: #a78bfa">
+            <button class="scenario-acc-head" type="button">
+              <span class="scenario-title">1. Синхронный удар</span>
+              <span class="scenario-tag">Апр. 2024</span>
+            </button>
+            <div class="scenario-acc-body">
+              <div class="scenario-desc">Горячий старт: 14 БПЛА + 6 КР со сменой курса + 7 Гадр и 5 Шахаб-3 входят в зону ПВО одновременно. Хец-3 &gt;100 км (БК 16), Праща без БПЛА (БК 20), ЖК закрывает дроны.</div>
+              <button class="scenario-launch-btn" data-scenario="sync-april-2024">Запустить сценарий</button>
+            </div>
+          </div>
+
+          <div class="scenario-accordion" data-scenario-item="ballistic-oct-2024" style="--sc-c: #fb7185">
+            <button class="scenario-acc-head" type="button">
+              <span class="scenario-title">2. Баллистическая перегрузка</span>
+              <span class="scenario-tag">Окт. 2024</span>
+            </button>
+            <div class="scenario-acc-body">
+              <div class="scenario-desc">10 Шахаб-3 + 12 Гадр веером из 3 точек Ирана. 2 батареи Хец-3 (лимит 10 ракет) → экстренный Handoff на Пращу Давида (25–50 км). ЖК не задействован.</div>
+              <button class="scenario-launch-btn" data-scenario="ballistic-oct-2024">Запустить сценарий</button>
+            </div>
+          </div>
+
+          <div class="scenario-accordion" data-scenario-item="two-fronts-2024" style="--sc-c: #f59e0b">
+            <button class="scenario-acc-head" type="button">
+              <span class="scenario-title">3. Два фронта одновременно</span>
+              <span class="scenario-tag">Осень 2024</span>
+            </button>
+            <div class="scenario-acc-body">
+              <div class="scenario-desc">Восток: 4 Гадр, 2 Шахаб-3, 4 КР. Север: 25 РСЗО (11 пустых в море/поле фильтруются ЖК, лимит БК 18) + 4 скрытных БПЛА за радиогоризонтом.</div>
+              <button class="scenario-launch-btn" data-scenario="two-fronts-2024">Запустить сценарий</button>
+            </div>
+          </div>
+
+          <div class="scenario-accordion" data-scenario-item="northern-barrage" style="--sc-c: #38bdf8">
+            <button class="scenario-acc-head" type="button">
+              <span class="scenario-title">Атака Хезболлы · Север</span>
+              <span class="scenario-tag">Юж. Ливан</span>
+            </button>
+            <div class="scenario-acc-body">
+              <div class="scenario-desc">9× РСЗО «Град» и 5× БПЛА из случайных точек Южного Ливана по городам севера Израиля (Хайфа, Нагария, Кармиэль, Цфат, Кирьят-Шмона).</div>
+              <button class="scenario-launch-btn" data-scenario="northern-barrage">Запустить сценарий</button>
+            </div>
+          </div>
+
+          <div class="scenario-accordion" data-scenario-item="bmc-handoff" style="--sc-c: #00f5d4">
+            <button class="scenario-acc-head" type="button">
+              <span class="scenario-title">Тест передачи (BMC)</span>
+              <span class="scenario-tag">Эшелоны</span>
+            </button>
+            <div class="scenario-acc-body">
+              <div class="scenario-desc">Отключает «Хец-3» и запускает «Шахаб-3» — перехват автоматически передаётся на «Хец-2» / «Пращу Давида».</div>
+              <button class="scenario-launch-btn" data-scenario="bmc-handoff">Запустить сценарий</button>
+            </div>
+          </div>
+
+          <div class="section-caption" style="margin-top: 6px;">БЫСТРЫЕ ДЕЙСТВИЯ</div>
+          <div class="quick-actions-grid">
+            <button class="tool-pill" id="btnResetScene">Очистить небо</button>
+            <button class="tool-pill" id="btnResetStats">Сброс счётчика</button>
+          </div>
+
+          <div class="section-caption" style="margin-top: 6px;">УПРАВЛЕНИЕ И КЛАВИШИ</div>
+          <div class="controls-hint">
+            <div class="hint-row"><kbd>WASD</kbd><span>полёт</span><kbd>Q</kbd><kbd>E</kbd><span>высота</span></div>
+            <div class="hint-row"><kbd>ЛКМ</kbd><span>вращение</span><kbd>ПКМ</kbd><span>сдвиг</span><kbd>Колесо</kbd><span>зум</span></div>
+            <div class="hint-row"><kbd>Space</kbd><span>пауза</span><kbd>H</kbd><span>чистый экран</span></div>
+            <div class="hint-row"><kbd>T</kbd><span>шлейфы</span><kbd>ESC</kbd><span>отмена</span></div>
+          </div>
+        </div>
+      </section>
+    </aside>
+
+    <!-- Правая панель: боевая сводка, живой радар, слежение и журнал боя -->
+    <aside class="hud-panel hud-right">
+      <!-- Эстетичная боевая сводка текущей симуляции -->
+      <div class="sim-history-card">
+        <div class="sim-history-head">
+          <span class="sim-history-title">БОЕВАЯ СВОДКА</span>
+          <button class="mini-btn" id="btnResetStatsInline" title="Сбросить показатели боевой сводки">Сброс</button>
+        </div>
+        <div class="sim-history-grid">
+          <div class="sh-cell">
+            <span class="sh-label">Запущено</span>
+            <span class="sh-val" id="statLaunched">0</span>
+          </div>
+          <div class="sh-cell">
+            <span class="sh-label">Перехватчиков</span>
+            <span class="sh-val accent-eff" id="statInterceptors">0</span>
+          </div>
+          <div class="sh-cell">
+            <span class="sh-label">Попаданий</span>
+            <span class="sh-val accent-ok" id="statIntercepted">0</span>
+          </div>
+          <div class="sh-cell">
+            <span class="sh-label">Прорывов</span>
+            <span class="sh-val accent-warn" id="statMissed">0</span>
+          </div>
+          <div class="sh-cell">
+            <span class="sh-label">КПД ПВО</span>
+            <span class="sh-val accent-ok" id="statEfficiency">—</span>
+          </div>
+          <div class="sh-cell">
+            <span class="sh-label">Шанс прорыва</span>
+            <span class="sh-val accent-warn" id="statBreakthrough">—</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="active-targets-box">
+        <div class="panel-header">
+          <div class="panel-title-with-badge">
+            <h2>В воздухе</h2>
+            <button class="targets-live-btn" id="btnActiveTargetsCount" title="Количество существующих сейчас целей в воздухе — кликните для слежения">
+              Целей: <span id="activeCountBadge">0</span>
+            </button>
+          </div>
+          <button class="mini-btn" id="btnClearSkyQuick" title="Очистить все ракеты и шлейфы">Очистить</button>
+        </div>
+        <div class="active-targets-list" id="activeTargetsList">
+          <div class="log-empty">Запустите любую угрозу внизу — здесь появится список для слежения и телеметрии</div>
+        </div>
+      </div>
+
+      <!-- Живая карточка телеметрии выбранной цели / перехватчика -->
+      <div class="spec-card" id="specCard" style="display: none;"></div>
+
+      <!-- Компактные переключатели камеры наблюдения -->
+      <div class="camera-assist-row">
+        <button class="assist-btn" id="btnSlowMo" title="Перенос на смотровую точку и авто-замедление в момент перехвата">
+          Авто-замедление
+        </button>
+        <button class="assist-btn" id="btnAutoFly" title="Автоматически переносить камеру к ПУ при каждом запуске">
+          Автоподлёт к ПУ
+        </button>
+      </div>
+
+      <div class="telemetry-box">
+        <div class="panel-header">
+          <h2>Журнал боя</h2>
+          <button class="mini-btn" id="btnClearLog">Очистить</button>
+        </div>
+        <div class="telemetry-log" id="telemetryLog">
+          <div class="log-empty">Нажмите кнопку пуска на нижней панели, чтобы наблюдать работу ПВО в реальном времени.</div>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Нижняя панель симуляции угроз и скорости времени -->
+    <footer class="hud-bottom">
+      <!-- Тонкий прогресс-бар активного сценария (появляется вместо ручного спавна в режиме сценария) -->
+      <div class="scenario-progress-strip" id="scenarioProgressStrip" style="display: none;">
+        <div class="sp-top">
+          <span class="sp-name" id="spName">СЦЕНАРИЙ</span>
+          <span class="sp-meta" id="spMeta">0%</span>
+          <button class="mini-btn" id="btnExitScenario">Выйти в песочницу</button>
+        </div>
+        <div class="sp-track"><div class="sp-fill" id="spFill" style="width: 0%;"></div></div>
+      </div>
+
+      <div class="dock-row dock-row-spawn">
+        <div class="dock-section">
+          <span class="dock-label">ПУСК УГРОЗ</span>
+          <div class="sim-buttons">
+            <div class="threat-split" style="--btn-c: #00f5d4">
+              <button class="sim-btn" data-threat="drone" style="--btn-c: #00f5d4" title="Запустить ударный БПЛА Shahed-136">
+                <span class="threat-dot"></span>БПЛА
+              </button>
+              <button class="add-pu-btn" data-place-threat="drone" title="Поставить новую пусковую точку БПЛА Shahed-136 на карте">
+                +<span data-count="drone">0</span>
+              </button>
+            </div>
+
+            <div class="threat-split" style="--btn-c: #38bdf8">
+              <button class="sim-btn" data-threat="rocket" style="--btn-c: #38bdf8" title="Выпустить ракету РСЗО БМ-21 «Град»">
+                <span class="threat-dot"></span>РСЗО
+              </button>
+              <button class="add-pu-btn" data-place-threat="rocket" title="Поставить новую установку РСЗО БМ-21 «Град» на карте">
+                +<span data-count="rocket">0</span>
+              </button>
+            </div>
+
+            <div class="threat-split" style="--btn-c: #a78bfa">
+              <button class="sim-btn" data-threat="cruise" style="--btn-c: #a78bfa" title="Запустить крылатую ракету «Сумар»">
+                <span class="threat-dot"></span>Крылатая
+              </button>
+              <button class="add-pu-btn" data-place-threat="cruise" title="Поставить новую пусковую точку крылатой ракеты «Сумар»">
+                +<span data-count="cruise">0</span>
+              </button>
+            </div>
+
+            <div class="threat-split" style="--btn-c: #f59e0b">
+              <button class="sim-btn" data-threat="ballisticMid" style="--btn-c: #f59e0b" title="Запустить атмосферную баллистическую ракету «Гадр»">
+                <span class="threat-dot"></span>Гадр
+              </button>
+              <button class="add-pu-btn" data-place-threat="ballisticMid" title="Поставить новую ПУ «Гадр» на карте">
+                +<span data-count="ballisticMid">0</span>
+              </button>
+            </div>
+
+            <div class="threat-split" style="--btn-c: #fb7185">
+              <button class="sim-btn" data-threat="ballisticSpace" style="--btn-c: #fb7185" title="Запустить космическую баллистическую ракету «Шахаб-3»">
+                <span class="threat-dot"></span>Шахаб-3
+              </button>
+              <button class="add-pu-btn" data-place-threat="ballisticSpace" title="Поставить новую ПУ «Шахаб-3» на карте">
+                +<span data-count="ballisticSpace">0</span>
+              </button>
+            </div>
+
+            <button class="sim-btn primary-salvo" id="btnSalvo" title="Запустить комбинированный залп всех типов угроз одновременно">
+              Залп всех
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <div class="dock-row">
+        <div class="dock-section">
+          <span class="dock-label">ЗАЛП</span>
+          <div class="salvo-mult" role="group" aria-label="Количество ракет в залпе" title="Множитель количества ракет при пуске">
+            <button class="mult-btn active" data-launch-mult="1" title="Запускать по 1 ракете">×1</button>
+            <button class="mult-btn" data-launch-mult="2" title="Запускать залпом по 2 ракеты">×2</button>
+            <button class="mult-btn" data-launch-mult="3" title="Запускать залпом по 3 ракеты">×3</button>
+            <button class="mult-btn" data-launch-mult="5" title="Запускать залпом по 5 ракет">×5</button>
+          </div>
+        </div>
+
+        <span class="dock-divider"></span>
+
+        <div class="dock-section">
+          <span class="dock-label">ВРЕМЯ</span>
+          <div class="time-segmented" role="group" aria-label="Скорость симуляции">
+            <button class="time-btn" data-timescale="0" title="Пауза симуляции (клавиша Space)">⏸</button>
+            <button class="time-btn time-slow" data-timescale="0.1" title="Замедление времени ×0.1">0.1×</button>
+            <button class="time-btn time-slow" data-timescale="0.5" title="Замедление времени ×0.5">0.5×</button>
+            <button class="time-btn active" data-timescale="1" title="Реальная физическая скорость">1×</button>
+            <button class="time-btn" data-timescale="5" title="Ускорение времени ×5">5×</button>
+            <button class="time-btn" data-timescale="10" title="Ускорение времени ×10">10×</button>
+            <button class="time-btn" data-timescale="50" title="Ускорение времени ×50">50×</button>
+            <button class="time-btn" data-timescale="100" title="Ускорение времени ×100">100×</button>
+          </div>
+        </div>
+      </div>
+    </footer>
+
+    <!-- Плашка-подсказка в режиме размещения ПВО / ПУ / цели на карте -->
+    <div class="placement-banner" id="placementBanner" style="display: none;">
+      <span id="placementBannerText">📍 Кликните на карте, чтобы развернуть ПВО</span>
+      <button class="mini-btn" id="btnBannerCancel">Отмена (ESC)</button>
+    </div>
+
+    <!-- Кинематографичный оверлей режима «Трейлер» (English) -->
+    <div class="trailer-overlay" id="trailerOverlay" style="display: none;">
+      <div class="trailer-fade" id="trailerFade"></div>
+      <div class="trailer-loader" id="trailerLoader" style="display: none;">
+        <div class="trailer-loader-card">
+          <div class="trailer-loader-title">ПОДГОТОВКА ТРЕЙЛЕРА · ЗАГРУЗКА КАРТЫ</div>
+          <div class="trailer-loader-track"><div class="trailer-loader-fill" id="trailerLoaderFill" style="width: 0%;"></div></div>
+          <div class="trailer-loader-pct" id="trailerLoaderPct">0%</div>
+        </div>
+      </div>
+      <div class="trailer-bar trailer-bar-top">
+        <span class="trailer-badge">● CINEMA TRAILER</span>
+        <span class="trailer-caption" id="trailerCaption">ISRAEL AIR &amp; MISSILE DEFENSE · 3D</span>
+        <div class="trailer-controls">
+          <button class="mini-btn trailer-nav-btn" id="btnTrailerPrev" title="Previous chapter">⏮</button>
+          <div class="trailer-chapters" id="trailerChapters">
+            <button class="trailer-ch-btn" data-ch="0" title="Chapter I: Shahed-136 UAV">I</button>
+            <button class="trailer-ch-btn" data-ch="1" title="Chapter II: BM-21 Grad MLRS">II</button>
+            <button class="trailer-ch-btn" data-ch="2" title="Chapter III: Soumar Cruise">III</button>
+            <button class="trailer-ch-btn" data-ch="3" title="Chapter IV: Ghadr vs Arrow-2">IV</button>
+            <button class="trailer-ch-btn" data-ch="4" title="Chapter V: Shahab-3 vs Arrow-3">V</button>
+            <button class="trailer-ch-btn" data-ch="5" title="Chapter VI: Space Intercept Finale">VI</button>
+          </div>
+          <button class="mini-btn trailer-nav-btn" id="btnTrailerNext" title="Next chapter">⏭</button>
+          <div class="trailer-speeds">
+            <button class="trailer-spd-btn active" data-tspd="1" title="Normal trailer speed">1×</button>
+            <button class="trailer-spd-btn" data-tspd="2" title="2× trailer speed">2×</button>
+            <button class="trailer-spd-btn" data-tspd="4" title="4× trailer speed">4×</button>
+          </div>
+          <button class="mini-btn" id="btnStopTrailer">⏹ Exit</button>
+        </div>
+      </div>
+      <div class="trailer-bar trailer-bar-bottom">
+        <div class="trailer-hud" id="trailerHud">
+          <div class="trailer-metric">
+            <span class="tm-label">OBJECT</span>
+            <span class="tm-val" id="tmName">—</span>
+          </div>
+          <div class="trailer-metric">
+            <span class="tm-label">SPEED</span>
+            <span class="tm-val tm-cyan" id="tmSpeed">—</span>
+          </div>
+          <div class="trailer-metric">
+            <span class="tm-label">ALTITUDE</span>
+            <span class="tm-val tm-amber" id="tmAlt">—</span>
+          </div>
+          <div class="trailer-metric">
+            <span class="tm-label">⏱ IMPACT IN</span>
+            <span class="tm-val tm-gold" id="tmTti">—</span>
+          </div>
+          <div class="trailer-metric">
+            <span class="tm-label">RATE</span>
+            <span class="tm-val" id="tmRate" style="color: #34d399;">1×</span>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Стартовое меню при входе (F5): выбор шаблона и настройка КПД каждого эшелона ПВО -->
+    <div class="start-menu-overlay" id="startMenuOverlay">
+      <div class="start-menu-card">
+        <div class="sm-header">
+          <div class="sm-kicker">3D TACTICAL AIR DEFENSE SIMULATOR</div>
+          <h2>ПВО / ПРО Израиля</h2>
+          <p class="sm-sub">Выберите стартовую конфигурацию карты и настройте КПД (вероятность перехвата) каждого эшелона.</p>
+        </div>
+
+        <div class="sm-section-label">СТАРТОВАЯ КОНФИГУРАЦИЯ КАРТЫ</div>
+        <div class="sm-mode-grid">
+          <button type="button" class="sm-mode-card active" data-start-template="with">
+            <svg class="sm-icon" viewBox="0 0 24 24" fill="none" stroke="#38bdf8" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M12 3l7 3v5c0 4.5-3 8.3-7 10-4-1.7-7-5.5-7-10V6l7-3z" />
+              <path d="M9.5 12l1.8 1.8L15 10" />
+            </svg>
+            <div class="sm-mode-title">Загрузить шаблон ПВО + ПУ</div>
+            <div class="sm-mode-desc">4 батареи ПВО в Тель-Авиве и 5 базовых ПУ угроз готовы к пуску</div>
+          </button>
+
+          <button type="button" class="sm-mode-card" data-start-template="empty">
+            <svg class="sm-icon" viewBox="0 0 24 24" fill="none" stroke="#94a3b8" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="3" y="3" width="18" height="18" rx="3" />
+              <line x1="12" y1="8" x2="12" y2="16" />
+              <line x1="8" y1="12" x2="16" y2="12" />
+            </svg>
+            <div class="sm-mode-title">Чистая карта (без шаблона)</div>
+            <div class="sm-mode-desc">0 батарей и 0 ПУ — полная ручная расстановка на карте</div>
+          </button>
+        </div>
+
+        <div class="sm-section-label">БАЗОВЫЕ НАСТРОЙКИ ВИЗУАЛИЗАЦИИ (ЖИВОЕ ПРЕВЬЮ НА ФОНЕ)</div>
+        <div class="sm-vis-grid">
+          <label class="sm-vis-toggle active" id="smVisAtmoLabel">
+            <input type="checkbox" id="smToggleAtmo" checked />
+            <svg class="sm-vis-svg" viewBox="0 0 24 24" fill="none" stroke="#38bdf8" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="9" />
+              <path d="M3.6 9h16.8" />
+              <path d="M3.6 15h16.8" />
+              <path d="M12 3a13 13 0 0 1 0 18" />
+            </svg>
+            <div class="sm-vis-text">
+              <span class="sm-vis-title">Атмосфера 1:1</span>
+              <span class="sm-vis-sub">Слои 0–100 км и космос</span>
+            </div>
+            <span class="sm-vis-pill" id="smAtmoState">ВКЛ</span>
+          </label>
+
+          <label class="sm-vis-toggle active" id="smVisTerrainLabel">
+            <input type="checkbox" id="smToggleTerrain" checked />
+            <svg class="sm-vis-svg" viewBox="0 0 24 24" fill="none" stroke="#34d399" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M3 19l6-11 4 6 3-4 5 9H3z" />
+            </svg>
+            <div class="sm-vis-text">
+              <span class="sm-vis-title">3D-горы 1:1</span>
+              <span class="sm-vis-sub">Хермон, Кармель</span>
+            </div>
+            <span class="sm-vis-pill" id="smTerrainState">ВКЛ</span>
+          </label>
+
+          <label class="sm-vis-toggle active" id="smVisBordersLabel">
+            <input type="checkbox" id="smToggleBorders" checked />
+            <svg class="sm-vis-svg" viewBox="0 0 24 24" fill="none" stroke="#a78bfa" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M4 6l5-2 6 3 5-2v13l-5 2-6-3-5 2V6z" />
+              <line x1="9" y1="4" x2="9" y2="17" />
+              <line x1="15" y1="7" x2="15" y2="20" />
+            </svg>
+            <div class="sm-vis-text">
+              <span class="sm-vis-title">Границы</span>
+              <span class="sm-vis-sub">По 3D-рельефу</span>
+            </div>
+            <span class="sm-vis-pill" id="smBordersState">ВКЛ</span>
+          </label>
+
+          <label class="sm-vis-toggle active" id="smVisCloudsLabel">
+            <input type="checkbox" id="smToggleClouds" checked />
+            <svg class="sm-vis-svg" viewBox="0 0 24 24" fill="none" stroke="#e2e8f0" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M6.5 19h11a4 4 0 0 0 .9-7.9A5.5 5.5 0 0 0 7.8 9.2 3.8 3.8 0 0 0 6.5 19z" />
+            </svg>
+            <div class="sm-vis-text">
+              <span class="sm-vis-title">Облака 3D</span>
+              <span class="sm-vis-sub">Объёмные кучевые слои</span>
+            </div>
+            <span class="sm-vis-pill" id="smCloudsState">ВКЛ</span>
+          </label>
+        </div>
+
+        <div class="sm-section-label">КПД ПЕРЕХВАТА (ОБЩИЙ ИЛИ ПО КАЖДОМУ ЭШЕЛОНУ)</div>
+        <div class="sm-pk-list">
+          <div class="sm-pk-row sm-pk-master" style="--pk-c: #34d399">
+            <span class="sm-pk-name">Общий КПД (все ПВО)</span>
+            <input type="range" class="sm-pk-slider" id="smPkAll" min="0" max="100" value="93" />
+            <span class="sm-pk-val" id="smPkAllVal">93%</span>
+          </div>
+          <div class="sm-pk-divider"></div>
+          <div class="sm-pk-row" style="--pk-c: #38bdf8">
+            <span class="sm-pk-name">Железный купол</span>
+            <input type="range" class="sm-pk-slider" data-pk-sys="iron-dome" min="0" max="100" value="90" />
+            <span class="sm-pk-val" data-pk-val="iron-dome">90%</span>
+          </div>
+          <div class="sm-pk-row" style="--pk-c: #a78bfa">
+            <span class="sm-pk-name">Праща Давида</span>
+            <input type="range" class="sm-pk-slider" data-pk-sys="davids-sling" min="0" max="100" value="92" />
+            <span class="sm-pk-val" data-pk-val="davids-sling">92%</span>
+          </div>
+          <div class="sm-pk-row" style="--pk-c: #f59e0b">
+            <span class="sm-pk-name">Хец-2</span>
+            <input type="range" class="sm-pk-slider" data-pk-sys="arrow-2" min="0" max="100" value="95" />
+            <span class="sm-pk-val" data-pk-val="arrow-2">95%</span>
+          </div>
+          <div class="sm-pk-row" style="--pk-c: #fb7185">
+            <span class="sm-pk-name">Хец-3</span>
+            <input type="range" class="sm-pk-slider" data-pk-sys="arrow-3" min="0" max="100" value="96" />
+            <span class="sm-pk-val" data-pk-val="arrow-3">96%</span>
+          </div>
+        </div>
+
+        <button type="button" class="sm-start-btn" id="btnStartSim">
+          Начать симуляцию
+        </button>
+      </div>
+    </div>
+
+    <!-- Карточка дебрифинга (After-Action Report) после завершения сценария -->
+    <div class="help-overlay" id="aarModal" style="display: none;">
+      <div class="aar-card">
+        <div class="aar-head">
+          <div>
+            <div class="aar-kicker">AFTER-ACTION REPORT · ДЕБРИФИНГ</div>
+            <h2 id="aarTitle">Сценарий завершён</h2>
+          </div>
+          <div class="aar-grade" id="aarGrade">S</div>
+        </div>
+        <div class="aar-grid">
+          <div class="aar-metric">
+            <span class="aar-m-label">ПЕРЕХВАЧЕНО</span>
+            <span class="aar-m-val accent-ok" id="aarPct">100%</span>
+          </div>
+          <div class="aar-metric">
+            <span class="aar-m-label">ПРОРЫВОВ ПО ГОРОДАМ</span>
+            <span class="aar-m-val accent-warn" id="aarMiss">0</span>
+          </div>
+          <div class="aar-metric">
+            <span class="aar-m-label">СЭКОНОМЛЕНО (ФИЛЬТР)</span>
+            <span class="aar-m-val" id="aarSaved">0</span>
+          </div>
+          <div class="aar-metric">
+            <span class="aar-m-label">МИН. ВЫСОТА ПЕРЕХВАТА</span>
+            <span class="aar-m-val" id="aarMinAlt">—</span>
+          </div>
+        </div>
+        <div class="aar-actions">
+          <button class="sim-btn primary-salvo" id="btnAarClose" style="width:100%; justify-content:center;">Закрыть отчёт</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Модальная карточка-подсказка -->
+    <div class="help-overlay" id="helpModal" style="display: none;">
+      <div class="help-card">
+        <div class="panel-header">
+          <h2>🧭 Быстрый старт · Управление симулятором</h2>
+          <button class="mini-btn" id="btnCloseHelp">✕</button>
+        </div>
+        <div class="help-steps">
+          <div class="help-step">
+            <span class="help-num">1</span>
+            <div>
+              <b>Эшелоны ПВО слева («🛡 ПВО»)</b> — нажмите на любой комплекс, чтобы открыть его карточку ТТХ, перелететь камерой к батарее или запустить тестовую цель. Кнопка <code>+ Поставить ПВО</code> разворачивает новую батарею в любой точке карты.
+            </div>
+          </div>
+          <div class="help-step">
+            <span class="help-num">2</span>
+            <div>
+              <b>Редактор ПУ («🎯 ПУ угроз») и Сценарии («⚡ Сценарии»)</b> — двигайте пусковые установки (<code>↔</code>), меняйте их цель (<code>🎯</code>) в реальных пределах дальности или запускайте готовые боевые сценарии в 1 клик.
+            </div>
+          </div>
+          <div class="help-step">
+            <span class="help-num">3</span>
+            <div>
+              <b>Реальное ночное небо и шлейфы</b> — выключите кнопку <code>Точки</code> вверху, чтобы видеть реальные огоньки «Тамир» и «Пращи Давида» в небе, и нажмите <code>H</code> для режима чистого экрана без панелей.
+            </div>
+          </div>
+          <div class="help-step">
+            <span class="help-num">4</span>
+            <div>
+              <b>Камера и время</b> — <code>WASD</code> + <code>Q/E</code>, мышь + колесо, <code>Space</code> для мгновенной паузы, <code>T</code> для шлейфов и скорости от <code>0.01×</code> до <code>100×</code> внизу.
+            </div>
+          </div>
+        </div>
+        <button class="sim-btn primary-salvo" id="btnStartOk" style="width:100%; justify-content:center;">Понятно, к симуляции</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/build/three.min.js"></script>
+  <script src="data.js?v=20261217ay"></script>
+  <script src="engine3d.js?v=20261217ay"></script>
+  <script src="app.js?v=20261217ay"></script>
+</body>
+</html>

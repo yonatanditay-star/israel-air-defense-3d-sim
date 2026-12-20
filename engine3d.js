@@ -77,8 +77,8 @@ float hazeDepth(float d, float h0, float h1, float sh) {
   // снимки разного дня стыкуются прямыми линиями с заметной разницей тона. tools/seam_correction.py находит эти
   // прямые швы и решает уравнение Пуассона: получается плавное поле поправки цвета (лог-RGB), которое гасит
   // скачок ровно на шве и сходит на нет вдали от него. Поле одно на все зумы, поэтому цвет не прыгает при смене
-  // уровня детализации. Покрытие: пиксели Z7 x 1150–3100, y 800–2400.
-  const SEAM_RECT = { x0: 1150, y0: 800, w: 1950, h: 1600, z: 7, range: 0.6 };
+  // уровня детализации. Покрытие в глобальных пикселях Z7: x 19326–21276, y 12576–14176 (≈ 32–46° в. д., 23–37° с. ш.).
+  const SEAM_RECT = { x0: 71 * 256 + 1150, y0: 46 * 256 + 800, w: 1950, h: 1600, z: 7, range: 0.6 };
   const SEAM_UNIFORMS = { uSeamTex: { value: null } };
   let seamTexRequested = false;
   function ensureSeamTexture() {
@@ -95,6 +95,7 @@ float hazeDepth(float d, float h0, float h1, float sh) {
     });
   }
   const SEAM_FRAGMENT = `
+          #ifdef USE_MAP
           if (uSeamReady > 0.5) {
             vec2 seamUv = (uSeamTile.xy + vec2(vUv.x, 1.0 - vUv.y) * uSeamTile.z - uSeamRect.xy) / uSeamRect.zw;
             if (seamUv.x > 0.0 && seamUv.x < 1.0 && seamUv.y > 0.0 && seamUv.y < 1.0) {
@@ -103,7 +104,8 @@ float hazeDepth(float d, float h0, float h1, float sh) {
               vec3 seamFixed = (diffuseColor.rgb + 0.03) * exp(seamC) - 0.03;
               diffuseColor.rgb = mix(diffuseColor.rgb, clamp(seamFixed, 0.0, 1.0), seamLand);
             }
-          }`;
+          }
+          #endif`;
 
   function setupTileShader(mat, seaMode, pullRank, tile) {
     const seamOn = !!(seaMode && tile);

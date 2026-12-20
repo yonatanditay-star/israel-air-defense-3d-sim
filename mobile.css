@@ -1,0 +1,456 @@
+/* Телефоны и планшеты. Все правила действуют только под html.is-mobile, на ПК файл ничего не меняет. */
+html.is-mobile {
+  --m-nav: 62px;
+  --m-b: env(safe-area-inset-bottom, 0px);
+  --m-t: env(safe-area-inset-top, 0px);
+  --m-l: env(safe-area-inset-left, 0px);
+  --m-r: env(safe-area-inset-right, 0px);
+  --m-attr: 18px;
+  --m-glass: rgba(8, 15, 28, 0.96);
+  overscroll-behavior: none;
+  -webkit-text-size-adjust: 100%;
+}
+html.is-mobile body { overscroll-behavior: none; -webkit-tap-highlight-color: transparent; -webkit-user-select: none; user-select: none; }
+html.is-mobile .viewport { height: 100vh; height: 100dvh; }
+html.is-mobile button { touch-action: manipulation; }
+html.is-mobile button:active { filter: brightness(1.25); }
+html.is-mobile :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+html.is-mobile .panel-collapse-tab,
+html.is-mobile .brand,
+html.is-mobile #btnLayersMenu,
+html.is-mobile #btnToggleHud,
+html.is-mobile .left-tabs,
+html.is-mobile .dock-divider,
+html.is-mobile .hud-top .group-label,
+html.is-mobile .controls-hint { display: none !important; }
+
+/* ---------- Нижняя навигация ---------- */
+html.is-mobile .m-nav {
+  position: absolute;
+  z-index: 30;
+  left: 0; right: 0; bottom: 0;
+  height: calc(var(--m-nav) + var(--m-b));
+  padding: 0 calc(6px + var(--m-r)) var(--m-b) calc(6px + var(--m-l));
+  display: flex;
+  background: var(--m-glass);
+  border-top: 1px solid var(--panel-border-soft);
+}
+.m-nav-btn {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  background: none;
+  border: 0;
+  color: var(--text-muted);
+  font: 600 11.5px/1.2 var(--font-ui);
+}
+.m-nav-btn svg { width: 24px; height: 24px; padding: 3px 14px; box-sizing: content-box; border-radius: 999px; transition: background 0.18s; }
+.m-nav-btn.active { color: var(--text-bright); }
+.m-nav-btn.active svg { background: rgba(56, 189, 248, 0.24); color: var(--accent); }
+
+/* ---------- Карточки ---------- */
+html.is-mobile .hud-top,
+html.is-mobile .hud-left,
+html.is-mobile .hud-right,
+html.is-mobile .hud-bottom {
+  position: absolute;
+  z-index: 26;
+  top: auto;
+  left: var(--m-l);
+  right: var(--m-r);
+  bottom: calc(var(--m-nav) + var(--m-b));
+  width: auto;
+  max-width: none;
+  height: auto;
+  max-height: 54vh;
+  max-height: max(46dvh, min(54dvh, 100dvh - var(--m-nav) - var(--m-b) - 346px)); /* не закрывает правую колонку кнопок */
+  margin: 0;
+  padding: 0 14px calc(14px + var(--m-attr));
+  display: flex;
+  flex-direction: column;
+  flex-wrap: nowrap;
+  align-items: stretch;
+  justify-content: flex-start;
+  gap: 12px;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  touch-action: pan-y;
+  background: var(--m-glass);
+  border: 0;
+  border-top: 1px solid var(--panel-border-soft);
+  border-radius: 20px 20px 0 0;
+  box-shadow: 0 -12px 30px rgba(0, 0, 0, 0.4);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  visibility: hidden;
+  opacity: 1;
+  transform: translateY(calc(100% + 80px));
+  transition: transform 0.24s cubic-bezier(0.2, 0.8, 0.2, 1), visibility 0s 0.24s;
+}
+html.is-mobile body[data-msheet='launch'] .hud-bottom,
+html.is-mobile body[data-msheet='defense'] .hud-left,
+html.is-mobile body[data-msheet='threats'] .hud-left,
+html.is-mobile body[data-msheet='battle'] .hud-right,
+html.is-mobile body[data-msheet='map'] .hud-top {
+  visibility: visible;
+  pointer-events: auto;
+  transform: translateY(var(--m-drag, 0px));
+  transition: transform 0.24s cubic-bezier(0.2, 0.8, 0.2, 1), visibility 0s;
+}
+.m-grip {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  flex: none;
+  height: 26px;
+  margin: 0 -14px -8px;
+  background: linear-gradient(var(--m-glass) 70%, transparent);
+  touch-action: none;
+}
+.m-grip::after {
+  content: '';
+  position: absolute;
+  left: 50%; top: 9px;
+  width: 40px; height: 4px;
+  margin-left: -20px;
+  border-radius: 4px;
+  background: rgba(148, 163, 184, 0.5);
+}
+
+/* Общие размеры: палец попадает без промаха, текст читается */
+html.is-mobile .mini-btn,
+html.is-mobile .tool-pill,
+html.is-mobile .assist-btn,
+html.is-mobile .picker-btn,
+html.is-mobile .back-btn,
+html.is-mobile .detail-action-btn,
+html.is-mobile .template-load-btn,
+html.is-mobile .hud-top .cam-btn { min-height: 44px; font-size: 13px; border-radius: 12px; justify-content: center; text-align: center; }
+html.is-mobile .mini-btn { padding: 0 14px; }
+html.is-mobile input[type='range'] { height: 36px; touch-action: pan-y; }
+html.is-mobile .layer-toggle { position: relative; transform: scale(1.15); }
+html.is-mobile .layer-toggle::before { content: ''; position: absolute; inset: -12px -8px; } /* зона касания больше самого переключателя */
+html.is-mobile .layer-remove-btn { width: 40px; height: 40px; font-size: 14px; margin-right: 6px; }
+
+/* ---------- Пуск ---------- */
+html.is-mobile .dock-row { display: flex; flex-direction: column; align-items: stretch; gap: 12px; width: 100%; padding: 0; border: 0; }
+html.is-mobile .dock-section { display: flex; flex-direction: column; align-items: stretch; gap: 7px; width: 100%; }
+html.is-mobile .dock-label { display: block; font-size: 12px; letter-spacing: 0.02em; color: var(--text-muted); }
+html.is-mobile .sim-buttons { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; width: 100%; }
+html.is-mobile .threat-split { display: flex; min-width: 0; height: 54px; border-radius: 13px; }
+html.is-mobile .sim-btn { min-height: 48px; font-size: 13px; padding: 0 8px; justify-content: center; border-radius: 13px; }
+html.is-mobile .threat-split .sim-btn { flex: 1; min-width: 0; height: 100%; padding: 0 2px; gap: 5px; font-size: 12.5px; white-space: nowrap; overflow: hidden; }
+html.is-mobile .threat-split .add-pu-btn { flex: none; width: 36px; height: 100%; padding: 0; font-size: 12px; justify-content: center; text-align: center; }
+html.is-mobile #btnSalvo { height: 54px; }
+html.is-mobile .salvo-mult,
+html.is-mobile .time-segmented { display: flex; width: 100%; }
+html.is-mobile .mult-btn,
+html.is-mobile .time-btn { flex: 1 1 0; min-width: 0; height: 44px; padding: 0; font-size: 13px; text-align: center; justify-content: center; }
+html.is-mobile .scenario-progress-strip { width: 100%; max-width: none; }
+
+/* ---------- ПВО и угрозы ---------- */
+html.is-mobile .left-tab-pane.active { flex: none; overflow: visible; max-height: none; height: auto; min-height: 0; }
+html.is-mobile .defense-list-view,
+html.is-mobile .defense-detail-view,
+html.is-mobile .defense-detail-body,
+html.is-mobile .layer-list,
+html.is-mobile .launcher-editor-list { flex: none; overflow: visible; max-height: none; height: auto; }
+html.is-mobile .sub-toolbar { display: flex; flex-wrap: wrap; gap: 8px; }
+html.is-mobile .sub-toolbar .tool-pill { flex: 1 1 40%; }
+html.is-mobile .layer-title { font-size: 14px; }
+html.is-mobile .layer-meta { font-size: 12px; }
+html.is-mobile .panel-footnote { font-size: 12px; }
+html.is-mobile .picker-grid { gap: 8px; }
+
+/* ---------- Бой ---------- */
+html.is-mobile .hud-right > * { flex: none; }
+html.is-mobile .active-targets-list,
+html.is-mobile .telemetry-log { max-height: none; overflow: visible; }
+html.is-mobile .active-targets-box,
+html.is-mobile .telemetry-box { min-height: 0; max-height: none; height: auto; overflow: visible; }
+html.is-mobile .sh-label { font-size: 11.5px; }
+html.is-mobile .sh-val { font-size: 18px; }
+html.is-mobile .targets-live-btn { min-height: 36px; padding: 0 12px; }
+html.is-mobile .target-group-row { min-height: 48px; }
+html.is-mobile .assist-btn { flex: 1; }
+html.is-mobile .log-empty { font-size: 13px; }
+
+/* ---------- Карта ---------- */
+html.is-mobile .toolbar-groups { display: flex; flex-direction: column; align-items: stretch; gap: 14px; width: 100%; margin: 0; }
+html.is-mobile .hud-top .control-group { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; width: 100%; padding: 0; border: 0; background: none; }
+html.is-mobile .hud-top .layers-dropdown-wrap { display: block; }
+html.is-mobile .layers-drawer {
+  position: static;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  width: 100%;
+  max-width: none;
+  padding: 0;
+  overflow: visible;
+  opacity: 1;
+  transform: none;
+  pointer-events: auto;
+  background: none;
+  border: 0;
+}
+html.is-mobile .hud-top .cam-btn { width: 100%; min-width: 0; padding: 0 4px; border: 1px solid var(--panel-border-soft); background: rgba(148, 163, 184, 0.08); white-space: nowrap; }
+html.is-mobile .hud-top .cam-btn.active { background: rgba(56, 189, 248, 0.2); border-color: rgba(56, 189, 248, 0.55); color: var(--text-bright); }
+
+/* ---------- Верх экрана: состояние и слежение ---------- */
+.m-status {
+  position: absolute;
+  z-index: 20;
+  top: calc(8px + var(--m-t));
+  left: calc(10px + var(--m-l));
+  right: calc(10px + var(--m-r));
+  height: 46px;
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  align-items: center;
+  border: 1px solid var(--panel-border-soft);
+  border-radius: 14px;
+  background: rgba(8, 15, 28, 0.82);
+  color: var(--text-muted);
+  font: 500 11.5px/1.25 var(--font-ui);
+}
+.m-status b { display: block; color: var(--text-bright); font: 700 15px/1.2 var(--font-ui); font-variant-numeric: tabular-nums; }
+.m-status b.ok { color: #34d399; }
+.m-status b.warn { color: #fb7185; }
+.m-follow {
+  position: absolute;
+  z-index: 20;
+  top: calc(62px + var(--m-t));
+  left: calc(10px + var(--m-l));
+  right: calc(70px + var(--m-r));
+  display: none;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 4px 4px 14px;
+  border: 1px solid rgba(56, 189, 248, 0.5);
+  border-radius: 14px;
+  background: rgba(8, 15, 28, 0.88);
+}
+.m-follow.show { display: flex; }
+.m-follow-main { flex: 1; min-width: 0; }
+.m-follow b { display: block; font-size: 13.5px; color: var(--text-bright); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.m-follow-main div { display: flex; flex-wrap: wrap; gap: 0 10px; font-size: 12px; color: var(--text); font-variant-numeric: tabular-nums; }
+.m-follow button { flex: none; width: 44px; height: 44px; border: 0; border-radius: 11px; background: rgba(148, 163, 184, 0.14); color: var(--text-bright); font-size: 16px; }
+
+/* ---------- Правая колонка ---------- */
+.m-rail {
+  position: absolute;
+  z-index: 19;
+  right: calc(10px + var(--m-r));
+  top: calc(62px + var(--m-t));
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.m-rail-btn {
+  width: 48px; height: 48px;
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--panel-border-soft);
+  border-radius: 14px;
+  background: rgba(8, 15, 28, 0.82);
+  color: var(--text);
+}
+.m-rail-btn svg { width: 23px; height: 23px; }
+.m-rail-btn.active { border-color: var(--accent); color: var(--accent); }
+.m-hint {
+  position: absolute;
+  z-index: 21;
+  left: 50%;
+  top: calc(64px + var(--m-t));
+  transform: translateX(-50%);
+  max-width: calc(100vw - 150px);
+  padding: 9px 14px;
+  border-radius: 12px;
+  background: rgba(8, 15, 28, 0.9);
+  color: var(--text-bright);
+  font-size: 13px;
+  line-height: 1.35;
+  text-align: center;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.2s;
+}
+.m-hint.show { opacity: 1; }
+
+html.is-mobile .toast-stack { top: calc(120px + var(--m-t)); left: calc(10px + var(--m-l)); right: calc(70px + var(--m-r)); bottom: auto; width: auto; max-width: none; transform: none; align-items: stretch; }
+html.is-mobile .hud-toast { font-size: 12.5px; max-width: none; }
+html.is-mobile .placement-banner {
+  z-index: 28;
+  top: calc(62px + var(--m-t));
+  bottom: auto;
+  left: calc(10px + var(--m-l));
+  right: calc(70px + var(--m-r));
+  width: auto; max-width: none;
+  transform: none;
+  white-space: normal;
+  font-size: 13.5px;
+  line-height: 1.35;
+  gap: 10px;
+  border-radius: 14px;
+  padding: 8px 8px 8px 14px;
+}
+html.is-mobile .placement-banner span { flex: 1; }
+html.is-mobile .restore-hud-btn { top: calc(10px + var(--m-t)); right: calc(10px + var(--m-r)); min-height: 44px; }
+
+/* Источники карты: обязательная подпись остаётся на экране всегда */
+html.is-mobile .map-attribution {
+  z-index: 27;
+  background: rgba(8, 15, 28, 0.9);
+  left: var(--m-l); right: auto;
+  bottom: calc(var(--m-nav) + var(--m-b));
+  width: auto;
+  max-width: 100vw;
+  height: var(--m-attr);
+  padding: 0 8px;
+  font-size: 10px;
+  line-height: var(--m-attr);
+  text-align: left;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  border-radius: 0 8px 0 0;
+  pointer-events: auto;
+}
+html.is-mobile .map-attribution.open { height: auto; padding: 8px 12px; font-size: 12px; line-height: 1.6; white-space: normal; z-index: 27; }
+html.is-mobile body.hud-hidden .map-attribution,
+html.is-mobile body.trailer-active .map-attribution { bottom: var(--m-b); }
+html.is-mobile body.trailer-active .map-attribution { z-index: 51; }
+
+/* ---------- Чистый экран, трейлер, меню ---------- */
+html.is-mobile body.hud-hidden :is(.m-nav, .m-rail, .m-status, .m-follow, .hud-top, .hud-left, .hud-right, .hud-bottom),
+html.is-mobile body.trailer-active :is(.m-nav, .m-rail, .m-status, .m-follow, .m-hint, .hud-top, .hud-left, .hud-right, .hud-bottom) { display: none !important; }
+
+html.is-mobile .start-menu-overlay { z-index: 60; padding: 0; align-items: stretch; justify-content: center; }
+html.is-mobile .start-menu-card {
+  width: 100%;
+  max-width: 640px;
+  max-height: none;
+  height: 100%;
+  margin: 0 auto;
+  padding: calc(18px + var(--m-t)) calc(16px + var(--m-r)) 0 calc(16px + var(--m-l));
+  border: 0;
+  border-radius: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  touch-action: pan-y;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+html.is-mobile .start-menu-card > * { flex: none; }
+html.is-mobile .sm-header h2 { font-size: 25px; }
+html.is-mobile .sm-sub { font-size: 14px; line-height: 1.45; }
+html.is-mobile .sm-kicker { display: none; }
+html.is-mobile .sm-section-label { font-size: 12px; margin-top: 6px; }
+html.is-mobile .sm-mode-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+html.is-mobile .sm-mode-title { font-size: 14px; }
+html.is-mobile .sm-mode-desc { font-size: 12.5px; line-height: 1.4; }
+html.is-mobile .sm-vis-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+html.is-mobile .sm-vis-toggle { min-height: 52px; min-width: 0; }
+html.is-mobile .sm-vis-title { font-size: 13px; }
+html.is-mobile .sm-vis-sub { display: none; }
+html.is-mobile .sm-pk-row { display: grid; grid-template-columns: 118px minmax(0, 1fr) 46px; gap: 10px; align-items: center; min-height: 44px; }
+html.is-mobile .sm-pk-name { font-size: 13px; width: auto; }
+html.is-mobile .sm-pk-slider { width: 100%; min-width: 0; }
+html.is-mobile .sm-pk-val { font-size: 13px; }
+html.is-mobile .sm-start-btn {
+  position: sticky;
+  bottom: calc(12px + var(--m-b));
+  margin: auto 0 calc(12px + var(--m-b));
+  min-height: 54px;
+  font-size: 16px;
+  border-radius: 16px;
+  box-shadow: 0 0 0 14px rgba(8, 15, 28, 0.85);
+}
+
+html.is-mobile .help-overlay { z-index: 61; padding: calc(12px + var(--m-t)) 12px calc(12px + var(--m-b)); }
+html.is-mobile .help-card,
+html.is-mobile .aar-card { width: 100%; max-width: 560px; max-height: 100%; overflow-y: auto; touch-action: pan-y; }
+html.is-mobile .help-step { font-size: 14px; line-height: 1.45; }
+html.is-mobile .aar-m-label { font-size: 11px; }
+
+html.is-mobile .trailer-overlay { z-index: 50; }
+html.is-mobile .trailer-bar-top { height: auto; display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; padding: calc(8px + var(--m-t)) calc(10px + var(--m-r)) 8px calc(10px + var(--m-l)); }
+html.is-mobile .trailer-badge { display: none; }
+html.is-mobile .trailer-caption { flex: 1 1 100%; text-align: center; font-size: 13px; white-space: normal; }
+html.is-mobile .trailer-controls { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; }
+html.is-mobile .trailer-ch-btn,
+html.is-mobile .trailer-spd-btn { min-width: 40px; min-height: 44px; font-size: 13px; }
+html.is-mobile .trailer-bar-bottom { height: auto; padding: 8px 10px calc(22px + var(--m-b)); }
+html.is-mobile .trailer-hud { display: grid; grid-template-columns: 1.5fr 1fr 1fr 1fr; gap: 8px; width: 100%; overflow: hidden; }
+html.is-mobile .trailer-metric { min-width: 0; display: flex; flex-direction: column; align-items: flex-start; gap: 2px; }
+html.is-mobile .tm-label { white-space: nowrap; }
+html.is-mobile .tm-val { max-width: 100%; }
+html.is-mobile .trailer-metric:last-child { display: none; }
+html.is-mobile .tm-label { font-size: 10.5px; }
+html.is-mobile .tm-val { font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+@media (orientation: portrait) and (max-height: 760px) {
+  .m-rail { gap: 5px; }
+  .m-rail-btn { width: 44px; height: 44px; }
+}
+/* Узкие телефоны */
+@media (max-width: 385px) {
+  html.is-mobile .threat-split .add-pu-btn { width: 32px; }
+  html.is-mobile .threat-split .sim-btn { font-size: 12px; }
+  html.is-mobile .threat-dot { display: none; }
+}
+
+/* ---------- Горизонтально: навигация слева, карточка рядом с ней, карта справа ---------- */
+@media (orientation: landscape) {
+  html.is-mobile { --m-nav: 68px; }
+  html.is-mobile .m-nav {
+    right: auto; top: 0;
+    width: calc(var(--m-nav) + var(--m-l));
+    height: auto;
+    padding: calc(4px + var(--m-t)) 0 calc(4px + var(--m-b)) var(--m-l);
+    flex-direction: column;
+    border-top: 0;
+    border-right: 1px solid var(--panel-border-soft);
+  }
+  .m-nav-btn svg { padding: 3px 10px; }
+  html.is-mobile .hud-top,
+  html.is-mobile .hud-left,
+  html.is-mobile .hud-right,
+  html.is-mobile .hud-bottom {
+    top: 0; bottom: 0;
+    left: calc(var(--m-nav) + var(--m-l));
+    right: auto;
+    width: min(372px, 48vw);
+    max-height: none;
+    border-top: 0;
+    border-right: 1px solid var(--panel-border-soft);
+    border-radius: 0 18px 18px 0;
+    padding-top: var(--m-t);
+    transform: translateX(calc(-100% - 100px));
+  }
+  html.is-mobile .m-status { left: auto; width: 270px; }
+  html.is-mobile .m-follow,
+  html.is-mobile .placement-banner { left: auto; width: 270px; }
+  html.is-mobile .toast-stack { left: auto; width: 270px; }
+  .m-hint { left: auto; right: calc(74px + var(--m-r)); transform: none; max-width: 270px; }
+  html.is-mobile .map-attribution { left: calc(var(--m-nav) + var(--m-l)); bottom: 0; max-width: calc(100vw - var(--m-nav) - var(--m-l)); }
+  html.is-mobile body.hud-hidden .map-attribution,
+  html.is-mobile body.trailer-active .map-attribution { left: var(--m-l); bottom: 0; }
+  html.is-mobile .sm-mode-grid { grid-template-columns: 1fr 1fr; }
+  html.is-mobile .sm-vis-grid { grid-template-columns: repeat(3, 1fr); }
+  html.is-mobile .trailer-caption { flex: 1 1 auto; text-align: left; }
+}
+/* Низкий экран в горизонтали: пять кнопок колонки помещаются в две */
+@media (orientation: landscape) and (max-height: 400px) {
+  .m-rail { display: grid; grid-template-columns: 48px 48px; direction: rtl; }
+  html.is-mobile :is(.m-follow, .placement-banner, .toast-stack) { right: calc(126px + var(--m-r)); width: 240px; }
+  .m-hint { right: calc(126px + var(--m-r)); }
+}

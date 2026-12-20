@@ -310,6 +310,7 @@
     onThreatsChange(list) {
       const focusedItem = list.find((t) => t.focused) || null;
       const liveThreats = list.filter((t) => t.kind !== 'interceptor');
+      window.dispatchEvent(new CustomEvent('pvo:threats', { detail: { focused: focusedItem, live: liveThreats.length } }));
       if (activeCountBadgeEl) {
         activeCountBadgeEl.textContent = String(liveThreats.length);
       }
@@ -438,6 +439,9 @@
       });
     }
   });
+
+  // Доступ к движку для мобильного интерфейса (mobile.js)
+  window.pvoEngine = engine;
 
   // ==================== ЛЕВЫЕ ВКЛАДКИ (ПВО / ПУ УГРОЗ / СЦЕНАРИИ) ====================
   function switchLeftTab(tabName) {

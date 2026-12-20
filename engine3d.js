@@ -140,6 +140,21 @@ float hazeDepth(float d, float h0, float h1, float sh) {
       shader.fragmentShader = shader.fragmentShader
         .replace('#include <common>', '#include <common>' + HAZE_FRAGMENT_PARS)
         .replace('#include <fog_fragment>', '#include <fog_fragment>' + HAZE_FRAGMENT);
+      if (seaMode) {
+        // Мозаика Sentinel-2 в лесах и городах очень тёмная: мягко поднимаем только тени суши (вода и светлые пески не меняются)
+        shader.fragmentShader = shader.fragmentShader.replace(
+          '#include <alphamap_fragment>',
+          `#include <alphamap_fragment>
+          {
+            float liftLum = dot(diffuseColor.rgb, vec3(0.30, 0.59, 0.11));
+            float liftLand = 1.0 - smoothstep(0.02, 0.06, diffuseColor.b - diffuseColor.r);
+            float liftK = liftLand * (1.0 - smoothstep(0.22, 0.50, liftLum));
+            vec3 lifted = pow(max(diffuseColor.rgb, vec3(0.0)), vec3(0.80)) * 1.04;
+            lifted = mix(vec3(dot(lifted, vec3(0.30, 0.59, 0.11))), lifted, 0.94);
+            diffuseColor.rgb = mix(diffuseColor.rgb, lifted, liftK);
+          }`
+        );
+      }
       if (seaMode === 'cut') {
         shader.fragmentShader = shader.fragmentShader.replace(
           '#include <map_fragment>',
@@ -350,13 +365,17 @@ float hazeDepth(float d, float h0, float h1, float sh) {
     }
 
     _initThree() {
+      // Телефон/планшет (класс ставит скрипт в <head> index.html). На ПК все ветки touchUi выключены.
+      this.touchUi = document.documentElement.classList.contains('is-mobile');
+      this.touchMode = 'pan'; // один палец: 'pan' двигает карту, 'orbit' вращает камеру
       this.renderer = new THREE.WebGLRenderer({
         canvas: this.canvas,
         antialias: true,
         logarithmicDepthBuffer: true,
         powerPreference: 'high-performance'
       });
-      this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+      this._pixelRatio = Math.min(window.devicePixelRatio || 1, this.touchUi ? 1.75 : 2);
+      this.renderer.setPixelRatio(this._pixelRatio);
       this.renderer.setClearColor(0x040b15, 1);
 
       this.scene = new THREE.Scene();
@@ -372,7 +391,9 @@ float hazeDepth(float d, float h0, float h1, float sh) {
       // Тайлы EOX Z11+ целиком из открытого моря: не показываем, под ними синяя вода нижних зумов
       this._seaOnlyTileUrls = new Set();
       this._tileInFlight = 0;
-      this._maxTileConcurrent = 16;
+      this._maxTileConcurrent = this.touchUi ? 10 : 16;
+      // 4800 текстур по 256 КБ не помещаются в память телефона: вкладка закрылась бы по нехватке памяти
+      this._tileCacheMax = this.touchUi ? 420 : 4800;
 
       this.simGroup = new THREE.Group();
       this.scene.add(this.simGroup);
@@ -562,95 +583,6 @@ float hazeDepth(float d, float h0, float h1, float sh) {
     }
 
     // Генерация реалистичной hi-res текстуры пышного кучевого облака (многослойный fBm-шум + верхний свет + мягкая объёмная тень снизу)
-    _makeVolumetricCloudTexture(seed = 1) {
-      const size = 256;
-      const canvas = document.createElement('canvas');
-      canvas.width = size;
-      canvas.height = size;
-      const ctx = canvas.getContext('2d');
-      const img = ctx.createImageData(size, size);
-      const data = img.data;
-
-      // Быстрый детерминированный 2D value noise + fBm для пушистых кучевых краёв
-      const hash = (ix, iy) => {
-        let n = (ix * 374761393 + iy * 668265263 + seed * 1442695041) | 0;
-        n = (n ^ (n >> 13)) * 1274126177;
-        return ((n ^ (n >> 16)) >>> 0) / 4294967295;
-      };
-      const vnoise = (x, y) => {
-        const ix = Math.floor(x);
-        const iy = Math.floor(y);
-        const fx = x - ix;
-        const fy = y - iy;
-        const ux = fx * fx * (3 - 2 * fx);
-        const uy = fy * fy * (3 - 2 * fy);
-        const a = hash(ix, iy);
-        const b = hash(ix + 1, iy);
-        const c = hash(ix, iy + 1);
-        const d = hash(ix + 1, iy + 1);
-        return a + (b - a) * ux + (c - a) * uy + (a - b - c + d) * ux * uy;
-      };
-      const fbm = (x, y) => {
-        let val = 0;
-        let amp = 0.52;
-        let freq = 1;
-        for (let o = 0; o < 5; o++) {
-          val += vnoise(x * freq, y * freq) * amp;
-          freq *= 2.04;
-          amp *= 0.5;
-        }
-        return val;
-      };
-
-      // Несколько мягких "пушистых долей" кучевого облака для естественного игрового силуэта
-      const lobes = [
-        { cx: 0.50, cy: 0.52, rx: 0.34, ry: 0.25 },
-        { cx: 0.36, cy: 0.56, rx: 0.24, ry: 0.20 },
-        { cx: 0.65, cy: 0.55, rx: 0.24, ry: 0.20 },
-        { cx: 0.44 + (seed % 3 - 1) * 0.04, cy: 0.40, rx: 0.23, ry: 0.21 },
-        { cx: 0.57 - (seed % 2) * 0.03, cy: 0.42, rx: 0.21, ry: 0.19 }
-      ];
-
-      for (let py = 0; py < size; py++) {
-        const ny = py / size;
-        for (let px = 0; px < size; px++) {
-          const nx = px / size;
-          let shape = 0;
-          for (let l = 0; l < lobes.length; l++) {
-            const lb = lobes[l];
-            const dx = (nx - lb.cx) / lb.rx;
-            const dy = (ny - lb.cy) / lb.ry;
-            const d2 = dx * dx + dy * dy;
-            if (d2 < 1) {
-              const s = 1 - d2;
-              shape = Math.max(shape, s * s);
-            }
-          }
-          const n = fbm(nx * 5.2 + seed * 3.1, ny * 5.2 + seed * 1.7);
-          const detail = fbm(nx * 11.5 + seed * 7.3, ny * 11.5);
-          // Пышная плотность с мягким краем
-          const raw = shape * (0.58 + n * 0.72) + (shape > 0.04 ? (detail - 0.5) * 0.22 * shape : 0);
-          const alpha = Math.max(0, Math.min(1, (raw - 0.14) * 1.85));
-          // Чистое белое объёмное освещение облака (светлое и вблизи, и из космоса, без серой темноты!)
-          const heightLight = Math.max(0, Math.min(1, 1.04 - ny * 0.72 + (n - 0.48) * 0.28));
-          const r = Math.round(196 + heightLight * 59);
-          const g = Math.round(204 + heightLight * 51);
-          const b = Math.round(216 + heightLight * 39);
-          const idx = (py * size + px) * 4;
-          data[idx] = Math.min(255, r);
-          data[idx + 1] = Math.min(255, g);
-          data[idx + 2] = Math.min(255, b);
-          data[idx + 3] = Math.round(Math.pow(alpha, 1.05) * 245);
-        }
-      }
-      ctx.putImageData(img, 0, 0);
-      const tex = new THREE.CanvasTexture(canvas);
-      tex.minFilter = THREE.LinearMipmapLinearFilter;
-      tex.magFilter = THREE.LinearFilter;
-      tex.needsUpdate = true;
-      return tex;
-    }
-
     // Генерация реалистичной военной текстуры поверхности ракет и ПВО (зерно краски, тонкие линии панелей, заклёпки, лёгкий нагар/патина)
     _makeMilitarySurfaceTexture(baseHex, style = 'missile') {
       if (!this._milTexCache) this._milTexCache = {};
@@ -740,268 +672,689 @@ float hazeDepth(float d, float h0, float h1, float sh) {
       return tex;
     }
 
-    // Объёмные 3D-облака на ВСЮ карту (высота 1–5 км, видны пропорционально даже из космоса, 3× плотность = ~4700 облаков за 3 GPU draw call'а!)
+    // Объёмная облачность на всю карту. Шейдер идёт лучом сквозь слой 2,8–6 км и накапливает плотность, поэтому у облаков
+    // есть толщина, освещённая и теневая стороны и тень на земле, а вид одинаково цельный и из космоса, и у самой земли.
+    // Где и какие облака — решает карта погоды (_makeWeatherMap): при каждом входе она генерируется заново.
     _buildClouds3D() {
       this.cloudsGroup = new THREE.Group();
       this.cloudsGroup.visible = this.showClouds;
-      this.cloudMeshes = [];
       this.cloudWindTime = 0;
-      this.cloudTextures = [
-        this._makeVolumetricCloudTexture(1),
-        this._makeVolumetricCloudTexture(2),
-        this._makeVolumetricCloudTexture(3)
-      ];
 
-      // 3 бакета по числу текстур → вся планета (~4700 пушистых облаков) рисуется за 3 draw call'а при 60 FPS!
-      const buckets = [[], [], []];
+      const nw = window.latLonToXZ(60, -14);
+      const se = window.latLonToXZ(2, 90);
+      const rect = new THREE.Vector4(nw.x, nw.z, se.x - nw.x, se.z - nw.z);
+      const base = 0.7;
+      const top = 1.5;
 
-      // Каждый новый заход в симулятор — уникальная карта погоды и облачных гряд!
-      let rng = ((Date.now() ^ Math.floor(Math.random() * 0xffffffff)) >>> 0) || 1337;
-      const rand = () => {
-        rng = (rng * 1664525 + 1013904223) >>> 0;
-        return rng / 4294967296;
-      };
+      const mat = new THREE.ShaderMaterial({
+        defines: { STEPS: this.touchUi ? 11 : 30 },
+        uniforms: {
+          uWeather: { value: this._makeWeatherMap(rect) },
+          uNoise: { value: this._makeCloudNoise() },
+          uRect: { value: rect },
+          uSlab: { value: new THREE.Vector2(base, top) },
+          uTime: { value: 0 },
+          uPx: { value: 0.001 },
+          uFocus: { value: new THREE.Vector4(0, 0, -1, 0.01) },
+          uSun: { value: new THREE.Vector3(-0.58, 0.62, 0.52).normalize() },
+          uFwd: { value: new THREE.Vector3(0, 0, -1) }
+        },
+        vertexShader: `
+          varying vec3 vPos;
+          #include <common>
+          #include <logdepthbuf_pars_vertex>
+          void main() {
+            vPos = (modelMatrix * vec4(position, 1.0)).xyz;
+            gl_Position = projectionMatrix * viewMatrix * vec4(vPos, 1.0);
+            #include <logdepthbuf_vertex>
+          }`,
+        fragmentShader: `
+          uniform sampler2D uWeather;
+          uniform sampler2D uNoise;
+          uniform vec4 uRect;
+          uniform vec2 uSlab;
+          uniform float uTime;
+          uniform float uPx;
+          uniform vec4 uFocus; // центр и радиусы области, где облака нарисованы клубами
+          uniform vec3 uSun;
+          uniform vec3 uFwd;
+          varying vec3 vPos;
+          #include <common>
+          #include <logdepthbuf_pars_fragment>
 
-      const spawnCloudCluster = (lat, lon, opts = {}) => {
-        const dense = !!opts.dense;
-        const sizeScale = Math.min(1.18, opts.sizeScale || 0.85);
-        const puffMin = opts.puffMin || 3;
-        const puffVar = opts.puffVar || 2;
-        const xz = window.latLonToXZ(lat, lon);
-        const groundY = this.getTerrainY(xz.x, xz.z);
-        // Честная высота облаков 1–5 км (0.25..1.25 ед., распределена по ярусам: нижние кучевые 1–2.5 км, средние 2.5–5 км)
-        const baseAltKm = 1.0 + Math.pow(rand(), 0.85) * 4.0;
-        const altY = Math.max(groundY + 0.14, baseAltKm * window.KM_TO_UNITS);
-
-        const puffCount = puffMin + Math.floor(rand() * puffVar);
-        const clusterSpread = (1.45 + rand() * 1.85) * sizeScale;
-        const driftX = (0.032 + rand() * 0.048) * sizeScale;
-        const driftZ = (rand() - 0.5) * 0.022;
-
-        for (let p = 0; p < puffCount; p++) {
-          const ang = rand() * Math.PI * 2;
-          const rad = Math.pow(rand(), 0.72) * clusterSpread;
-          const px = xz.x + Math.cos(ang) * rad;
-          const pz = xz.z + Math.sin(ang) * rad * 0.78;
-          const py = altY + rand() * 0.18 * sizeScale;
-          const texIdx = Math.floor(rand() * 3);
-          const isTop = p % 2 === 0;
-          const cr = isTop ? 1.0 : 0.95;
-          const cg = isTop ? 1.0 : 0.97;
-          const cb = isTop ? 1.0 : 1.0;
-          const alpha = dense ? 0.66 + rand() * 0.20 : 0.54 + rand() * 0.20;
-          const w = (1.85 + rand() * 2.15) * sizeScale * (1 - (rad / (clusterSpread * 1.65)) * 0.26);
-          const h = w * (0.38 + rand() * 0.12);
-          buckets[texIdx].push({ px, py, pz, w, h, cr, cg, cb, alpha, driftX, driftZ });
-        }
-      };
-
-      // 1. ИЗРАИЛЬ И ПОБЕРЕЖЬЕ: плотные реалистичные кучевые гряды (высота 1–5 км!)
-      for (let f = 0; f < 55; f++) {
-        const fLat = 29.5 + rand() * 4.1;
-        const fLon = 33.2 + rand() * 2.9;
-        const fCount = 8 + Math.floor(rand() * 4);
-        const fSpreadLat = 0.22 + rand() * 0.36;
-        const fSpreadLon = 0.20 + rand() * 0.34;
-        for (let i = 0; i < fCount; i++) {
-          spawnCloudCluster(
-            fLat + (rand() - 0.5) * 2 * fSpreadLat,
-            fLon + (rand() - 0.5) * 2 * fSpreadLon,
-            { dense: true, sizeScale: 0.68 + rand() * 0.38, puffMin: 3, puffVar: 2 }
-          );
-        }
-      }
-
-      // 2. БЛИЖНИЙ ВОСТОК И СРЕДИЗЕМНОМОРЬЕ: в 5× больше облаков по всему региону!
-      for (let f = 0; f < 340; f++) {
-        const fLat = 18.0 + rand() * 26.0;
-        const fLon = 14.0 + rand() * 50.0;
-        const isDenseFront = rand() < 0.56;
-        const fCount = isDenseFront ? 6 + Math.floor(rand() * 5) : 4 + Math.floor(rand() * 3);
-        const fSpreadLat = isDenseFront ? 0.70 + rand() * 0.95 : 1.25 + rand() * 1.35;
-        const fSpreadLon = isDenseFront ? 0.85 + rand() * 1.20 : 1.55 + rand() * 1.65;
-        for (let i = 0; i < fCount; i++) {
-          spawnCloudCluster(
-            fLat + (rand() - 0.5) * 2 * fSpreadLat,
-            fLon + (rand() - 0.5) * 2 * fSpreadLon,
-            {
-              dense: isDenseFront,
-              sizeScale: 0.72 + rand() * 0.42,
-              puffMin: 2,
-              puffVar: 2
-            }
-          );
-        }
-      }
-
-      // 3. ВСЯ ОСТАЛЬНАЯ КАРТА МИРА (Европа, Африка, Турция, Кавказ, Аравия, Иран, Центральная Азия): в 5× больше облаков равномерно по всей карте!
-      for (let f = 0; f < 460; f++) {
-        const fLat = 4.0 + rand() * 54.0;
-        const fLon = -10.0 + rand() * 95.0;
-        if (fLat > 29.0 && fLat < 34.5 && fLon > 33.0 && fLon < 37.0) continue;
-        const isDenseBand = rand() < 0.58;
-        const fCount = isDenseBand ? 6 + Math.floor(rand() * 5) : 4 + Math.floor(rand() * 3);
-        const fSpreadLat = 0.95 + rand() * 1.50;
-        const fSpreadLon = 1.25 + rand() * 1.95;
-        for (let i = 0; i < fCount; i++) {
-          spawnCloudCluster(
-            fLat + (rand() - 0.5) * 2 * fSpreadLat,
-            fLon + (rand() - 0.5) * 2 * fSpreadLon,
-            {
-              dense: isDenseBand,
-              sizeScale: 0.76 + rand() * 0.40,
-              puffMin: 2,
-              puffVar: 2
-            }
-          );
-        }
-      }
-
-      const vertShader = `
-        attribute vec3 aCenter;
-        attribute vec2 aQuad;
-        attribute vec2 aScale;
-        attribute vec4 aColorAlpha;
-        attribute vec2 aDrift;
-        uniform float uWindTime;
-        varying vec2 vUv;
-        varying vec3 vColor;
-        varying float vAlpha;
-        #include <common>
-        #include <logdepthbuf_pars_vertex>
-        void main() {
-          vUv = uv;
-          vColor = aColorAlpha.rgb;
-          float dx = mod(aDrift.x * uWindTime + 36.0, 72.0) - 36.0;
-          float dz = mod(aDrift.y * uWindTime + 28.0, 56.0) - 28.0;
-          vec3 center = aCenter + vec3(dx, 0.0, dz);
-          vec3 camRight = vec3(viewMatrix[0][0], viewMatrix[1][0], viewMatrix[2][0]);
-          vec3 camUp = vec3(viewMatrix[0][1], viewMatrix[1][1], viewMatrix[2][1]);
-          vec3 worldPos = center + camRight * (aQuad.x * aScale.x) + camUp * (aQuad.y * aScale.y);
-          float distToCam = length(cameraPosition - center);
-          float nearFade = smoothstep(0.65, 2.0, distToCam);
-          vAlpha = aColorAlpha.a * nearFade;
-          vec4 mvPosition = viewMatrix * vec4(worldPos, 1.0);
-          gl_Position = projectionMatrix * mvPosition;
-          #include <logdepthbuf_vertex>
-        }
-      `;
-
-      const fragShader = `
-        uniform sampler2D uMap;
-        uniform float uSpaceBoost;
-        varying vec2 vUv;
-        varying vec3 vColor;
-        varying float vAlpha;
-        #include <common>
-        #include <logdepthbuf_pars_fragment>
-        void main() {
-          vec4 tex = texture2D(uMap, vUv);
-          float alpha = min(0.88, tex.a * vAlpha * uSpaceBoost);
-          if (alpha < 0.015) discard;
-          gl_FragColor = vec4(tex.rgb * vColor, alpha);
-          #include <logdepthbuf_fragment>
-        }
-      `;
-
-      // Смещённая опорная точка по Y (-0.08..+0.92): подошва облака строго на 1–5 км, купол растёт ВВЕРХ → 0 срезов о море!
-      const quadCorners = [
-        [-0.5, -0.08, 0, 0],
-        [0.5, -0.08, 1, 0],
-        [0.5, 0.92, 1, 1],
-        [-0.5, 0.92, 0, 1]
-      ];
-
-      for (let t = 0; t < 3; t++) {
-        const list = buckets[t];
-        const count = list.length;
-        if (!count) continue;
-        const positions = new Float32Array(count * 4 * 3);
-        const uvs = new Float32Array(count * 4 * 2);
-        const centers = new Float32Array(count * 4 * 3);
-        const quads = new Float32Array(count * 4 * 2);
-        const scales = new Float32Array(count * 4 * 2);
-        const colors = new Float32Array(count * 4 * 4);
-        const drifts = new Float32Array(count * 4 * 2);
-        const indices = new Uint32Array(count * 6);
-
-        for (let i = 0; i < count; i++) {
-          const c = list[i];
-          const vBase = i * 4;
-          for (let k = 0; k < 4; k++) {
-            const v = vBase + k;
-            const qc = quadCorners[k];
-            positions[v * 3] = c.px;
-            positions[v * 3 + 1] = c.py;
-            positions[v * 3 + 2] = c.pz;
-            uvs[v * 2] = qc[2];
-            uvs[v * 2 + 1] = qc[3];
-            centers[v * 3] = c.px;
-            centers[v * 3 + 1] = c.py;
-            centers[v * 3 + 2] = c.pz;
-            quads[v * 2] = qc[0];
-            quads[v * 2 + 1] = qc[1];
-            scales[v * 2] = c.w;
-            scales[v * 2 + 1] = c.h;
-            colors[v * 4] = c.cr;
-            colors[v * 4 + 1] = c.cg;
-            colors[v * 4 + 2] = c.cb;
-            colors[v * 4 + 3] = c.alpha;
-            drifts[v * 2] = c.driftX;
-            drifts[v * 2 + 1] = c.driftZ;
+          vec4 weather(vec2 p) {
+            vec2 uv = (p - vec2(uTime * 0.010, 0.0) - uRect.xy) / uRect.zw;
+            return texture2D(uWeather, uv);
           }
-          const idxBase = i * 6;
-          indices[idxBase] = vBase;
-          indices[idxBase + 1] = vBase + 1;
-          indices[idxBase + 2] = vBase + 2;
-          indices[idxBase + 3] = vBase;
-          indices[idxBase + 4] = vBase + 2;
-          indices[idxBase + 5] = vBase + 3;
-        }
+          // Мип-уровень шума по реальному размеру пикселя: вдали нет ряби, вблизи есть мелкие клубы
+          vec4 noiseAt(vec2 uv, float period, float foot) {
+            return texture2DLodEXT(uNoise, uv / period, max(0.0, log2(foot * 512.0 / period)));
+          }
+          // Толщина облака в точке карты (0 — чисто). w.x — покрытие, w.y — тип: 0 слоистые, 1 кучевые
+          float cloudBody(vec2 p, vec4 w, float foot, float detail) {
+            vec2 q = p - vec2(uTime * 0.028, uTime * 0.006) + (w.zw - 0.5) * 46.0;
+            vec4 a = noiseAt(q, 71.0, foot);
+            vec4 b = noiseAt(mat2(0.788, 0.616, -0.616, 0.788) * q + 11.3, 23.0, foot);
+            float shape = mix(a.r * 0.62 + b.r * 0.38, a.r * 0.42 + b.r * 0.20 + b.g * 0.38, w.y);
+            if (detail > 0.5) {
+              vec4 c = noiseAt(q + 4.7, 5.3, foot);
+              vec4 d = noiseAt(mat2(0.36, 0.933, -0.933, 0.36) * q + 1.9, 1.37, foot);
+              shape += (c.r - 0.5) * 0.30 + (c.g - 0.5) * mix(0.02, 0.07, w.y) + (d.r - 0.5) * 0.06;
+            }
+            return shape - (1.02 - w.x * 0.86);
+          }
 
-        const geo = new THREE.BufferGeometry();
-        geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-        geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
-        geo.setAttribute('aCenter', new THREE.BufferAttribute(centers, 3));
-        geo.setAttribute('aQuad', new THREE.BufferAttribute(quads, 2));
-        geo.setAttribute('aScale', new THREE.BufferAttribute(scales, 2));
-        geo.setAttribute('aColorAlpha', new THREE.BufferAttribute(colors, 4));
-        geo.setAttribute('aDrift', new THREE.BufferAttribute(drifts, 2));
-        geo.setIndex(new THREE.BufferAttribute(indices, 1));
+          void main() {
+            vec3 ro = cameraPosition;
+            vec3 rd = normalize(vPos - ro);
+            float ry = abs(rd.y) < 1e-4 ? (rd.y < 0.0 ? -1e-4 : 1e-4) : rd.y;
+            float tA = (uSlab.x - ro.y) / ry;
+            float tB = (uSlab.y - ro.y) / ry;
+            float t0 = max(0.0, min(tA, tB));
+            float t1 = max(tA, tB);
+            float far = 170.0 + max(0.0, ro.y) * 14.0;
+            if (t1 <= 0.0 || t0 > far) discard;
+            t1 = min(t1, min(far, t0 + 60.0 + ro.y * 2.0));
 
-        const mat = new THREE.ShaderMaterial({
-          uniforms: {
-            uMap: { value: this.cloudTextures[t] },
-            uWindTime: { value: 0 },
-            uSpaceBoost: { value: 1.0 }
-          },
-          vertexShader: vertShader,
-          fragmentShader: fragShader,
-          transparent: true,
-          depthWrite: false,
-          depthTest: true,
-          side: THREE.DoubleSide
-        });
+            vec3 jp = fract(vec3(gl_FragCoord.xyx) * 0.1031);
+            jp += dot(jp, jp.yzx + 33.33);
+            float jitter = mix(0.5, fract((jp.x + jp.y) * jp.z), 0.7);
+            float span = t1 - t0;
+            float curve = ro.y > uSlab.y ? 1.0 : 1.8; // внутри слоя и под ним больше шагов вблизи
+            float alpha = 0.0;
+            float lit = 0.0;
+            float depthSum = 0.0;
+            float prev = t0;
+            float thick = uSlab.y - uSlab.x;
 
-        const mesh = new THREE.Mesh(geo, mat);
-        mesh.frustumCulled = false;
-        mesh.renderOrder = 14;
-        this.cloudsGroup.add(mesh);
-        this.cloudMeshes.push(mesh);
-      }
+            for (int i = 0; i < STEPS; i++) {
+              float t = t0 + span * pow((float(i) + jitter) / float(STEPS), curve);
+              float ds = max(span / float(STEPS) * 0.5, t - prev);
+              prev = t;
+              vec3 p = ro + rd * t;
+              vec4 w = weather(p.xz);
+              if (w.x < 0.10) continue;
+              float foot = max(t * uPx, span / float(STEPS) * length(rd.xz) * 0.45);
+              float h = clamp((p.y - uSlab.x) / thick, 0.0, 1.0);
+              float detail = foot < 1.2 ? 1.0 : 0.0;
+              float body = cloudBody(p.xz, w, foot, detail);
+              // Плоское основание, купол тем выше, чем плотнее облако; слоистые облака тонкие
+              float lift = mix(0.62, 0.30, w.y);
+              float dens = clamp((body - h * lift) * 4.2, 0.0, 1.0) * smoothstep(0.0, 0.10, h + 0.03);
+              dens *= smoothstep(0.25, 1.6, t) * smoothstep(uFocus.z, uFocus.w, distance(p.xz, uFocus.xy));
+              if (dens < 0.01) continue;
+              // Солнце: если в его сторону облако толще, точка в тени, если тоньше — освещённый склон.
+              // Шаг растёт с размером пикселя, поэтому рельеф облаков читается и вблизи, и из космоса
+              float reach = max(0.40, foot * 3.0);
+              float bodySun = cloudBody(p.xz + normalize(uSun.xz) * reach, w, foot, detail);
+              #if STEPS > 15
+                float bodyFar = cloudBody(p.xz + normalize(uSun.xz) * (reach * 3.5 + 1.2), w, foot * 2.0, 0.0);
+                float relief = clamp((body - bodySun) * 1.3 + (body - bodyFar) * 1.5, -0.46, 0.34);
+              #else
+                float relief = clamp((body - bodySun) * 2.3, -0.46, 0.34);
+              #endif
+              float light = clamp(0.60 + relief + 0.26 * h - 0.10 * dens, 0.0, 1.0);
+              float a = 1.0 - exp(-dens * ds * 10.0);
+              lit += (1.0 - alpha) * a * light;
+              depthSum += (1.0 - alpha) * a * t;
+              alpha += (1.0 - alpha) * a;
+              if (alpha > 0.97) break;
+            }
 
+            // Тень на земле: плотность в точке, откуда солнце светит на эту землю
+            float shadow = 0.0;
+            if (ro.y > uSlab.x && rd.y < -0.02 && alpha < 0.95) {
+              float tg = -ro.y / rd.y;
+              vec2 g = ro.xz + rd.xz * tg + uSun.xz / uSun.y * (uSlab.x + 0.15);
+              vec4 wg = weather(g);
+              if (wg.x > 0.10) shadow = clamp(cloudBody(g, wg, tg * uPx * 2.0, 0.0) * 4.0, 0.0, 1.0) * 0.36;
+              shadow *= smoothstep(0.0, 4.0, ro.y - uSlab.x);
+            }
+
+            vec2 pm = ro.xz + rd.xz * (alpha > 0.01 ? depthSum / alpha : t0);
+            vec2 e = min(pm - uRect.xy, uRect.xy + uRect.zw - pm);
+            float edge = smoothstep(0.0, 90.0, min(e.x, e.y));
+            float tm = alpha > 0.01 ? depthSum / alpha : t0;
+            float low = 1.0 - smoothstep(6.0, 45.0, ro.y);
+            float haze = smoothstep(30.0, 190.0, tm) * low;
+
+            float light = clamp(lit / max(alpha, 1e-3), 0.0, 1.0);
+            vec3 col = mix(vec3(0.52, 0.58, 0.68), vec3(0.98, 0.975, 0.96), smoothstep(0.15, 0.95, light));
+            col = mix(col, vec3(0.82, 0.86, 0.91), haze * 0.8);
+            alpha *= edge * (1.0 - haze * 0.45) * 0.96;
+            shadow *= edge;
+            float total = alpha + shadow * (1.0 - alpha);
+            if (total < 0.012) discard;
+            gl_FragColor = vec4(col * alpha / total, total);
+
+            #if defined( USE_LOGDEPTHBUF ) && defined( USE_LOGDEPTHBUF_EXT )
+              // Глубина реального облака, а не стенки коробки: ракеты и горы правильно перекрывают его и прячутся за ним
+              gl_FragDepthEXT = log2(1.0 + max(1e-4, tm * dot(rd, uFwd))) * logDepthBufFC * 0.5;
+            #endif
+          }`,
+        transparent: true,
+        depthWrite: false,
+        depthTest: true,
+        side: THREE.BackSide
+      });
+      mat.extensions.fragDepth = true;
+      mat.extensions.shaderTextureLOD = true;
+
+      const geo = new THREE.BoxGeometry(rect.z, top + 0.6, rect.w);
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.position.set(rect.x + rect.z / 2, (top + 0.6) / 2 - 0.3, rect.y + rect.w / 2);
+      mesh.frustumCulled = false;
+      mesh.renderOrder = 14;
+      this.cloudVolume = mesh;
+      this.cloudsGroup.add(mesh);
+      this._buildCloudPuffs();
       this.scene.add(this.cloudsGroup);
     }
 
-    _updateClouds3D(dt, camDist) {
-      if (!this.cloudsGroup || !this.showClouds || !this.cloudMeshes || !this.cloudMeshes.length) return;
-      // Яркость облаков ВСЕГДА одинаковая (и вблизи, и из космоса — строго 1.0, никогда не темнеют!)
-      this.cloudWindTime += dt * Math.min(4, Math.max(0.25, this.timeScale || 1));
-      for (let i = 0; i < this.cloudMeshes.length; i++) {
-        const u = this.cloudMeshes[i].material.uniforms;
-        u.uWindTime.value = this.cloudWindTime;
-        u.uSpaceBoost.value = 1.0;
+    // Ближние облака: тысячи мягких объёмных клубов. Стоят там же, где карта погоды и шум дают облако в дальнем слое,
+    // поэтому сверху складываются в ту же сеть облаков, а при приближении у каждого есть купол, бока и плоское основание.
+    _buildCloudPuffs() {
+      const touch = this.touchUi;
+      const P = {
+        step: touch ? 1.05 : 0.74,
+        radius: touch ? 62 : 96, // в пределах этого радиуса от центра обзора облака состоят из клубов
+        fine: touch ? 16 : 30, // ближе — дополнительные мелкие клубы
+        max: touch ? 30000 : 120000,
+        count: 0,
+        cx: 1e9,
+        cz: 1e9,
+        builtAt: -1e9,
+        sortX: 1e9,
+        sortY: 0,
+        sortZ: 0,
+        center: new THREE.Vector2()
+      };
+      P.src = new Float32Array(P.max * 9);
+      P.next = new Float32Array(P.max * 9); // сюда по частям собирается следующий набор
+      P.key = new Uint16Array(P.max);
+      P.a = new THREE.InstancedBufferAttribute(new Float32Array(P.max * 4), 4).setUsage(THREE.DynamicDrawUsage);
+      P.b = new THREE.InstancedBufferAttribute(new Float32Array(P.max * 4), 4).setUsage(THREE.DynamicDrawUsage);
+      P.c = new THREE.InstancedBufferAttribute(new Float32Array(P.max), 1).setUsage(THREE.DynamicDrawUsage);
+      const geo = new THREE.InstancedBufferGeometry();
+      geo.setAttribute('position', new THREE.Float32BufferAttribute([-1, -1, 0, 1, -1, 0, 1, 1, 0, -1, 1, 0], 3));
+      geo.setIndex([0, 1, 2, 0, 2, 3]);
+      geo.setAttribute('aA', P.a);
+      geo.setAttribute('aB', P.b);
+      geo.setAttribute('aC', P.c);
+      geo.instanceCount = 0;
+      const vu = this.cloudVolume.material.uniforms;
+      const mat = new THREE.ShaderMaterial({
+        uniforms: { uNoise: vu.uNoise, uSun: vu.uSun, uFocus: vu.uFocus, uWind: { value: new THREE.Vector2() }, uFine: { value: P.fine } },
+        vertexShader: `
+          attribute vec4 aA; // центр, радиус
+          attribute vec4 aB; // наклон облака (xz), высота в облаке 0..1, случайное число
+          attribute float aC; // дробная часть — плотность, +1 у мелких клубов, которые видны только вблизи
+          uniform vec2 uWind;
+          uniform vec4 uFocus;
+          uniform float uFine;
+          varying vec2 vQ;
+          varying vec4 vB;
+          varying float vFade;
+          varying float vY;
+          varying vec3 vR;
+          varying vec3 vU;
+          varying vec3 vF;
+          #include <common>
+          #include <logdepthbuf_pars_vertex>
+          void main() {
+            vec3 c = aA.xyz + vec3(uWind.x, 0.0, uWind.y);
+            vec3 toCam = cameraPosition - c;
+            float dist = length(toCam);
+            vF = toCam / dist;
+            vR = normalize(cross(abs(vF.y) > 0.999 ? vec3(0.0, 0.0, -1.0) : vec3(0.0, 1.0, 0.0), vF));
+            vU = cross(vF, vR);
+            vFade = (1.0 - smoothstep(uFocus.z, uFocus.w, distance(c.xz, uFocus.xy)));
+            vFade *= smoothstep(0.35, 1.3, dist / aA.w);
+            vFade *= mix(1.0, 1.0 - smoothstep(uFine * 0.6, uFine, dist), step(1.0, aC)) * fract(aC);
+            vQ = position.xy;
+            vB = aB;
+            // Сбоку клуб приплюснут, сверху круглый
+            vec3 wp = c + (vR * position.x + vU * position.y * mix(1.0, 0.74, abs(vU.y))) * aA.w;
+            vY = wp.y;
+            gl_Position = vFade < 0.004 ? vec4(2.0, 2.0, 2.0, 1.0) : projectionMatrix * viewMatrix * vec4(wp, 1.0);
+            #include <logdepthbuf_vertex>
+          }`,
+        fragmentShader: `
+          uniform sampler2D uNoise;
+          uniform vec3 uSun;
+          varying vec2 vQ;
+          varying vec4 vB;
+          varying float vFade;
+          varying float vY;
+          varying vec3 vR;
+          varying vec3 vU;
+          varying vec3 vF;
+          #include <common>
+          #include <logdepthbuf_pars_fragment>
+          void main() {
+            #include <logdepthbuf_fragment>
+            float r = length(vQ);
+            if (r > 1.0) discard;
+            vec2 o = vec2(vB.w * 7.13, vB.w * 3.71);
+            float s = vB.w * 6.283;
+            vec2 q = mat2(cos(s), sin(s), -sin(s), cos(s)) * vQ;
+            float n = texture2D(uNoise, q * 0.105 + o).r * 0.62 + texture2D(uNoise, q * 0.21 + o.yx).g * 0.20 + texture2D(uNoise, q * 0.34 - o).r * 0.18;
+            // Мягкий клуб с неровным краем
+            float body = 1.0 - r + (n - 0.5) * 1.15;
+            float a = smoothstep(0.04, 0.72, body) * (1.0 - smoothstep(0.70, 1.0, r));
+            a *= smoothstep(0.60, 0.78, vY); // плоское основание
+            a *= vFade * 0.92;
+            if (a < 0.006) discard;
+            // Нормаль шара плюс общий склон облака: клубы освещены как части одного тела
+            vec3 nrm = vR * vQ.x + vU * vQ.y + vF * sqrt(max(0.0, 1.0 - r * r));
+            nrm = normalize(nrm * 0.50 + vec3(vB.x, 0.45, vB.y) * 1.15 + (n - 0.5) * 0.5);
+            float sun = dot(nrm, uSun) * 0.5 + 0.5;
+            float light = sun * 0.66 + vB.z * 0.40 + (n - 0.5) * 0.24;
+            vec3 col = mix(vec3(0.53, 0.59, 0.69), vec3(1.0, 0.99, 0.975), smoothstep(0.34, 1.06, light));
+            gl_FragColor = vec4(col, a);
+          }`,
+        transparent: true,
+        depthWrite: false
+      });
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.frustumCulled = false;
+      mesh.renderOrder = 15;
+      P.mesh = mesh;
+      this.cloudPuffs = P;
+      this.cloudsGroup.add(mesh);
+    }
+
+    // То же поле облаков, что cloudBody() в шейдере: координаты в системе, движущейся вместе с ветром
+    _cloudField(qx, qz) {
+      const samp = (tex, u, v, ch, wrap) => {
+        const { data, width: W, height: H } = tex.image;
+        let x = u * W - 0.5;
+        let y = v * H - 0.5;
+        if (!wrap) {
+          x = Math.max(0, Math.min(W - 1.001, x));
+          y = Math.max(0, Math.min(H - 1.001, y));
+        }
+        const ix = Math.floor(x), iy = Math.floor(y);
+        const fx = x - ix, fy = y - iy;
+        const x0 = wrap ? ix & (W - 1) : ix, y0 = wrap ? iy & (H - 1) : iy;
+        const x1 = wrap ? (ix + 1) & (W - 1) : ix + 1, y1 = wrap ? (iy + 1) & (H - 1) : iy + 1;
+        const a = data[(y0 * W + x0) * 4 + ch], b = data[(y0 * W + x1) * 4 + ch];
+        const c = data[(y1 * W + x0) * 4 + ch], d = data[(y1 * W + x1) * 4 + ch];
+        return (a + (b - a) * fx + (c - a) * fy + (a - b - c + d) * fx * fy) / 255;
+      };
+      const u = this.cloudVolume.material.uniforms;
+      const t = this.cloudWindTime;
+      const rect = u.uRect.value;
+      const wu = (qx + t * 0.018 - rect.x) / rect.z;
+      const wv = (qz + t * 0.006 - rect.y) / rect.w;
+      const cover = samp(u.uWeather.value, wu, wv, 0, false);
+      const need = 1.02 - cover * 0.86;
+      if (need > 0.93) return -1;
+      const type = samp(u.uWeather.value, wu, wv, 1, false);
+      const N = u.uNoise.value;
+      qx += (samp(u.uWeather.value, wu, wv, 2, false) - 0.5) * 46;
+      qz += (samp(u.uWeather.value, wu, wv, 3, false) - 0.5) * 46;
+      const bx = (0.788 * qx - 0.616 * qz + 11.3) / 23;
+      const bz = (0.616 * qx + 0.788 * qz + 11.3) / 23;
+      const aR = samp(N, qx / 71, qz / 71, 0, true);
+      const bR = samp(N, bx, bz, 0, true);
+      const bG = samp(N, bx, bz, 1, true);
+      const flat = aR * 0.62 + bR * 0.38;
+      const cum = aR * 0.42 + bR * 0.2 + bG * 0.38;
+      const cR = samp(N, (qx + 4.7) / 5.3, (qz + 4.7) / 5.3, 0, true);
+      return flat + (cum - flat) * type + (cR - 0.5) * 0.3 - need;
+    }
+
+    // Генератор: отдаёт управление после каждого ряда, чтобы перестройка не давала рывка
+    *_fillCloudPuffs(cx, cz) {
+      const P = this.cloudPuffs;
+      const wx = this.cloudWindTime * 0.028;
+      const wz = this.cloudWindTime * 0.006;
+      const hash = (x, y, k) => {
+        let n = (Math.imul(x, 374761393) + Math.imul(y, 668265263) + Math.imul(k, 1442695041)) | 0;
+        n = Math.imul(n ^ (n >>> 13), 1274126177);
+        return ((n ^ (n >>> 16)) >>> 0) / 4294967296;
+      };
+      const st = P.step;
+      const R = P.radius;
+      const i0 = Math.floor((cx - wx - R) / st), i1 = Math.ceil((cx - wx + R) / st);
+      const j0 = Math.floor((cz - wz - R) / st), j1 = Math.ceil((cz - wz + R) / st);
+      const out = P.next;
+      const t0 = this.cloudWindTime;
+      const cam = this.camera.position;
+      const fine2 = (P.fine + 9) * (P.fine + 9);
+      const rect = this.cloudVolume.material.uniforms.uRect.value;
+      let n = 0;
+      const put = (x, y, z, r, gx, gz, h, seed, small) => {
+        if (n >= P.max) return;
+        const o = n * 9;
+        out[o] = x; out[o + 1] = y; out[o + 2] = z; out[o + 3] = r;
+        out[o + 4] = gx; out[o + 5] = gz; out[o + 6] = h; out[o + 7] = seed; out[o + 8] = small;
+        n++;
+      };
+      // От центра к краям: если клубов окажется больше лимита, не хватит только самых дальних
+      const jm = (j0 + j1) >> 1;
+      for (let s = 0; s <= 2 * (j1 - j0); s++) {
+        const j = jm + (s & 1 ? -((s + 1) >> 1) : s >> 1);
+        if (j < j0 || j > j1) continue;
+        yield;
+        for (let i = i0; i <= i1; i++) {
+          const x = (i + 0.1 + hash(i, j, 1) * 0.8) * st;
+          const z = (j + 0.1 + hash(i, j, 2) * 0.8) * st;
+          const dx = x + wx - cx, dz = z + wz - cz;
+          if (dx * dx + dz * dz > R * R) continue;
+          if (x + wx < rect.x + 40 || z + wz < rect.y + 40 || x + wx > rect.x + rect.z - 40 || z + wz > rect.y + rect.w - 40) continue;
+          const body = this._cloudField(x, z);
+          if (body < 0.008) continue;
+          const gx = Math.max(-0.7, Math.min(0.7, (body - this._cloudField(x + 0.9, z)) * 3.2));
+          const gz = Math.max(-0.7, Math.min(0.7, (body - this._cloudField(x, z + 0.9)) * 3.2));
+          const k = Math.min(1, body / 0.28);
+          const top = 0.04 + 1.25 * Math.pow(k, 1.15) * (0.82 + 0.36 * hash(i, j, 3));
+          const r = st * (0.66 + 1.15 * k) * (0.72 + 0.6 * hash(i, j, 4));
+          // Край облака — полупрозрачные клочья, середина плотная
+          const al = Math.min(0.97, 0.22 + body * 8);
+          const levels = top > 0.95 ? 3 : top > 0.45 ? 2 : 1;
+          for (let l = 0; l < levels; l++) {
+            const f = levels === 1 ? 0.3 : l / (levels - 1);
+            const a = hash(i, j, 10 + l) * 6.283;
+            const d = l ? 0.25 * st * hash(i, j, 20 + l) : 0;
+            put(x + Math.cos(a) * d, 0.80 + top * f * 0.8, z + Math.sin(a) * d, r * (1 - 0.34 * f), gx, gz, 0.10 + 0.90 * Math.min(1, top * (0.35 + 0.65 * f)), hash(i, j, 30 + l), al);
+          }
+          const ex = x + wx - cam.x, ez = z + wz - cam.z;
+          if (ex * ex + ez * ez < fine2) {
+            // Мелкие клубы по поверхности купола
+            for (let m = 0; m < 4; m++) {
+              const a = (m + hash(i, j, 40 + m)) * 1.5708;
+              const up = hash(i, j, 50 + m);
+              const ring = r * (0.95 - 0.55 * up);
+              put(x + Math.cos(a) * ring, 0.80 + top * (0.1 + 0.85 * up), z + Math.sin(a) * ring, r * (0.28 + 0.24 * hash(i, j, 60 + m)),
+                gx * 0.6 + Math.cos(a) * 0.4, gz * 0.6 + Math.sin(a) * 0.4, 0.2 + 0.8 * up * k, hash(i, j, 70 + m), 1 + al);
+            }
+          }
+        }
       }
+      P.next = P.src;
+      P.src = out;
+      P.count = n;
+      P.cx = cx;
+      P.cz = cz;
+      P.builtAt = t0;
+      P.sortX = 1e9;
+    }
+
+    // Прозрачные клубы рисуются от дальних к ближним: сортировка подсчётом, линейное время
+    _sortCloudPuffs() {
+      const P = this.cloudPuffs;
+      const c = this.camera.position;
+      const moved = Math.hypot(c.x - P.sortX, c.y - P.sortY, c.z - P.sortZ);
+      if (moved < 0.02 + c.y * 0.02) return;
+      P.sortX = c.x; P.sortY = c.y; P.sortZ = c.z;
+      const BUCKETS = 4096;
+      const start = this._puffBuckets || (this._puffBuckets = new Uint32Array(BUCKETS + 1));
+      start.fill(0);
+      const wx = this.cloudWindTime * 0.028, wz = this.cloudWindTime * 0.006;
+      const s = P.src;
+      for (let i = 0; i < P.count; i++) {
+        const o = i * 9;
+        const d = Math.hypot(s[o] + wx - c.x, s[o + 1] - c.y, s[o + 2] + wz - c.z);
+        // Корень даёт мелкие корзины вблизи, где порядок заметнее
+        const k = BUCKETS - 1 - Math.min(BUCKETS - 1, (Math.sqrt(d / 400) * BUCKETS) | 0);
+        P.key[i] = k;
+        start[k + 1]++;
+      }
+      for (let k = 0; k < BUCKETS; k++) start[k + 1] += start[k];
+      for (let i = 0; i < P.count; i++) {
+        const t = start[P.key[i]]++;
+        const o = i * 9;
+        for (let m = 0; m < 4; m++) {
+          P.a.array[t * 4 + m] = s[o + m];
+          P.b.array[t * 4 + m] = s[o + 4 + m];
+        }
+        P.c.array[t] = s[o + 8];
+      }
+      P.a.updateRange.count = P.b.updateRange.count = P.count * 4;
+      P.c.updateRange.count = P.count;
+      P.a.needsUpdate = P.b.needsUpdate = P.c.needsUpdate = true;
+      P.mesh.geometry.instanceCount = P.count;
+    }
+
+    _updateCloudPuffs() {
+      const P = this.cloudPuffs;
+      const u = this.cloudVolume.material.uniforms;
+      const cam = this.camera.position;
+      // Центр области клубов — между камерой и точкой, куда она смотрит
+      let dx = this.camState.targetX - cam.x;
+      let dz = this.camState.targetZ - cam.z;
+      const len = Math.hypot(dx, dz);
+      const lim = Math.min(1, (P.radius * 0.55) / Math.max(1e-3, len));
+      P.center.set(cam.x + dx * lim, cam.z + dz * lim);
+      // Выше ~350 км камера видит только дальний слой
+      const high = Math.max(0, Math.min(1, (cam.y - P.radius * 0.55) / (P.radius * 0.35)));
+      const r1 = (P.radius - 10) * (1 - high);
+      u.uFocus.value.set(P.center.x, P.center.y, r1 * 0.66 - high * 30, Math.max(0.01, r1));
+      P.mesh.visible = high < 1;
+      if (high >= 1) return;
+      const now = performance.now();
+      const far = Math.hypot(P.center.x - P.cx, P.center.y - P.cz);
+      const camMoved = Math.hypot(cam.x - (P.camX || 1e9), cam.z - (P.camZ || 1e9));
+      if ((far > 8 || (camMoved > 7 && cam.y < P.fine) || Math.abs(this.cloudWindTime - P.builtAt) > 12) && !P.job) {
+        P.camX = cam.x;
+        P.camZ = cam.z;
+        P.job = this._fillCloudPuffs(P.center.x, P.center.y);
+      }
+      if (P.job) {
+        // После дальнего перелёта камеры старый набор бесполезен: новый собирается быстрее
+        const budget = far > P.radius ? 14 : 4;
+        let done = false;
+        while (!done && performance.now() - now < budget) done = P.job.next().done;
+        if (done) P.job = null;
+      }
+      P.mesh.material.uniforms.uWind.value.set(this.cloudWindTime * 0.028, this.cloudWindTime * 0.006);
+      this._sortCloudPuffs();
+    }
+
+    // Карта погоды на всю карту мира симулятора: R — покрытие, G — тип (слоистые/кучевые). Каждый вход — новая.
+    _makeWeatherMap(rect) {
+      const seed = (Math.random() * 0x7fffffff) | 0;
+      let rng = seed || 1337;
+      const rand = () => {
+        rng = (Math.imul(rng, 1664525) + 1013904223) >>> 0;
+        return rng / 4294967296;
+      };
+      const hash = (x, y) => {
+        let n = (Math.imul(x, 374761393) + Math.imul(y, 668265263) + seed) | 0;
+        n = Math.imul(n ^ (n >>> 13), 1274126177);
+        return ((n ^ (n >>> 16)) >>> 0) / 4294967295;
+      };
+      const noise = (x, y) => {
+        const ix = Math.floor(x), iy = Math.floor(y);
+        const fx = x - ix, fy = y - iy;
+        const ux = fx * fx * (3 - 2 * fx), uy = fy * fy * (3 - 2 * fy);
+        const a = hash(ix, iy), b = hash(ix + 1, iy), c = hash(ix, iy + 1), d = hash(ix + 1, iy + 1);
+        return a + (b - a) * ux + (c - a) * uy + (a - b - c + d) * ux * uy;
+      };
+      const fbm = (x, y, oct) => {
+        let v = 0, amp = 0.5, sum = 0;
+        for (let o = 0; o < oct; o++) {
+          v += noise(x, y) * amp;
+          sum += amp;
+          x = x * 2.03 + 17.1;
+          y = y * 2.03 + 9.7;
+          amp *= 0.5;
+        }
+        return v / sum;
+      };
+      const smooth = (a, b, v) => {
+        const t = Math.max(0, Math.min(1, (v - a) / (b - a)));
+        return t * t * (3 - 2 * t);
+      };
+
+      // Климат: где облака вероятнее (Европа, Чёрное море, Кавказ, тропики), где почти всегда ясно (Сахара, Аравия)
+      const zones = [
+        { lat: 50, lon: 25, rLat: 12, rLon: 34, k: 0.13 },
+        { lat: 41, lon: 41, rLat: 6, rLon: 14, k: 0.09 },
+        { lat: 37, lon: 18, rLat: 7, rLon: 16, k: 0.05 },
+        { lat: 6, lon: 30, rLat: 9, rLon: 60, k: 0.13 },
+        { lat: 25, lon: 12, rLat: 8, rLon: 24, k: -0.13 },
+        { lat: 22, lon: 48, rLat: 8, rLon: 12, k: -0.11 },
+        // Главный район игры: сплошной фронт здесь реже, чтобы карта оставалась читаемой
+        { lat: 31.8, lon: 35, rLat: 2.8, rLon: 2.8, k: -0.09 }
+      ];
+      // Циклоны: закрученные спирали облаков, каждый раз в других местах
+      const storms = [];
+      const stormCount = 2 + Math.floor(rand() * 3);
+      for (let i = 0; i < stormCount; i++) {
+        storms.push({ lat: 35 + rand() * 20, lon: -6 + rand() * 78, r: 4.5 + rand() * 4.5, turn: 2.2 + rand() * 1.6, ph: rand() * 6.28 });
+      }
+      // Атмосферные фронты: длинные изогнутые полосы
+      const fronts = [];
+      const frontCount = 3 + Math.floor(rand() * 3);
+      for (let i = 0; i < frontCount; i++) {
+        fronts.push({
+          lat: 18 + rand() * 34, lon: -4 + rand() * 80, ang: -0.9 + rand() * 1.5,
+          len: 9 + rand() * 13, wid: 0.9 + rand() * 1.5, bend: (rand() - 0.5) * 0.07
+        });
+      }
+
+      // Несколько кучевых полей всегда есть в районе Израиля, каждый раз в других местах
+      const local = [];
+      for (let i = 0; i < 5; i++) {
+        local.push({ lat: 29.4 + rand() * 5, lon: 31.6 + rand() * 6.4, rLat: 0.35 + rand() * 0.7, rLon: 0.5 + rand() * 1.1 });
+      }
+
+      const W = 768;
+      const H = Math.round((W * rect.w) / rect.z);
+      const data = new Uint8Array(W * H * 4);
+      for (let y = 0; y < H; y++) {
+        for (let x = 0; x < W; x++) {
+          const ll = window.xzToLatLon(rect.x + ((x + 0.5) / W) * rect.z, rect.y + ((y + 0.5) / H) * rect.w);
+          const u = ll.lon * 0.11;
+          const v = ll.lat * 0.13;
+          // Искажение координат шумом даёт вытянутые, закрученные массивы вместо круглых пятен
+          const wx = (fbm(u + 31, v + 7, 3) - 0.5) * 3.4;
+          const wy = (fbm(u - 12, v + 53, 3) - 0.5) * 2.6;
+          let c = (fbm(u * 0.8 + wx, v * 1.25 + wy, 5) - 0.5) * 1.9 + 0.375;
+          const type = smooth(0.40, 0.58, fbm(u * 0.9 + 77 + wy * 0.4, v * 0.9 - 41, 3));
+          for (const z of zones) {
+            const dLat = (ll.lat - z.lat) / z.rLat;
+            const dLon = (ll.lon - z.lon) / z.rLon;
+            c += z.k * 1.35 * Math.exp(-(dLat * dLat + dLon * dLon));
+          }
+          // Поля мелких кучевых облаков хорошей погоды: рассыпаны везде, кроме сухих пустынь
+          const fair = fbm(u * 2.6 - wx * 0.6 + 140, v * 2.8 + wy * 0.6, 4);
+          c = Math.max(c, 0.36 + 0.28 * smooth(0.42, 0.64, fair) + (c < 0.22 ? -0.10 : 0));
+          for (const f of local) {
+            const dy = (ll.lat - f.lat) / f.rLat + wy * 0.5;
+            const dx = (ll.lon - f.lon) / f.rLon + wx * 0.4;
+            c = Math.max(c, 0.57 * Math.exp(-(dx * dx + dy * dy) * 0.7));
+          }
+          let strat = 0;
+          for (const s of storms) {
+            const dy = ll.lat - s.lat;
+            const dx = (ll.lon - s.lon) * 0.76;
+            const r = Math.hypot(dx, dy) / s.r;
+            if (r > 1.5) continue;
+            const arm = Math.cos(2 * (Math.atan2(dy, dx) + s.turn * Math.log(r + 0.12)) + s.ph + wx * 0.5);
+            const k = (smooth(1.5, 0.55, r) * (0.10 + 0.34 * smooth(-0.1, 0.9, arm)) + 0.22 * smooth(0.32, 0.1, r)) - 0.12 * smooth(1.5, 0.8, r) * smooth(0.1, -0.8, arm);
+            c += k;
+            strat = Math.max(strat, smooth(1.3, 0.4, r));
+          }
+          for (const f of fronts) {
+            const dy = ll.lat - f.lat + wy * 0.5;
+            const dx = (ll.lon - f.lon) * 0.85;
+            const along = dx * Math.cos(f.ang) + dy * Math.sin(f.ang);
+            const across = -dx * Math.sin(f.ang) + dy * Math.cos(f.ang) + f.bend * along * along;
+            const k = Math.exp(-Math.pow(along / f.len, 4) - Math.pow(across / f.wid, 2));
+            c += k * 0.30;
+            strat = Math.max(strat, k * 0.7);
+          }
+          const q = (y * W + x) * 4;
+          data[q] = Math.round(255 * Math.max(0, Math.min(0.90, c)));
+          data[q + 1] = Math.round(255 * type * (1 - strat * 0.8) * 0.9);
+          // Плавный сдвиг координат шума: узор не повторяется и не выстраивается в решётку
+          data[q + 2] = Math.round(255 * fbm(u * 1.9 + 211, v * 1.9 + 17, 2));
+          data[q + 3] = Math.round(255 * fbm(u * 1.9 - 63, v * 1.9 + 129, 2));
+        }
+      }
+      const tex = new THREE.DataTexture(data, W, H, THREE.RGBAFormat);
+      tex.minFilter = tex.magFilter = THREE.LinearFilter;
+      tex.generateMipmaps = false;
+      tex.needsUpdate = true;
+      return tex;
+    }
+
+    // Бесшовная текстура шума 512×512: R — мягкий фрактальный шум, G — «клубы» (обратный ячеистый шум) для кучевых облаков
+    _makeCloudNoise() {
+      const N = 512;
+      const data = new Uint8Array(N * N * 4);
+      const hash = (x, y, o) => {
+        let n = (Math.imul(x, 374761393) + Math.imul(y, 668265263) + Math.imul(o, 1442695041)) | 0;
+        n = Math.imul(n ^ (n >>> 13), 1274126177);
+        return ((n ^ (n >>> 16)) >>> 0) / 4294967295;
+      };
+      const R = new Float32Array(N * N);
+      const G = new Float32Array(N * N);
+      const addValue = (per, amp, o) => {
+        for (let y = 0; y < N; y++) {
+          const fy0 = (y / N) * per, iy = Math.floor(fy0), fy = fy0 - iy, uy = fy * fy * (3 - 2 * fy);
+          for (let x = 0; x < N; x++) {
+            const fx0 = (x / N) * per, ix = Math.floor(fx0), fx = fx0 - ix, ux = fx * fx * (3 - 2 * fx);
+            const x1 = (ix + 1) % per, y1 = (iy + 1) % per;
+            const a = hash(ix, iy, o), b = hash(x1, iy, o), c = hash(ix, y1, o), d = hash(x1, y1, o);
+            R[y * N + x] += (a + (b - a) * ux + (c - a) * uy + (a - b - c + d) * ux * uy) * amp;
+          }
+        }
+      };
+      const addWorley = (per, amp, o) => {
+        const px = new Float32Array(per * per), py = new Float32Array(per * per);
+        for (let j = 0; j < per; j++) for (let i = 0; i < per; i++) {
+          px[j * per + i] = hash(i, j, o);
+          py[j * per + i] = hash(i, j, o + 50);
+        }
+        for (let y = 0; y < N; y++) {
+          const fy = (y / N) * per, iy = Math.floor(fy);
+          for (let x = 0; x < N; x++) {
+            const fx = (x / N) * per, ix = Math.floor(fx);
+            let best = 9;
+            for (let j = -1; j <= 1; j++) for (let i = -1; i <= 1; i++) {
+              const k = ((iy + j + per) % per) * per + ((ix + i + per) % per);
+              const dx = ix + i + px[k] - fx, dy = iy + j + py[k] - fy;
+              const d = dx * dx + dy * dy;
+              if (d < best) best = d;
+            }
+            G[y * N + x] += Math.max(0, 1 - Math.sqrt(best)) * amp;
+          }
+        }
+      };
+      [[4, 0.5], [8, 0.27], [16, 0.14], [32, 0.08], [64, 0.045], [128, 0.025]].forEach(([p, a], i) => addValue(p, a, i + 1));
+      [[7, 0.5], [15, 0.28], [31, 0.15], [63, 0.07]].forEach(([p, a], i) => addWorley(p, a, i + 11));
+      // Растягиваем на весь диапазон 0..1, чтобы порог покрытия в шейдере работал предсказуемо
+      const norm = (src, ch) => {
+        let lo = Infinity, hi = -Infinity;
+        for (let i = 0; i < src.length; i++) { lo = Math.min(lo, src[i]); hi = Math.max(hi, src[i]); }
+        for (let i = 0; i < src.length; i++) data[i * 4 + ch] = Math.round((255 * (src[i] - lo)) / (hi - lo));
+      };
+      norm(R, 0);
+      norm(G, 1);
+      for (let i = 3; i < data.length; i += 4) data[i] = 255;
+      const tex = new THREE.DataTexture(data, N, N, THREE.RGBAFormat);
+      tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+      tex.minFilter = THREE.LinearMipmapLinearFilter;
+      tex.magFilter = THREE.LinearFilter;
+      tex.generateMipmaps = true;
+      tex.needsUpdate = true;
+      return tex;
+    }
+
+    _updateClouds3D(dt) {
+      if (!this.cloudVolume || !this.showClouds) return;
+      this.cloudWindTime += dt * Math.min(4, Math.max(0.25, this.timeScale || 1));
+      const u = this.cloudVolume.material.uniforms;
+      u.uTime.value = this.cloudWindTime;
+      // Размер пикселя на единице расстояния: по нему шейдер выбирает детализацию шума
+      u.uPx.value = (2 * Math.tan((this.camera.fov * Math.PI) / 360)) / Math.max(1, this.renderer.domElement.height);
+      this.camera.getWorldDirection(u.uFwd.value);
+      this._updateCloudPuffs();
     }
 
     setSystemPk(typeId, pct) {
@@ -1980,7 +2333,7 @@ float hazeDepth(float d, float h0, float h1, float sh) {
             }
             if (this.tileTexCache) {
               this.tileTexCache.set(url, tex);
-              while (this.tileTexCache.size > 4800) {
+              while (this.tileTexCache.size > this._tileCacheMax) {
                 let evicted = false;
                 for (const [oldK, oldT] of this.tileTexCache.entries()) {
                   if (oldT && oldT.userData && oldT.userData.pinned) continue;
@@ -2089,6 +2442,7 @@ float hazeDepth(float d, float h0, float h1, float sh) {
     // Постоянный закреплённый Zoom 12 строго по СУШЕ Израиля (без пустых морских тайлов, фоновый приоритет 6.0 — не мешает камере!)
     _loadIsraelPinnedTiles() {
       if (!this.israelPinnedGroup || this.mapStyle !== 'satellite') return;
+      if (this.touchUi) return; // на телефоне Z12 грузится только под камерой (экономия видеопамяти)
       const style = MAP_STYLES.satellite;
       const z = 12;
       const centerT = window.latLonToTile(32.08, 35.10, z);
@@ -2232,7 +2586,7 @@ float hazeDepth(float d, float h0, float h1, float sh) {
       if (midZ >= 7) {
         const mt = window.latLonToTile(center.lat, center.lon, midZ);
         const midCore = 4;
-        const midFwd = midZ === 10 ? 11 : midZ === 9 ? 9 : 7;
+        const midFwd = (midZ === 10 ? 11 : midZ === 9 ? 9 : 7) - (this.touchUi ? 2 : 0);
         const midKeyNow = `${this.mapStyle}:${midZ}:${mt.tx}:${mt.ty}:${isTopDown ? 'td' : yawSector}`;
         if (midKeyNow !== this.lastMidKey) {
           this.lastMidKey = midKeyNow;
@@ -2290,8 +2644,8 @@ float hazeDepth(float d, float h0, float h1, float sh) {
 
       // 2. Основной сверхчёткий слой по направлению взгляда (быстрая прогрузка без перегрузки очереди!)
       const { tx, ty } = window.latLonToTile(center.lat, center.lon, targetZ);
-      const dynCore = 5;
-      const dynFwd =
+      const dynCore = this.touchUi ? 4 : 5;
+      const dynFwd = (this.touchUi ? -3 : 0) + (
         targetZ === 12
           ? 14 // ~120 км вперёд по взгляду на сверхчётком Zoom 12 + 360 км Zoom 10 без стыков!
           : targetZ === 11
@@ -2302,7 +2656,7 @@ float hazeDepth(float d, float h0, float h1, float sh) {
                 ? 10 // ~660 км вперёд на Zoom 9!
                 : targetZ === 8
                   ? 8 // ~1060 км вперёд на Zoom 8!
-                  : 6; // ±1600 км на Zoom 7 из космоса!
+                  : 6); // ±1600 км на Zoom 7 из космоса!
       const keyNow = `${this.mapStyle}:${targetZ}:${tx}:${ty}:${isTopDown ? 'td' : yawSector}:${this.showLabels ? 1 : 0}`;
       if (keyNow !== this.lastDynamicKey) {
         this.lastDynamicKey = keyNow;
@@ -2513,7 +2867,7 @@ float hazeDepth(float d, float h0, float h1, float sh) {
                 tex.minFilter = THREE.LinearMipmapLinearFilter;
                 tex.magFilter = THREE.LinearFilter;
                 this.tileTexCache.set(url, tex);
-                while (this.tileTexCache.size > 4800) {
+                while (this.tileTexCache.size > this._tileCacheMax) {
                   let evicted = false;
                   for (const [oldK, oldT] of this.tileTexCache.entries()) {
                     if (oldT && oldT.userData && oldT.userData.pinned) continue;
@@ -2659,7 +3013,7 @@ float hazeDepth(float d, float h0, float h1, float sh) {
                   } catch (_) {}
                 }
                 this.tileTexCache.set(url, tex);
-                while (this.tileTexCache.size > 4800) {
+                while (this.tileTexCache.size > this._tileCacheMax) {
                   let evicted = false;
                   for (const [oldK, oldT] of this.tileTexCache.entries()) {
                     if (oldT && oldT.userData && oldT.userData.pinned) continue;
@@ -6501,6 +6855,17 @@ float hazeDepth(float d, float h0, float h1, float sh) {
       }
     }
 
+    // Один палец двигает карту, но при слежении за ракетой и вплотную к технике вращает камеру вокруг неё
+    _touchPans(e) {
+      return !!(
+        this.touchUi &&
+        e.pointerType !== 'mouse' &&
+        this.touchMode === 'pan' &&
+        !this.focusedThreatId &&
+        this.targetCam.distance > 0.5
+      );
+    }
+
     _bindEvents() {
       window.addEventListener('resize', () => this._resize());
       this.canvas.addEventListener('contextmenu', (e) => e.preventDefault());
@@ -6521,9 +6886,10 @@ float hazeDepth(float d, float h0, float h1, float sh) {
           const pts = Array.from(this.activePointers.values());
           this.pinchLastDist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
           this.pinchLastMid = { x: (pts[0].x + pts[1].x) * 0.5, y: (pts[0].y + pts[1].y) * 0.5 };
+          this.pinchLastAngle = Math.atan2(pts[1].y - pts[0].y, pts[1].x - pts[0].x);
           this.dragMode = 'pinch';
         } else if (this.activePointers.size === 1) {
-          this.dragMode = e.button === 2 || e.shiftKey ? 'pan' : 'orbit';
+          this.dragMode = e.button === 2 || e.shiftKey || this._touchPans(e) ? 'pan' : 'orbit';
           this.pointerDownPos = { x: e.clientX, y: e.clientY };
           this.lastMouse = { x: e.clientX, y: e.clientY };
         }
@@ -6545,7 +6911,16 @@ float hazeDepth(float d, float h0, float h1, float sh) {
               if (this.targetCam.targetY < 0.005) this.targetCam.targetY = 0;
             }
           }
-          if (this.pinchLastMid) {
+          if (this.touchUi && this.touchMode === 'pan' && this.pinchLastMid) {
+            // Как в картах Android: поворот двумя пальцами вращает, сдвиг двух пальцев вверх/вниз наклоняет
+            const ang = Math.atan2(pts[1].y - pts[0].y, pts[1].x - pts[0].x);
+            let dA = ang - (Number.isFinite(this.pinchLastAngle) ? this.pinchLastAngle : ang);
+            if (dA > Math.PI) dA -= Math.PI * 2;
+            if (dA < -Math.PI) dA += Math.PI * 2;
+            this.targetCam.yaw += dA;
+            this.targetCam.pitch = Math.max(-1.42, Math.min(1.54, this.targetCam.pitch + (mid.y - this.pinchLastMid.y) * 0.0062));
+            this.pinchLastAngle = ang;
+          } else if (this.pinchLastMid) {
             const dx = mid.x - this.pinchLastMid.x;
             const dy = mid.y - this.pinchLastMid.y;
             this.unfollowThreat();
@@ -6575,11 +6950,15 @@ float hazeDepth(float d, float h0, float h1, float sh) {
           );
         } else if (this.dragMode === 'pan') {
           this.unfollowThreat();
-          const panSpeed = this.targetCam.distance * 0.0014;
+          // На телефоне карта идёт ровно за пальцем: мировых единиц на CSS-пиксель при угле обзора 48°
+          const panSpeed = this.touchUi
+            ? (this.targetCam.distance * 0.89) / Math.max(1, this.canvas.clientHeight)
+            : this.targetCam.distance * 0.0014;
+          const pdy = this.touchUi ? dy / Math.max(0.4, Math.abs(Math.sin(this.camState.pitch))) : dy;
           const cy = Math.cos(this.camState.yaw);
           const sy = Math.sin(this.camState.yaw);
-          this.targetCam.targetX -= (dx * cy + dy * sy) * panSpeed;
-          this.targetCam.targetZ -= (-dx * sy + dy * cy) * panSpeed;
+          this.targetCam.targetX -= (dx * cy + pdy * sy) * panSpeed;
+          this.targetCam.targetZ -= (-dx * sy + pdy * cy) * panSpeed;
           this.targetCam.targetX = Math.max(-420, Math.min(480, this.targetCam.targetX));
           this.targetCam.targetZ = Math.max(-360, Math.min(380, this.targetCam.targetZ));
         }
@@ -6660,7 +7039,7 @@ float hazeDepth(float d, float h0, float h1, float sh) {
         } else if (this.activePointers.size === 1) {
           const [pt] = Array.from(this.activePointers.values());
           this.lastMouse = { x: pt.x, y: pt.y };
-          this.dragMode = 'orbit';
+          this.dragMode = this._touchPans(e) ? 'pan' : 'orbit';
         }
         try {
           this.canvas.releasePointerCapture(e.pointerId);
@@ -6688,6 +7067,11 @@ float hazeDepth(float d, float h0, float h1, float sh) {
 
       this.canvas.addEventListener('dblclick', () => {
         if (this.menuLocked) return;
+        if (this.touchUi) {
+          // Двойной тап приближает, как в любых картах на телефоне
+          if (!this.placementMode) this.targetCam.distance = Math.max(0.0012, this.targetCam.distance * 0.5);
+          return;
+        }
         this.setCameraPreset('israel');
       });
 
@@ -6913,7 +7297,7 @@ float hazeDepth(float d, float h0, float h1, float sh) {
     _tryPickThreat(clientX, clientY) {
       const rect = this.canvas.getBoundingClientRect();
       let bestId = null;
-      let bestDist = 26;
+      let bestDist = this.touchUi ? 40 : 26; // палец менее точен, чем мышь
       const v = new THREE.Vector3();
 
       const checkList = [...this.threats, ...this.interceptors];
@@ -11093,7 +11477,7 @@ float hazeDepth(float d, float h0, float h1, float sh) {
       HAZE_UNIFORMS.uHazeCamPos.value.copy(this.camera.position);
 
       // Обновляем объёмные 3D-облака (дрейф по ветру и мягкое рассеивание в упор)
-      this._updateClouds3D(dt, curDist);
+      this._updateClouds3D(dt);
 
       // Обновляем событийный режиссёр трейлера (если запущен)
       if (this.trailerRunning) {
@@ -11250,11 +11634,27 @@ float hazeDepth(float d, float h0, float h1, float sh) {
       }
     }
 
+    // Телефон: если кадры идут медленнее ~30 в секунду, разрешение рендера снижается ступенями (интерфейс остаётся чётким)
+    _adaptResolution(dt) {
+      if (document.hidden || dt <= 0) return;
+      this._frameAvg = (this._frameAvg || 0.02) * 0.97 + dt * 0.03;
+      this._frameCount = (this._frameCount || 0) + 1;
+      if (this._frameCount < 150) return;
+      if (this._frameAvg > 0.034 && this._pixelRatio > 1) {
+        this._pixelRatio = Math.max(1, this._pixelRatio - 0.25);
+        this.renderer.setPixelRatio(this._pixelRatio);
+        this._resize();
+        this._frameCount = 0;
+        this._frameAvg = 0.02;
+      }
+    }
+
     _loop(ts) {
       const dt = Math.min(0.05, (ts - this.lastTs) / 1000);
       this.lastTs = ts;
       this._update(dt);
       this.renderer.render(this.scene, this.camera);
+      if (this.touchUi) this._adaptResolution(dt);
       requestAnimationFrame(this._loop);
     }
   }

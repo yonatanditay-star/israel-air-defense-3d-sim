@@ -4,7 +4,28 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>ПВО / ПРО Израиля — Интерактивная 3D-визуализация эшелонов</title>
-  <link rel="stylesheet" href="styles.css?v=20261220eox18" />
+  <link rel="stylesheet" href="styles.css?v=20261220m1" />
+  <link rel="stylesheet" href="mobile.css?v=20261220m1" />
+  <script>
+    // Телефон или планшет: включаем мобильный интерфейс (mobile.css + mobile.js). На ПК класс не ставится.
+    // Для проверки на компьютере: ?mobile=1
+    (function () {
+      var ua = navigator.userAgent;
+      var touch = /Android|iPhone|iPad|iPod|Mobile/i.test(ua) ||
+        (!/Windows NT/.test(ua) && matchMedia('(pointer: coarse)').matches);
+      var small = Math.min(screen.width, screen.height) <= 900;
+      if (!/[?&]mobile=1/.test(location.search) && !(touch && small)) return;
+      document.documentElement.classList.add('is-mobile');
+      document.querySelector('meta[name=viewport]').content = 'width=device-width, initial-scale=1, viewport-fit=cover';
+      [['meta', { name: 'theme-color', content: '#050a14' }],
+       ['link', { rel: 'manifest', href: 'manifest.webmanifest' }],
+       ['link', { rel: 'apple-touch-icon', href: 'icons/icon-192.png' }]].forEach(function (d) {
+        var n = document.createElement(d[0]);
+        for (var k in d[1]) n.setAttribute(k, d[1][k]);
+        document.head.appendChild(n);
+      });
+    })();
+  </script>
 </head>
 <body>
   <div class="viewport">
@@ -756,8 +777,9 @@
   </div>
 
   <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/build/three.min.js"></script>
-  <script src="data.js?v=20261220eox18"></script>
-  <script src="engine3d.js?v=20261220eox18"></script>
-  <script src="app.js?v=20261220eox18"></script>
+  <script src="data.js?v=20261220m1"></script>
+  <script src="engine3d.js?v=20261220m1"></script>
+  <script src="app.js?v=20261220m1"></script>
+  <script src="mobile.js?v=20261220m1"></script>
 </body>
 </html>

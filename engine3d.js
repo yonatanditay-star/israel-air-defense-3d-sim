@@ -30,6 +30,8 @@
   const HAZE_UNIFORMS = {
     uHazeOn: { value: 1 },
     uHazeCamAltKm: { value: 50 },
+    // Своя позиция камеры: встроенная cameraPosition в MeshBasicMaterial без envMap не передаётся (была бы 0,0,0)
+    uHazeCamPos: { value: new THREE.Vector3() },
     uHazeSunDir: { value: new THREE.Vector3(-0.58, 0.62, 0.52).normalize() }
   };
   const HAZE_VERTEX_PARS = '\nvarying vec3 vHazeWorld;';
@@ -37,6 +39,7 @@
   const HAZE_FRAGMENT_PARS = `
 uniform float uHazeOn;
 uniform float uHazeCamAltKm;
+uniform vec3 uHazeCamPos;
 uniform vec3 uHazeSunDir;
 varying vec3 vHazeWorld;
 // Оптическая толщина слоя с высотой однородной атмосферы sh (км) на отрезке длиной d (км) между высотами h0 и h1
@@ -47,7 +50,7 @@ float hazeDepth(float d, float h0, float h1, float sh) {
 }`;
   const HAZE_FRAGMENT = `
   if (uHazeOn > 0.5) {
-    vec3 hzRay = vHazeWorld - cameraPosition;
+    vec3 hzRay = vHazeWorld - uHazeCamPos;
     float hzDistKm = length(hzRay) * 4.0;                    // 1 ед. сцены = 0,25 км
     float hzGroundKm = max(vHazeWorld.y, 0.0) * 2.7586;      // рельеф поднят в 1,45 раза
     float hzCamKm = max(uHazeCamAltKm, hzGroundKm);
@@ -62,10 +65,53 @@ float hazeDepth(float d, float h0, float h1, float sh) {
     // Вблизи (до ~20 км) снимок в исходных цветах, дымка проявляется только на десятках километров
     float hzNear = smoothstep(20.0, 70.0, hzDistKm);
     vec3 hzMix = clamp(pow(vec3(1.0) - hzT, vec3(1.6)), 0.0, 0.85) * hzNear;
+    // У самой линии горизонта (луч почти горизонтален) земля плавно растворяется в цвете неба, без резкого края карты
+    float hzElev = max(-hzRay.y, 0.0) / max(length(hzRay), 1e-4);
+    float hzHor = (1.0 - smoothstep(0.004, 0.06, hzElev)) * hzNear;
+    hzMix = max(hzMix, vec3(hzHor * 0.95));
+    hzAir = mix(hzAir, vec3(0.80, 0.85, 0.90), hzHor * (1.0 - hzHigh));
     gl_FragColor.rgb = mix(gl_FragColor.rgb, hzAir, hzMix);
   }`;
 
-  function setupTileShader(mat, seaMode, pullRank) {
+  // Выравнивание швов мозаики EOX (Сирия, Ирак, Иордания, север Саудовской Аравии, Кувейт): в мозаике соседние
+  // снимки разного дня стыкуются прямыми линиями с заметной разницей тона. tools/seam_correction.py находит эти
+  // прямые швы и решает уравнение Пуассона: получается плавное поле поправки цвета (лог-RGB), которое гасит
+  // скачок ровно на шве и сходит на нет вдали от него. Поле одно на все зумы, поэтому цвет не прыгает при смене
+  // уровня детализации. Покрытие: пиксели Z7 x 1150–3100, y 800–2400.
+  const SEAM_RECT = { x0: 1150, y0: 800, w: 1950, h: 1600, z: 7, range: 0.6 };
+  const SEAM_UNIFORMS = { uSeamTex: { value: null } };
+  let seamTexRequested = false;
+  function ensureSeamTexture() {
+    if (seamTexRequested) return;
+    seamTexRequested = true;
+    new THREE.TextureLoader().load('tiles/eox-seam-correction.png', (tex) => {
+      tex.flipY = false;
+      tex.generateMipmaps = false;
+      tex.minFilter = THREE.LinearFilter;
+      tex.magFilter = THREE.LinearFilter;
+      tex.wrapS = tex.wrapT = THREE.ClampToEdgeWrapping;
+      tex.needsUpdate = true;
+      SEAM_UNIFORMS.uSeamTex.value = tex;
+    });
+  }
+  const SEAM_FRAGMENT = `
+          if (uSeamReady > 0.5) {
+            vec2 seamUv = (uSeamTile.xy + vec2(vUv.x, 1.0 - vUv.y) * uSeamTile.z - uSeamRect.xy) / uSeamRect.zw;
+            if (seamUv.x > 0.0 && seamUv.x < 1.0 && seamUv.y > 0.0 && seamUv.y < 1.0) {
+              vec3 seamC = (texture2D(uSeamTex, seamUv).rgb - 128.0 / 255.0) * (255.0 / 127.0 * ${SEAM_RECT.range.toFixed(2)});
+              float seamLand = 1.0 - smoothstep(0.03, 0.08, diffuseColor.b - diffuseColor.r);
+              vec3 seamFixed = (diffuseColor.rgb + 0.03) * exp(seamC) - 0.03;
+              diffuseColor.rgb = mix(diffuseColor.rgb, clamp(seamFixed, 0.0, 1.0), seamLand);
+            }
+          }`;
+
+  function setupTileShader(mat, seaMode, pullRank, tile) {
+    const seamOn = !!(seaMode && tile);
+    if (seamOn) {
+      ensureSeamTexture();
+      const k = Math.pow(2, SEAM_RECT.z - tile.z) * 256;
+      mat.__seamTile = { value: new THREE.Vector3(tile.x * k, tile.y * k, k) };
+    }
     mat.__pull = { value: pullRank * TILE_PULL_STEP };
     mat.__pullBase = pullRank * TILE_PULL_STEP;
     mat.onBeforeCompile = (shader) => {
@@ -73,6 +119,16 @@ float hazeDepth(float d, float h0, float h1, float sh) {
       shader.uniforms.uHazeOn = HAZE_UNIFORMS.uHazeOn;
       shader.uniforms.uHazeCamAltKm = HAZE_UNIFORMS.uHazeCamAltKm;
       shader.uniforms.uHazeSunDir = HAZE_UNIFORMS.uHazeSunDir;
+      shader.uniforms.uHazeCamPos = HAZE_UNIFORMS.uHazeCamPos;
+      if (seamOn) {
+        shader.uniforms.uSeamTex = SEAM_UNIFORMS.uSeamTex;
+        shader.uniforms.uSeamTile = mat.__seamTile;
+        shader.uniforms.uSeamRect = { value: new THREE.Vector4(SEAM_RECT.x0, SEAM_RECT.y0, SEAM_RECT.w, SEAM_RECT.h) };
+        shader.uniforms.uSeamReady = { get value() { return SEAM_UNIFORMS.uSeamTex.value ? 1 : 0; } };
+        shader.fragmentShader = shader.fragmentShader
+          .replace('#include <common>', '#include <common>\nuniform sampler2D uSeamTex;\nuniform vec3 uSeamTile;\nuniform vec4 uSeamRect;\nuniform float uSeamReady;')
+          .replace('#include <map_fragment>', '#include <map_fragment>' + SEAM_FRAGMENT);
+      }
       shader.vertexShader = shader.vertexShader
         .replace('#include <common>', '#include <common>\nuniform float uTilePull;' + HAZE_VERTEX_PARS)
         .replace(
@@ -113,7 +169,7 @@ float hazeDepth(float d, float h0, float h1, float sh) {
         );
       }
     };
-    mat.customProgramCacheKey = () => 'tile_' + (seaMode || 'none');
+    mat.customProgramCacheKey = () => 'tile_' + (seaMode || 'none') + (seamOn ? '_seam' : '');
   }
 
   function setTileRetired(mesh, retired) {
@@ -1812,7 +1868,7 @@ float hazeDepth(float d, float h0, float h1, float sh) {
       if (!transparent) {
         const pullRank = !is3DRelief ? 0 : isDetailLayer ? 0 : isPinnedLayer ? -1 : isDynamicLayer ? -2 : -3;
         const seaMode = !url.includes('eox') ? null : z >= 11 ? 'cut' : 'tint';
-        setupTileShader(mat, seaMode, pullRank);
+        setupTileShader(mat, seaMode, pullRank, seaMode ? { z, x: tx, y: ty } : null);
       }
 
       const mesh = new THREE.Mesh(geo, mat);
@@ -11032,6 +11088,7 @@ float hazeDepth(float d, float h0, float h1, float sh) {
 
       // Высота камеры над уровнем моря для дымки (км)
       HAZE_UNIFORMS.uHazeCamAltKm.value = Math.max(0, this.camera.position.y) * 4.0;
+      HAZE_UNIFORMS.uHazeCamPos.value.copy(this.camera.position);
 
       // Обновляем объёмные 3D-облака (дрейф по ветру и мягкое рассеивание в упор)
       this._updateClouds3D(dt, curDist);

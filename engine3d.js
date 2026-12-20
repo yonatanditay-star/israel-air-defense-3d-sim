@@ -13,21 +13,43 @@
     12: [2433, 2459, 1641, 1700]
   };
 
+  // Порядок слоёв карты на 3D-рельефе без мерцания. Слои разной детальности (mid → dynamic → israelPinned → detail)
+  // строятся с разной сеткой, и на склонах грубая сетка местами выше точной: грубый слой проступал полосами и мерцал
+  // при движении камеры. Каждый более точный слой сдвигается к камере на долю расстояния (масштаб view-space вектора:
+  // экранная позиция не меняется, меняется только глубина), устаревший тайл — на полшага ниже нового.
+  const TILE_PULL_STEP = 0.0025;
+
   // У EOX море на Z11+ почти чёрное (сырой Sentinel-2), а на Z10 и ниже — синее с рельефом дна: без поправки
   // при приближении и движении по воде темнеют квадраты. Шейдер выбрасывает тёмно-синие пиксели моря на Z11+,
   // и сквозь них видна синяя вода нижних зумов (подложка Z6 загружена всегда). Тёмная зелень суши не трогается.
-  function applySeaCutout(mat) {
+  function setupTileShader(mat, seaCutout, pullRank) {
+    mat.__pull = { value: pullRank * TILE_PULL_STEP };
+    mat.__pullBase = pullRank * TILE_PULL_STEP;
     mat.onBeforeCompile = (shader) => {
-      shader.fragmentShader = shader.fragmentShader.replace(
-        '#include <map_fragment>',
-        `#include <map_fragment>
-        {
-          float seaMx = max(diffuseColor.r, max(diffuseColor.g, diffuseColor.b));
-          if (seaMx < 0.03 || (seaMx < 0.11 && diffuseColor.b > diffuseColor.r + 0.02 && diffuseColor.b >= diffuseColor.g)) discard;
-        }`
-      );
+      shader.uniforms.uTilePull = mat.__pull;
+      shader.vertexShader = shader.vertexShader
+        .replace('#include <common>', '#include <common>\nuniform float uTilePull;')
+        .replace(
+          '#include <project_vertex>',
+          '#include <project_vertex>\nmvPosition.xyz *= (1.0 - uTilePull);\ngl_Position = projectionMatrix * mvPosition;'
+        );
+      if (seaCutout) {
+        shader.fragmentShader = shader.fragmentShader.replace(
+          '#include <map_fragment>',
+          `#include <map_fragment>
+          {
+            float seaMx = max(diffuseColor.r, max(diffuseColor.g, diffuseColor.b));
+            if (seaMx < 0.03 || (seaMx < 0.11 && diffuseColor.b > diffuseColor.r + 0.02 && diffuseColor.b >= diffuseColor.g)) discard;
+          }`
+        );
+      }
     };
-    mat.customProgramCacheKey = () => 'eoxSeaCutout';
+    mat.customProgramCacheKey = () => (seaCutout ? 'tileSea' : 'tile');
+  }
+
+  function setTileRetired(mesh, retired) {
+    const mat = mesh && mesh.material;
+    if (mat && mat.__pull) mat.__pull.value = mat.__pullBase - (retired ? TILE_PULL_STEP * 0.5 : 0);
   }
 
   const MAP_STYLES = {
@@ -219,6 +241,8 @@
       this.tileTexCache = new Map(); // LRU-кэш загруженных текстур тайлов (мгновенная прорисовка без повторного скачивания!)
       this._preloadingUrls = new Set();
       this._tileQueue = [];
+      // Тайлы EOX Z11+ целиком из открытого моря: не показываем, под ними синяя вода нижних зумов
+      this._seaOnlyTileUrls = new Set();
       this._tileInFlight = 0;
       this._maxTileConcurrent = 16;
 
@@ -1699,7 +1723,10 @@
         depthTest: is3DRelief
       });
       mat.userData = { targetOpacity: opacity, loaded: false, failed: false, is3DRelief, createdAt: performance.now() };
-      if (!transparent && z >= 11 && url.includes('eox')) applySeaCutout(mat);
+      if (!transparent) {
+        const pullRank = !is3DRelief ? 0 : isDetailLayer ? 3 : isPinnedLayer ? 2 : isDynamicLayer ? 1 : 0;
+        setupTileShader(mat, z >= 11 && url.includes('eox'), pullRank);
+      }
 
       const mesh = new THREE.Mesh(geo, mat);
       mesh.position.set(cx, 0, cz);
@@ -1709,6 +1736,13 @@
       targetGroup.add(mesh);
 
       // Мгновенная подстановка из LRU-кэша (0 мс прогрузка без мыла при зуме и переходах!)
+      const seaCheck = !transparent && z >= 11 && url.includes('eox');
+      if (seaCheck && this._seaOnlyTileUrls.has(url)) {
+        mat.userData.failed = true;
+        mesh.visible = false;
+        return mesh;
+      }
+
       const cachedTex = this.tileTexCache && this.tileTexCache.get(url);
       if (cachedTex) {
         this.tileTexCache.delete(url);
@@ -1748,6 +1782,30 @@
         }
       };
 
+      // Доля пикселей «тёмного моря» EOX в тайле (по уменьшенной копии 16×16)
+      const isSeaOnlyTile = (img) => {
+        try {
+          if (!this._seaProbeCanvas) {
+            this._seaProbeCanvas = document.createElement('canvas');
+            this._seaProbeCanvas.width = 16;
+            this._seaProbeCanvas.height = 16;
+            this._seaProbeCtx = this._seaProbeCanvas.getContext('2d', { willReadFrequently: true });
+          }
+          const pctx = this._seaProbeCtx;
+          pctx.clearRect(0, 0, 16, 16);
+          pctx.drawImage(img, 0, 0, 16, 16);
+          const d = pctx.getImageData(0, 0, 16, 16).data;
+          let sea = 0;
+          for (let i = 0; i < d.length; i += 4) {
+            const r = d[i], g = d[i + 1], b = d[i + 2];
+            if (Math.max(r, g, b) < 60 && b >= r + 2 && b >= g - 3) sea++;
+          }
+          return sea >= 256 * 0.95;
+        } catch (_) {
+          return false;
+        }
+      };
+
       const scheduleLoad = (attempt = 0) => {
         this._enqueueTileLoad({
           url,
@@ -1757,6 +1815,13 @@
             if (!tex.image || tex.image.width < 16 || isArcGisPlaceholder(tex.image)) {
               tex.dispose();
               mat.userData.failed = true;
+              return;
+            }
+            if (seaCheck && isSeaOnlyTile(tex.image)) {
+              this._seaOnlyTileUrls.add(url);
+              tex.dispose();
+              mat.userData.failed = true;
+              mesh.visible = false;
               return;
             }
             tex.anisotropy = this.maxAnisotropy;
@@ -2040,6 +2105,7 @@
               } else {
                 const entry = this.midTiles.get(k);
                 entry.retired = false;
+                setTileRetired(entry.baseMesh, false);
                 entry.baseMesh.renderOrder = -8.4;
                 entry.baseMesh.position.y = 0;
                 if (!(entry.baseMesh.material.userData && entry.baseMesh.material.userData.is3DRelief) && entry.baseMesh.material.alphaMap !== aMap) {
@@ -2051,6 +2117,7 @@
           for (const [k, entry] of this.midTiles.entries()) {
             if (!midNeeded.has(k)) {
               entry.retired = true;
+              setTileRetired(entry.baseMesh, true);
               entry.baseMesh.renderOrder = -8.6;
               if (entry.baseMesh.material && entry.baseMesh.material.userData && entry.baseMesh.material.userData.is3DRelief) {
                 entry.baseMesh.position.y = -0.006;
@@ -2129,6 +2196,7 @@
             } else {
               const entry = this.dynamicTiles.get(k);
               entry.retired = false;
+              setTileRetired(entry.baseMesh, false);
               entry.baseMesh.renderOrder = -7.8;
               entry.baseMesh.position.y = 0;
               if (entry.labelMesh) entry.labelMesh.renderOrder = -4.8;
@@ -2146,6 +2214,7 @@
         for (const [k, entry] of this.dynamicTiles.entries()) {
           if (!neededKeys.has(k)) {
             entry.retired = true;
+            setTileRetired(entry.baseMesh, true);
             entry.baseMesh.renderOrder = -8.1;
             // НИКОГДА не отключаем depthTest на устаревших 3D-тайлах — просто сдвигаем чуть ниже новых (-0.004)!
             if (entry.baseMesh.material && entry.baseMesh.material.userData && entry.baseMesh.material.userData.is3DRelief) {
@@ -2202,6 +2271,7 @@
               } else {
                 const entry = this.detailTiles.get(k);
                 entry.retired = false;
+                setTileRetired(entry.baseMesh, false);
                 entry.baseMesh.renderOrder = -7.2;
                 entry.baseMesh.position.y = 0;
                 if (!(entry.baseMesh.material.userData && entry.baseMesh.material.userData.is3DRelief) && entry.baseMesh.material.alphaMap !== aMap) {
@@ -2213,6 +2283,7 @@
           for (const [k, entry] of this.detailTiles.entries()) {
             if (!dNeeded.has(k)) {
               entry.retired = true;
+              setTileRetired(entry.baseMesh, true);
               entry.baseMesh.renderOrder = -7.45;
               if (entry.baseMesh.material && entry.baseMesh.material.userData && entry.baseMesh.material.userData.is3DRelief) {
                 entry.baseMesh.position.y = -0.0008;

@@ -911,7 +911,8 @@ float hazeDepth(float d, float h0, float h1, float sh) {
           #include <logdepthbuf_pars_fragment>
           void main() {
             vec4 tex = texture2D(uMap, vUv);
-            float alpha = tex.a * vAlpha;
+            // Плотнее в теле облака, мягкий край остаётся: полупрозрачная белизна над тёмным морем выглядела серой
+            float alpha = min(1.0, tex.a * vAlpha * 1.3);
             if (alpha < 0.012) discard;
             float L = tex.a > 0.004 ? tex.r / tex.a : 1.0;
             // Облака белые: тень в основании только лёгкая, для объёма, без серых масс
@@ -971,10 +972,11 @@ float hazeDepth(float d, float h0, float h1, float sh) {
             const relief = (body - this._cloudField(x - 1.8, z + 1.6)) * 4.2;
             const tint = Math.max(0.5, Math.min(1, 0.72 + relief + 0.12 * k + 0.08 * Math.random()));
             if (Math.random() > (type - 0.12) * 3.2) {
+              if (k < 0.18 && Math.random() < 0.6) continue; // без тонкой полупрозрачной (серой над морем) пелены
               // Слоистые: низкая сплошная пелена из широких плоских облаков
               const w = st * (2.1 + 1.9 * k) * (0.8 + 0.5 * Math.random());
               const y = Math.max(ground + 0.16, 0.63 + 0.45 * high + 0.12 * Math.random());
-              add(x, y, z, w, w * (0.40 + 0.14 * Math.random()), Math.min(0.88, 0.30 + k * 0.62), Math.min(1, tint + 0.06), 8 + ((Math.random() * 4) | 0));
+              add(x, y, z, w, w * (0.40 + 0.14 * Math.random()), Math.min(0.9, 0.48 + k * 0.55), Math.min(1, tint + 0.06), 8 + ((Math.random() * 4) | 0));
               // Из пелены местами выступают пухлые вершины
               if (k > 0.3 && Math.random() < 0.45) {
                 const r = st * (0.9 + 1.1 * Math.random());
@@ -1000,7 +1002,7 @@ float hazeDepth(float d, float h0, float h1, float sh) {
             // Мягкая пелена под группой связывает облачка в одну массу
             if (k > 0.3) {
               const wb = w * (1.6 + 0.6 * Math.random());
-              add(x, y - h * 0.12, z, wb, wb * 0.32, al * 0.55, Math.min(1, tint + 0.04), 8 + ((Math.random() * 4) | 0));
+              add(x, y - h * 0.12, z, wb, wb * 0.32, al * 0.85, Math.min(1, tint + 0.04), 8 + ((Math.random() * 4) | 0));
             }
             // Плотные очаги растут вверх; самые сильные — грозовые башни до 10–11 км
             const tower = k > 0.92 && type > 0.6 && w > st * 2.2 && Math.random() < 0.6;
@@ -1210,7 +1212,7 @@ float hazeDepth(float d, float h0, float h1, float sh) {
             vec4 b = texture2D(uNoise, (mat2(0.788, 0.616, -0.616, 0.788) * q + 11.3) / 23.0);
             float c = texture2D(uNoise, (q + 4.7) / 5.3).r;
             float body = mix(a.r * 0.62 + b.r * 0.38, a.r * 0.42 + b.r * 0.20 + b.g * 0.38, w.y) + (c - 0.5) * 0.3 - (1.02 - w.x * 0.86) + uBias;
-            float s = clamp(body * 4.0 + 0.1, 0.0, 1.0) * 0.36 * smoothstep(0.6, 4.0, cameraPosition.y) * smoothstep(-0.02, -0.12, rd.y);
+            float s = clamp(body * 4.0 + 0.1, 0.0, 1.0) * 0.24 * smoothstep(0.6, 4.0, cameraPosition.y) * smoothstep(-0.02, -0.12, rd.y);
             if (s < 0.01) discard;
             gl_FragColor = vec4(0.0, 0.0, 0.0, s);
           }`,

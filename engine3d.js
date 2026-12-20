@@ -23,17 +23,63 @@
   // У EOX море на Z11+ почти чёрное (сырой Sentinel-2), а на Z10 и ниже — синее с рельефом дна: без поправки
   // при приближении и движении по воде темнеют квадраты. Шейдер выбрасывает тёмно-синие пиксели моря на Z11+,
   // и сквозь них видна синяя вода нижних зумов (подложка Z6 загружена всегда). Тёмная зелень суши не трогается.
+  // Воздушная перспектива (слой «Дымка»): общие для всех тайлов карты значения, обновляются раз в кадр.
+  // Модель экспоненциальной атмосферы: рэлеевское рассеяние (высота однородной атмосферы 8 км, синий
+  // рассеивается сильнее красного) + аэрозольная дымка у земли (1,2 км). Оптическая толщина считается по
+  // всему лучу от камеры до точки: у земли дымка густая, с высоты слабее, из космоса почти исчезает.
+  const HAZE_UNIFORMS = {
+    uHazeOn: { value: 1 },
+    uHazeCamAltKm: { value: 50 },
+    uHazeSunDir: { value: new THREE.Vector3(-0.58, 0.62, 0.52).normalize() }
+  };
+  const HAZE_VERTEX_PARS = '\nvarying vec3 vHazeWorld;';
+  const HAZE_VERTEX = '\nvHazeWorld = (modelMatrix * vec4(transformed, 1.0)).xyz;';
+  const HAZE_FRAGMENT_PARS = `
+uniform float uHazeOn;
+uniform float uHazeCamAltKm;
+uniform vec3 uHazeSunDir;
+varying vec3 vHazeWorld;
+// Оптическая толщина слоя с высотой однородной атмосферы sh (км) на отрезке длиной d (км) между высотами h0 и h1
+float hazeDepth(float d, float h0, float h1, float sh) {
+  float dh = h1 - h0;
+  if (abs(dh) < 0.05) return d * exp(-0.5 * (h0 + h1) / sh);
+  return d * sh * (exp(-h0 / sh) - exp(-h1 / sh)) / dh;
+}`;
+  const HAZE_FRAGMENT = `
+  if (uHazeOn > 0.5) {
+    vec3 hzRay = vHazeWorld - cameraPosition;
+    float hzDistKm = length(hzRay) * 4.0;                    // 1 ед. сцены = 0,25 км
+    float hzGroundKm = max(vHazeWorld.y, 0.0) * 2.7586;      // рельеф поднят в 1,45 раза
+    float hzCamKm = max(uHazeCamAltKm, hzGroundKm);
+    float hzR = hazeDepth(hzDistKm, hzGroundKm, hzCamKm, 8.0);
+    float hzM = hazeDepth(hzDistKm, hzGroundKm, hzCamKm, 1.2);
+    // Коэффициенты рассеяния у поверхности (1/км): рэлей по каналам R, G, B + серо-голубая аэрозольная дымка
+    vec3 hzTau = vec3(0.0058, 0.0135, 0.0331) * hzR * 0.4 + vec3(0.0105, 0.0115, 0.0125) * hzM;
+    vec3 hzT = exp(-hzTau);
+    float hzSun = max(dot(normalize(hzRay), uHazeSunDir), 0.0);
+    vec3 hzAir = vec3(0.69, 0.76, 0.85) + vec3(0.10, 0.07, 0.02) * pow(hzSun, 6.0);
+    // Слабая дымка (вблизи и при взгляде вниз) приглушается сильнее, густая у горизонта остаётся
+    vec3 hzMix = clamp(pow(vec3(1.0) - hzT, vec3(1.6)), 0.0, 0.85);
+    gl_FragColor.rgb = mix(gl_FragColor.rgb, hzAir, hzMix);
+  }`;
+
   function setupTileShader(mat, seaMode, pullRank) {
     mat.__pull = { value: pullRank * TILE_PULL_STEP };
     mat.__pullBase = pullRank * TILE_PULL_STEP;
     mat.onBeforeCompile = (shader) => {
       shader.uniforms.uTilePull = mat.__pull;
+      shader.uniforms.uHazeOn = HAZE_UNIFORMS.uHazeOn;
+      shader.uniforms.uHazeCamAltKm = HAZE_UNIFORMS.uHazeCamAltKm;
+      shader.uniforms.uHazeSunDir = HAZE_UNIFORMS.uHazeSunDir;
       shader.vertexShader = shader.vertexShader
-        .replace('#include <common>', '#include <common>\nuniform float uTilePull;')
+        .replace('#include <common>', '#include <common>\nuniform float uTilePull;' + HAZE_VERTEX_PARS)
         .replace(
           '#include <project_vertex>',
-          '#include <project_vertex>\nmvPosition.xyz *= (1.0 - uTilePull);\ngl_Position = projectionMatrix * mvPosition;'
+          '#include <project_vertex>' + HAZE_VERTEX + '\nmvPosition.xyz *= (1.0 - uTilePull);\ngl_Position = projectionMatrix * mvPosition;'
         );
+      shader.fragmentShader = shader.fragmentShader
+        .replace('#include <common>', '#include <common>' + HAZE_FRAGMENT_PARS)
+        .replace('#include <fog_fragment>', '#include <fog_fragment>' + HAZE_FRAGMENT);
       if (seaMode === 'cut') {
         shader.fragmentShader = shader.fragmentShader.replace(
           '#include <map_fragment>',
@@ -154,6 +200,7 @@
       this.showAtmosphere = true; // Реалистичная 1:1 видимая атмосфера (0–100 км до линии Кармана)
       this.showTerrain3D = true; // Реалистичный 1:1 3D-рельеф гор (Хермон, Кармель, Голаны, Галилея, Иерусалим, Негев)
       this.showBorders = true; // Видимые границы стран (прилегают к 3D-рельефу и скрываются за горами)
+      this.showHaze = true; // Воздушная перспектива: дальние участки карты растворяются в голубоватой дымке
       this.showClouds = true; // Объёмные пышные 3D-облака с реалистичной текстурой и прозрачностью
       this.menuIdleOrbit = false; // Камера стоит строго стабильно и не крутится сама по себе
       this.systemPk = {
@@ -440,6 +487,11 @@
       if (this.atmosphereMesh) {
         this.atmosphereMesh.visible = this.showAtmosphere;
       }
+    }
+
+    setShowHaze(val) {
+      this.showHaze = !!val;
+      HAZE_UNIFORMS.uHazeOn.value = this.showHaze ? 1 : 0;
     }
 
     setShowClouds(val) {
@@ -1782,7 +1834,7 @@
         this.tileTexCache.set(url, cachedTex);
         mat.map = cachedTex;
         mat.color.setHex(0xffffff);
-        mat.opacity = opacity;
+        mat.opacity = is3DRelief ? 0 : opacity;
         mat.userData = { targetOpacity: opacity, loaded: true, cached: true, failed: false, is3DRelief, createdAt: performance.now() };
         mat.needsUpdate = true;
         mesh.visible = true;
@@ -1884,7 +1936,8 @@
             mat.map = tex;
             mat.color.setHex(0xffffff);
             if (is3DRelief) {
-              mat.opacity = opacity;
+              // Плавное проявление (≈0,3 с) поверх старого уровня вместо резкой подмены: нет вспышек при зуме
+              mat.opacity = 0;
               mesh.visible = true;
             }
             mat.userData = { targetOpacity: opacity, loaded: true, cached: true, failed: false, is3DRelief, createdAt: mat.userData.createdAt };
@@ -2028,12 +2081,22 @@
 
     // Умная динамическая загрузка строго по направлению взгляда (Frustum вперёд к горизонту!) + постоянный Zoom 12 по всему Израилю!
     _updateDynamicTiles(distance, skipDetail = false) {
-      let targetZ = 7;
-      if (distance <= 36) targetZ = 12;
-      else if (distance <= 125) targetZ = 11;
-      else if (distance <= 260) targetZ = 10;
-      else if (distance <= 480) targetZ = 9;
-      else if (distance <= 800) targetZ = 8;
+      // Гистерезис уровней детализации: на границе порога зум не прыгает туда-обратно при лёгком
+      // приближении/отдалении. Новый уровень включается, только когда камера ушла за порог на 12%.
+      const pickZ = (thresholds, prevZ) => {
+        const zAt = (k) => {
+          for (const [d, z] of thresholds) if (distance <= d * k) return z;
+          return thresholds.fallback;
+        };
+        const lo = zAt(0.88);
+        const hi = zAt(1.12);
+        if (!Number.isFinite(prevZ)) return zAt(1);
+        return Math.max(lo, Math.min(hi, prevZ));
+      };
+      const dynThresholds = [[36, 12], [125, 11], [260, 10], [480, 9], [800, 8]];
+      dynThresholds.fallback = 7;
+      let targetZ = pickZ(dynThresholds, this._lodDynZ);
+      this._lodDynZ = targetZ;
       // Тактическая карта ArcGIS Dark Gray имеет полную чёткую прогрузку до Zoom 10 (без белых/отсутствующих тайлов!)
       if (this.mapStyle === 'tactical' && targetZ > 10) targetZ = 10;
 
@@ -2264,12 +2327,12 @@
       let detailZ = 0;
       if (this.mapStyle === 'satellite' && !skipDetail) {
         const inLevantHiRes = center.lat >= 29.0 && center.lat <= 34.2 && center.lon >= 33.4 && center.lon <= 36.8;
-        if (distance <= 0.045 && inLevantHiRes) detailZ = 17;
-        else if (distance <= 0.16) detailZ = 16;
-        else if (distance <= 0.65) detailZ = 15;
-        else if (distance <= 2.4) detailZ = 14;
-        else if (distance <= 8.0) detailZ = 13;
+        const detThresholds = [[0.16, 16], [0.65, 15], [2.4, 14], [8.0, 13]];
+        if (inLevantHiRes) detThresholds.unshift([0.045, 17]);
+        detThresholds.fallback = 0;
+        detailZ = pickZ(detThresholds, this._lodDetailZ);
       }
+      this._lodDetailZ = detailZ;
       const satMaxZ = (MAP_STYLES[this.mapStyle] || MAP_STYLES.satellite).maxZoom;
       if (satMaxZ && detailZ > satMaxZ) detailZ = satMaxZ;
       if (detailZ >= 13) {
@@ -10965,6 +11028,9 @@
         this.atmosphereUniforms.uCamDist.value = curDist;
       }
 
+      // Высота камеры над уровнем моря для дымки (км)
+      HAZE_UNIFORMS.uHazeCamAltKm.value = Math.max(0, this.camera.position.y) * 4.0;
+
       // Обновляем объёмные 3D-облака (дрейф по ветру и мягкое рассеивание в упор)
       this._updateClouds3D(dt, curDist);
 
@@ -10990,6 +11056,7 @@
 
       // Быстрое проявление загруженных тайлов без пауз и вспышек
       const fadeStep = dt * 16.0;
+      const reliefFadeStep = Math.min(0.25, dt * 3.5);
       [
         this.baseGroup4,
         this.baseGroup5,
@@ -11003,7 +11070,7 @@
         for (const m of grp.children) {
           const ud = m.material && m.material.userData;
           if (ud && ud.loaded && m.material.opacity < ud.targetOpacity) {
-            m.material.opacity = Math.min(ud.targetOpacity, m.material.opacity + fadeStep);
+            m.material.opacity = Math.min(ud.targetOpacity, m.material.opacity + (ud.is3DRelief ? reliefFadeStep : fadeStep));
           }
         }
       });

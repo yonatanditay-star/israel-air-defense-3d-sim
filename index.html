@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>ПВО / ПРО Израиля — Интерактивная 3D-визуализация эшелонов</title>
-  <link rel="stylesheet" href="styles.css?v=20261220eox11" />
+  <link rel="stylesheet" href="styles.css?v=20261220eox12" />
 </head>
 <body>
   <div class="viewport">
@@ -43,6 +43,7 @@
             <button class="cam-btn icon-toggle active" id="btnMapStyle" title="Переключить стиль карты (Спутник / Тактическая)">Спутник</button>
             <button class="cam-btn icon-toggle active" id="btnAtmosphere" title="Показать/скрыть реалистичную 1:1 атмосферу Земли">Атмосфера</button>
             <button class="cam-btn icon-toggle active" id="btnClouds" title="Показать/скрыть пышные 3D-облака">Облака</button>
+            <button class="cam-btn icon-toggle active" id="btnHaze" title="Показать/скрыть дымку у горизонта (воздушная перспектива)">Дымка</button>
             <button class="cam-btn icon-toggle active" id="btnTerrain3D" title="Показать/скрыть 3D-рельеф гор Израиля">3D-горы</button>
             <button class="cam-btn icon-toggle active" id="btnBorders" title="Показать/скрыть границы стран по рельефу">Границы</button>
             <button class="cam-btn icon-toggle" id="btnDomes" title="Показать/скрыть визуальные 3D-купола ПВО">Купола</button>
@@ -619,6 +620,20 @@
             <span class="sm-vis-pill" id="smBordersState">ВКЛ</span>
           </label>
 
+          <label class="sm-vis-toggle active" id="smVisHazeLabel">
+            <input type="checkbox" id="smToggleHaze" checked />
+            <svg class="sm-vis-svg" viewBox="0 0 24 24" fill="none" stroke="#93c5fd" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M3 9h18" />
+              <path d="M5 13h14" />
+              <path d="M7 17h10" />
+            </svg>
+            <div class="sm-vis-text">
+              <span class="sm-vis-title">Дымка</span>
+              <span class="sm-vis-sub">Воздушная перспектива у горизонта</span>
+            </div>
+            <span class="sm-vis-pill" id="smHazeState">ВКЛ</span>
+          </label>
+
           <label class="sm-vis-toggle active" id="smVisCloudsLabel">
             <input type="checkbox" id="smToggleClouds" checked />
             <svg class="sm-vis-svg" viewBox="0 0 24 24" fill="none" stroke="#e2e8f0" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -741,8 +756,8 @@
   </div>
 
   <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/build/three.min.js"></script>
-  <script src="data.js?v=20261220eox11"></script>
-  <script src="engine3d.js?v=20261220eox11"></script>
-  <script src="app.js?v=20261220eox11"></script>
+  <script src="data.js?v=20261220eox12"></script>
+  <script src="engine3d.js?v=20261220eox12"></script>
+  <script src="app.js?v=20261220eox12"></script>
 </body>
 </html>

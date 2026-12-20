@@ -1399,6 +1399,10 @@
   const btnTerrain3D = document.getElementById('btnTerrain3D');
   const btnAtmosphereTop = document.getElementById('btnAtmosphere');
   const btnCloudsTop = document.getElementById('btnClouds');
+  const btnHazeTop = document.getElementById('btnHaze');
+  const smToggleHaze = document.getElementById('smToggleHaze');
+  const smVisHazeLabel = document.getElementById('smVisHazeLabel');
+  const smHazeState = document.getElementById('smHazeState');
   const btnBordersTop = document.getElementById('btnBorders');
   const btnLayersMenu = document.getElementById('btnLayersMenu');
   const layersDropdown = document.getElementById('layersDropdown');
@@ -1464,11 +1468,29 @@
     if (smToggleClouds) smToggleClouds.checked = !!engine.showClouds;
     if (smVisCloudsLabel) smVisCloudsLabel.classList.toggle('active', !!engine.showClouds);
     if (smCloudsState) smCloudsState.textContent = engine.showClouds ? 'ВКЛ' : 'ВЫКЛ';
+    if (btnHazeTop) btnHazeTop.classList.toggle('active', !!engine.showHaze);
+    if (smToggleHaze) smToggleHaze.checked = !!engine.showHaze;
+    if (smVisHazeLabel) smVisHazeLabel.classList.toggle('active', !!engine.showHaze);
+    if (smHazeState) smHazeState.textContent = engine.showHaze ? 'ВКЛ' : 'ВЫКЛ';
   }
 
   if (btnCloudsTop) {
     btnCloudsTop.addEventListener('click', () => {
       engine.setShowClouds(!engine.showClouds);
+      syncVisualToggles();
+    });
+  }
+
+  if (btnHazeTop) {
+    btnHazeTop.addEventListener('click', () => {
+      engine.setShowHaze(!engine.showHaze);
+      syncVisualToggles();
+    });
+  }
+
+  if (smToggleHaze) {
+    smToggleHaze.addEventListener('change', () => {
+      engine.setShowHaze(smToggleHaze.checked);
       syncVisualToggles();
     });
   }

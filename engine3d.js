@@ -575,6 +575,21 @@ float hazeDepth(float d, float h0, float h1, float sh) {
       HAZE_UNIFORMS.uHazeOn.value = this.showHaze ? 1 : 0;
     }
 
+    // Облачность в процентах: 80 — обычная, 100 — максимум, 0 — ясно. Облака перестраиваются за несколько кадров.
+    setCloudAmount(pct) {
+      const a = Math.max(0, Math.min(100, Number(pct) || 0)) / 100;
+      if (a === this.cloudAmount) return;
+      this.cloudAmount = a;
+      this.cloudBias.value = a <= 0 ? -9 : (a - 0.8) * 0.85;
+      if (!this.cloudChunks) return;
+      for (const ch of this.cloudChunks) {
+        this.cloudsGroup.remove(ch.mesh);
+        ch.mesh.geometry.dispose();
+      }
+      this.cloudChunks = [];
+      this._cloudJob = this._spawnClouds(this._cloudRect);
+    }
+
     setShowClouds(val) {
       this.showClouds = !!val;
       if (this.cloudsGroup) {
@@ -815,6 +830,8 @@ float hazeDepth(float d, float h0, float h1, float sh) {
       const nw = window.latLonToXZ(60, -14);
       const se = window.latLonToXZ(2, 90);
       const rect = new THREE.Vector4(nw.x, nw.z, se.x - nw.x, se.z - nw.z);
+      if (this.cloudAmount === undefined) this.cloudAmount = 0.8;
+      this.cloudBias = { value: this.cloudAmount <= 0 ? -9 : (this.cloudAmount - 0.8) * 0.85 }; // общий для слоёв и облачков
       this._buildCloudShadows(rect);
       this._buildCloudSpaceLayer(rect);
 
@@ -897,13 +914,14 @@ float hazeDepth(float d, float h0, float h1, float sh) {
       });
 
       this.cloudChunks = [];
+      this._cloudRect = rect;
       this._cloudJob = this._spawnClouds(rect);
       this.scene.add(this.cloudsGroup);
     }
 
     // Генератор: расставляет облачка участками, начиная от Израиля. Работа разбита по кадрам, загрузка не подвисает.
     *_spawnClouds(rect) {
-      const step = this.touchUi ? 3.2 : 2.0;
+      const step = (this.touchUi ? 3.2 : 2.0) * (1 + Math.max(0, this.cloudAmount - 0.8) * 2);
       const SIZE = 96;
       const list = [];
       for (let z = rect.y + 40; z < rect.y + rect.w - 40; z += SIZE) {
@@ -1087,6 +1105,7 @@ float hazeDepth(float d, float h0, float h1, float sh) {
           uRect: { value: rect },
           uSlab: { value: new THREE.Vector2(base, top) },
           uWind: this.cloudShadow.material.uniforms.uWind,
+          uBias: this.cloudBias,
           uMix: { value: 0 },
           uPx: { value: 0.001 },
           uSun: { value: new THREE.Vector3(-0.58, 0.62, 0.52).normalize() },
@@ -1107,6 +1126,7 @@ float hazeDepth(float d, float h0, float h1, float sh) {
           uniform vec4 uRect;
           uniform vec2 uSlab;
           uniform float uWind;
+          uniform float uBias; // облачность: 0 при 80 %, больше — гуще
           uniform float uMix; // 0 — у земли (видны облачка), 1 — космос
           uniform float uPx;
           uniform vec3 uSun;
@@ -1134,7 +1154,7 @@ float hazeDepth(float d, float h0, float h1, float sh) {
               vec4 d = noiseAt(mat2(0.36, 0.933, -0.933, 0.36) * q + 1.9, 1.37, foot);
               shape += (c.r - 0.5) * 0.30 + (c.g - 0.5) * mix(0.02, 0.07, w.y) + (d.r - 0.5) * 0.06;
             }
-            return shape - (0.985 - w.x * 0.86);
+            return shape - (0.985 - w.x * 0.86) + uBias;
           }
 
           void main() {
@@ -1166,14 +1186,14 @@ float hazeDepth(float d, float h0, float h1, float sh) {
               prev = t;
               vec3 p = ro + rd * t;
               vec4 w = weather(p.xz);
-              if (w.x < 0.10) continue;
+              if (1.02 - w.x * 0.86 - uBias > 0.93) continue;
               float foot = max(t * uPx, span / float(STEPS) * length(rd.xz) * 0.45);
               float h = clamp((p.y - uSlab.x) / thick, 0.0, 1.0);
-              float detail = foot < 1.2 ? 1.0 : 0.0;
+              float detail = 1.0; // мип-уровни шума сами сглаживают фактуру по размеру пикселя
               float body = cloudBody(p.xz, w, foot, detail);
               // Плоское основание, купол тем выше, чем плотнее облако; слоистые облака тонкие
               float lift = mix(0.62, 0.30, w.y);
-              float dens = clamp((body - h * lift) * 4.2, 0.0, 1.0) * smoothstep(0.0, 0.10, h + 0.03);
+              float dens = pow(clamp((body - h * lift) * 4.2, 0.0, 1.0), 1.35) * smoothstep(0.0, 0.10, h + 0.03);
               dens *= smoothstep(0.25, 1.6, t);
               if (dens < 0.01) continue;
               // Солнце: если в его сторону облако толще, точка в тени, если тоньше — освещённый склон.
@@ -1202,7 +1222,7 @@ float hazeDepth(float d, float h0, float h1, float sh) {
             float haze = smoothstep(30.0, 190.0, tm) * low;
 
             float light = clamp(lit / max(alpha, 1e-3), 0.0, 1.0);
-            vec3 col = mix(vec3(0.74, 0.79, 0.87), vec3(1.0), smoothstep(0.12, 0.72, light));
+            vec3 col = mix(vec3(0.70, 0.75, 0.84), vec3(1.0, 0.995, 0.985), smoothstep(0.10, 0.70, light));
             col = mix(col, vec3(0.82, 0.86, 0.91), haze * 0.8);
             alpha *= edge * (1.0 - haze * 0.45) * 0.96;
             alpha *= uMix;
@@ -1239,7 +1259,8 @@ float hazeDepth(float d, float h0, float h1, float sh) {
           uWeather: { value: this._makeWeatherMap(rect) },
           uNoise: { value: this._makeCloudNoise() },
           uRect: { value: rect },
-          uWind: { value: 0 }
+          uWind: { value: 0 },
+          uBias: this.cloudBias
         },
         vertexShader: `
           varying vec3 vPos;
@@ -1255,6 +1276,7 @@ float hazeDepth(float d, float h0, float h1, float sh) {
           uniform sampler2D uNoise;
           uniform vec4 uRect;
           uniform float uWind;
+          uniform float uBias;
           varying vec3 vPos;
           #include <common>
           #include <logdepthbuf_pars_fragment>
@@ -1264,12 +1286,12 @@ float hazeDepth(float d, float h0, float h1, float sh) {
             if (cameraPosition.y < 0.6 || rd.y > -0.02) discard;
             vec2 g = cameraPosition.xz - rd.xz * cameraPosition.y / rd.y + vec2(-0.75, 0.67) - vec2(uWind, 0.0);
             vec4 w = texture2D(uWeather, (g - uRect.xy) / uRect.zw);
-            if (w.x < 0.10) discard;
+            if (1.02 - w.x * 0.86 - uBias > 0.93) discard;
             vec2 q = g + (w.zw - 0.5) * 46.0;
             vec4 a = texture2D(uNoise, q / 71.0);
             vec4 b = texture2D(uNoise, (mat2(0.788, 0.616, -0.616, 0.788) * q + 11.3) / 23.0);
             float c = texture2D(uNoise, (q + 4.7) / 5.3).r;
-            float body = mix(a.r * 0.62 + b.r * 0.38, a.r * 0.42 + b.r * 0.20 + b.g * 0.38, w.y) + (c - 0.5) * 0.3 - (1.02 - w.x * 0.86);
+            float body = mix(a.r * 0.62 + b.r * 0.38, a.r * 0.42 + b.r * 0.20 + b.g * 0.38, w.y) + (c - 0.5) * 0.3 - (1.02 - w.x * 0.86) + uBias;
             float s = clamp(body * 4.0 + 0.1, 0.0, 1.0) * 0.36 * smoothstep(0.6, 4.0, cameraPosition.y) * smoothstep(-0.02, -0.12, rd.y);
             if (s < 0.01) discard;
             gl_FragColor = vec4(0.0, 0.0, 0.0, s);
@@ -1308,11 +1330,12 @@ float hazeDepth(float d, float h0, float h1, float sh) {
 
     // Перистая облачность: свой рисунок, не связанный с нижними ярусами. Больше нуля — есть; _cfWind — направление волокон
     _cirrusField(x, z) {
+      if (this.cloudAmount <= 0) return -1;
       const N = this.cloudShadow.material.uniforms.uNoise.value;
       const o = this._cirrusSeed || (this._cirrusSeed = [Math.random(), Math.random()]);
       const m = this._sampleTex(N, x / 520 + o[0], z / 360 + o[1], 0, true) * 0.75 + this._sampleTex(N, x / 150 + o[1], z / 110 + o[0], 0, true) * 0.25;
       this._cfWind = (this._sampleTex(N, x / 900 + o[1], z / 900 + o[0], 0, true) - 0.5) * 1.6;
-      return (m - 0.56) * 4.5;
+      return (m - 0.56) * 4.5 + (this.cloudAmount - 0.8) * 2.5;
     }
 
     // Поле облачности в точке карты: больше нуля — облако. Та же формула в шейдере теней (_buildCloudShadows)
@@ -1323,7 +1346,7 @@ float hazeDepth(float d, float h0, float h1, float sh) {
       const wu = (qx - rect.x) / rect.z;
       const wv = (qz - rect.y) / rect.w;
       const cover = samp(u.uWeather.value, wu, wv, 0, false);
-      const need = 1.02 - cover * 0.86;
+      const need = 1.02 - cover * 0.86 - this.cloudBias.value;
       if (need > 0.93) return -1;
       const type = samp(u.uWeather.value, wu, wv, 1, false);
       const N = u.uNoise.value;

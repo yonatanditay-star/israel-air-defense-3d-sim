@@ -1577,6 +1577,25 @@
     });
   });
 
+  // Облачность: значение запоминается между входами, облака за меню перестраиваются сразу
+  const smCloudAmount = document.getElementById('smCloudAmount');
+  const smCloudAmountVal = document.getElementById('smCloudAmountVal');
+  if (smCloudAmount) {
+    let saved = null;
+    try { saved = localStorage.getItem('pvoCloudAmount'); } catch (e) {}
+    if (saved !== null && !Number.isNaN(Number(saved))) smCloudAmount.value = saved;
+    let cloudTimer = 0;
+    const applyCloudAmount = (now) => {
+      const v = Number(smCloudAmount.value);
+      if (smCloudAmountVal) smCloudAmountVal.textContent = v === 0 ? 'Ясно' : `${v}%`;
+      clearTimeout(cloudTimer);
+      cloudTimer = setTimeout(() => engine.setCloudAmount(v), now ? 0 : 220);
+      try { localStorage.setItem('pvoCloudAmount', String(v)); } catch (e) {}
+    };
+    smCloudAmount.addEventListener('input', () => applyCloudAmount(false));
+    applyCloudAmount(true);
+  }
+
   if (btnStartSim && startMenuOverlay) {
     btnStartSim.addEventListener('click', () => {
       document.querySelectorAll('.sm-pk-slider[data-pk-sys]').forEach((slider) => {

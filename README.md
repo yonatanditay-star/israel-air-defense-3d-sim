@@ -14,10 +14,14 @@
 | `data.js` | Проекция карты, ТТХ систем ПВО, угрозы, города |
 | `engine3d.js` | 3D-движок (класс `DefenseEngine3D`) |
 | `app.js` | Логика UI, сценарии, статистика |
+| `tiles/` | Заранее скачанные тайлы EOX (Z4–Z12) |
+| `tools/bake_eox_tiles.py` | Скрипт, который их скачивает |
 
 ## Карты и атрибуция
 - **Спутник:** EOxCloudless (Sentinel-2 cloudless 2024) от EOX IT Services GmbH, лицензия CC BY-NC-SA 4.0, только некоммерческое использование.
 - **Тактическая карта и подписи:** Esri World Dark Gray (Powered by Esri; Sources: Esri, HERE, Garmin, © OpenStreetMap contributors, and the GIS user community).
+
+Тайлы спутника Z4–Z12 по Израилю и региону хранятся в `tiles/` и грузятся с самого сайта; обновить их можно скриптом `python3 tools/bake_eox_tiles.py`.
 
 Строка атрибуции всегда показана внизу экрана, в том числе в режиме «Чистый экран». Подробности и точные тексты в [`ASSETS.md`](ASSETS.md).
 

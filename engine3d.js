@@ -1,10 +1,48 @@
 // WebGL 3D-движок на Three.js с реальной спутниковой/тактической картой и честным масштабом 1:1
 (function () {
+  // Диапазоны тайлов EOX, сохранённых в репозитории: z → [x0, x1, y0, y1] (совпадают с tools/bake_eox_tiles.py)
+  const LOCAL_TILE_RANGES = {
+    4: [6, 12, 3, 8],
+    5: [17, 21, 11, 14],
+    6: [35, 43, 22, 29],
+    7: [71, 84, 46, 56],
+    8: [146, 163, 95, 110],
+    9: [295, 317, 197, 216],
+    10: [598, 627, 398, 430],
+    11: [1210, 1235, 816, 852],
+    12: [2433, 2459, 1641, 1700]
+  };
+
+  // У EOX море на Z11+ почти чёрное (сырой Sentinel-2), а на Z10 и ниже — синее с рельефом дна: без поправки
+  // при приближении и движении по воде темнеют квадраты. Шейдер выбрасывает тёмно-синие пиксели моря на Z11+,
+  // и сквозь них видна синяя вода нижних зумов (подложка Z6 загружена всегда). Тёмная зелень суши не трогается.
+  function applySeaCutout(mat) {
+    mat.onBeforeCompile = (shader) => {
+      shader.fragmentShader = shader.fragmentShader.replace(
+        '#include <map_fragment>',
+        `#include <map_fragment>
+        {
+          float seaMx = max(diffuseColor.r, max(diffuseColor.g, diffuseColor.b));
+          if (seaMx < 0.03 || (seaMx < 0.11 && diffuseColor.b > diffuseColor.r + 0.02 && diffuseColor.b >= diffuseColor.g)) discard;
+        }`
+      );
+    };
+    mat.customProgramCacheKey = () => 'eoxSeaCutout';
+  }
+
   const MAP_STYLES = {
     satellite: {
       // EOxCloudless (Sentinel-2 cloudless 2024) от EOX: одна мозаика на всех зумах, 10 м/пикс., CC BY-NC-SA 4.0
-      // (в мозаике 2025 у Беэр-Шевы летний снимок стыкуется с зимним — заметный шов, поэтому 2024)
-      baseUrl: (z, x, y) => `https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless-2024_3857/default/GoogleMapsCompatible/${z}/${y}/${x}.jpg`,
+      // (в мозаике 2025 у Беэр-Шевы летний снимок стыкуется с зимним — заметный шов, поэтому 2024).
+      // Z4–Z12 по Израилю и региону лежат на самом сайте (tiles/, tools/bake_eox_tiles.py): мгновенно и без лимитов EOX;
+      // остальное (Z13–Z14 вблизи и дальние края) — напрямую с tiles.maps.eox.at
+      baseUrl: (z, x, y) => {
+        const r = LOCAL_TILE_RANGES[z];
+        if (r && x >= r[0] && x <= r[1] && y >= r[2] && y <= r[3]) {
+          return `tiles/eox-s2cloudless-2024/${z}/${y}/${x}.jpg`;
+        }
+        return `https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless-2024_3857/default/GoogleMapsCompatible/${z}/${y}/${x}.jpg`;
+      },
       // Выше Z14 сервер EOX лишь растягивает 10-метровый снимок: запрашивать такие тайлы бессмысленно и медленно
       maxZoom: 14,
       labelsUrl: (z, x, y) => {
@@ -1661,6 +1699,7 @@
         depthTest: is3DRelief
       });
       mat.userData = { targetOpacity: opacity, loaded: false, failed: false, is3DRelief, createdAt: performance.now() };
+      if (!transparent && z >= 11 && url.includes('eox')) applySeaCutout(mat);
 
       const mesh = new THREE.Mesh(geo, mat);
       mesh.position.set(cx, 0, cz);

@@ -7201,6 +7201,7 @@ float hazeDepth(float d, float h0, float h1, float sh) {
           this.cancelPlacementMode();
           return;
         }
+        if (e.code === 'Space') return; // пробел — только пауза (app.js), камеру и слежение не трогает
         this.keys.add(e.code);
       });
       window.addEventListener('keyup', (e) => {
@@ -10593,8 +10594,8 @@ float hazeDepth(float d, float h0, float h1, float sh) {
           this.targetCam.targetZ -= sinY * moveSpeed;
           moved = true;
         }
-        // Вверх / вниз по высоте (строго >= 0 над землёй)
-        if (this.keys.has('KeyE') || this.keys.has('Space')) {
+        // Вверх / вниз по высоте (строго >= 0 над землёй). Пробел — только пауза, камеру не двигает
+        if (this.keys.has('KeyE')) {
           this.targetCam.targetY = Math.min(350, this.targetCam.targetY + vertSpeed);
           moved = true;
         }

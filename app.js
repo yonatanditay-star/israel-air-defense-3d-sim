@@ -1363,12 +1363,20 @@
   updateMarkerToggleButtons();
 
   // ==================== ГОРЯЧИЕ КЛАВИШИ (Space / H / T / D / ESC) ====================
+  // Отпускание пробела тоже гасим, иначе кнопка в фокусе (например, «Сверху») нажалась бы и сменила ракурс
+  window.addEventListener('keyup', (e) => {
+    if (e.code !== 'Space') return;
+    if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA')) return;
+    e.preventDefault();
+  });
   window.addEventListener('keydown', (e) => {
     if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA')) return;
     if (engine.trailerRunning) return;
 
     if (e.code === 'Space') {
+      // Только пауза/продолжить: без прокрутки страницы, без нажатия кнопки в фокусе, камера и слежение не меняются
       e.preventDefault();
+      if (e.repeat) return;
       if (engine.timeScale === 0) {
         applyTimeScale(lastNonZeroTimeScale || 1);
       } else {

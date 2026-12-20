@@ -2,11 +2,8 @@
 (function () {
   const MAP_STYLES = {
     satellite: {
-      // Единый сверхчёткий спутниковый слой Google Satellite (4 CDN-зеркала, 0 рыжих стыков и 0 чёрных квадратов в море!)
-      baseUrl: (z, x, y) => {
-        const shard = (x + y) & 3;
-        return `https://mt${shard}.google.com/vt/lyrs=s&x=${x}&y=${y}&z=${z}`;
-      },
+      // EOxCloudless (Sentinel-2 cloudless 2025) от EOX, WMTS GoogleMapsCompatible (EPSG:3857), CC BY-NC-SA 4.0 — некоммерческое использование с атрибуцией
+      baseUrl: (z, x, y) => `https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless-2025_3857/default/GoogleMapsCompatible/${z}/${y}/${x}.jpg`,
       labelsUrl: (z, x, y) => {
         const host = ((x + y) & 1) === 0 ? 'server.arcgisonline.com' : 'services.arcgisonline.com';
         return `https://${host}/ArcGIS/rest/services/Canvas/World_Dark_Gray_Reference/MapServer/tile/${z}/${y}/${x}`;

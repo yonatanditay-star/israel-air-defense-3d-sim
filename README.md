@@ -15,6 +15,12 @@
 | `engine3d.js` | 3D-движок (класс `DefenseEngine3D`) |
 | `app.js` | Логика UI, сценарии, статистика |
 
+## Карты и атрибуция
+- **Спутник:** EOxCloudless (Sentinel-2 cloudless 2025) от EOX IT Services GmbH, лицензия CC BY-NC-SA 4.0, только некоммерческое использование.
+- **Тактическая карта и подписи:** Esri World Dark Gray (Powered by Esri; Sources: Esri, HERE, Garmin, © OpenStreetMap contributors, and the GIS user community).
+
+Строка атрибуции всегда показана внизу экрана, в том числе в режиме «Чистый экран». Подробности и точные тексты в [`ASSETS.md`](ASSETS.md).
+
 ## Локальный запуск
 ```bash
 python3 -m http.server 8000

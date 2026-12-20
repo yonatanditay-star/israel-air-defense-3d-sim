@@ -1026,6 +1026,8 @@
     currentStyle = currentStyle === 'satellite' ? 'tactical' : 'satellite';
     engine.setMapStyle(currentStyle);
     btnMapStyle.textContent = currentStyle === 'satellite' ? 'Спутник' : 'Тактика';
+    const mapAttribution = document.getElementById('mapAttribution');
+    if (mapAttribution) mapAttribution.dataset.style = currentStyle;
   });
 
   function toggleDomes() {

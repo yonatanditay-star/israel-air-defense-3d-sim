@@ -53,13 +53,15 @@ float hazeDepth(float d, float h0, float h1, float sh) {
     float hzCamKm = max(uHazeCamAltKm, hzGroundKm);
     float hzR = hazeDepth(hzDistKm, hzGroundKm, hzCamKm, 8.0);
     float hzM = hazeDepth(hzDistKm, hzGroundKm, hzCamKm, 1.2);
-    // Коэффициенты рассеяния у поверхности (1/км): рэлей по каналам R, G, B + серо-голубая аэрозольная дымка
-    vec3 hzTau = vec3(0.0058, 0.0135, 0.0331) * hzR * 0.4 + vec3(0.0105, 0.0115, 0.0125) * hzM;
+    // Голубой рэлеевский оттенок заметен только с большой высоты; у земли дымка белёсо-серая
+    float hzHigh = smoothstep(25.0, 180.0, uHazeCamAltKm);
+    vec3 hzTau = vec3(0.0058, 0.0135, 0.0331) * hzR * 0.4 * hzHigh + vec3(0.0110) * hzM;
     vec3 hzT = exp(-hzTau);
     float hzSun = max(dot(normalize(hzRay), uHazeSunDir), 0.0);
-    vec3 hzAir = vec3(0.69, 0.76, 0.85) + vec3(0.10, 0.07, 0.02) * pow(hzSun, 6.0);
-    // Слабая дымка (вблизи и при взгляде вниз) приглушается сильнее, густая у горизонта остаётся
-    vec3 hzMix = clamp(pow(vec3(1.0) - hzT, vec3(1.6)), 0.0, 0.85);
+    vec3 hzAir = mix(vec3(0.80, 0.81, 0.82), vec3(0.69, 0.76, 0.85), hzHigh) + vec3(0.08, 0.06, 0.02) * pow(hzSun, 6.0);
+    // Вблизи (до ~20 км) снимок в исходных цветах, дымка проявляется только на десятках километров
+    float hzNear = smoothstep(20.0, 70.0, hzDistKm);
+    vec3 hzMix = clamp(pow(vec3(1.0) - hzT, vec3(1.6)), 0.0, 0.85) * hzNear;
     gl_FragColor.rgb = mix(gl_FragColor.rgb, hzAir, hzMix);
   }`;
 

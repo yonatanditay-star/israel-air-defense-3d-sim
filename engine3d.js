@@ -636,6 +636,43 @@ float hazeDepth(float d, float h0, float h1, float sh) {
         }
         const ox = k * 17.3;
         const oy = k * 9.1;
+        const dens = new Float32Array(S * S);
+        if (k < 8) {
+          for (let py = 0; py < S; py++) {
+            for (let px = 0; px < S; px++) {
+              const x = (px + 0.5) / S;
+              const y = (py + 0.5) / S;
+              const wx = x + (fbm(x * 6 + ox + 70, y * 6 + oy, 4) - 0.5) * 0.17;
+              const wy = y + (fbm(x * 6 + ox, y * 6 + oy + 70, 4) - 0.5) * 0.14;
+              let shape = 0;
+              for (const b of lobes) {
+                const dx = (wx - b.cx) / b.rx;
+                const dy = (wy - b.cy) / b.ry;
+                const q = Math.max(0, 1 - dx * dx - dy * dy);
+                shape = shape + q * q * (1 - shape * 0.75);
+              }
+              shape = Math.min(1, shape);
+              if (shape <= 0) continue;
+              const n = fbm(x * 5.2 + ox, y * 5.2 + oy, 5);
+              const detail = fbm(x * 11.5 + ox + 40, y * 11.5 + oy, 5);
+              const cauli = fbm(x * 26 + ox + 13, y * 26 + oy, 3); // мелкие клубки на освещённых вершинах
+              const top = smooth(0.62, 0.3, y);
+              dens[py * S + px] = shape * (0.58 + n * 0.72) + (shape > 0.04 ? ((detail - 0.5) * 0.22 + (cauli - 0.5) * 0.30 * top) * shape : 0);
+            }
+          }
+        }
+        // Солнце сверху-слева: чем больше облака на пути луча, тем глубже тень
+        const sunX = -0.33 * S, sunY = -0.94 * S;
+        const occl = (px, py) => {
+          let sum = 0;
+          for (let t = 1; t <= 7; t++) {
+            const qx = Math.round(px + sunX * 0.022 * t);
+            const qy = Math.round(py + sunY * 0.022 * t);
+            if (qx < 0 || qy < 0 || qx >= S || qy >= S) break;
+            sum += Math.max(0, dens[qy * S + qx] - 0.1);
+          }
+          return sum;
+        };
         for (let py = 0; py < S; py++) {
           for (let px = 0; px < S; px++) {
             const x = (px + 0.5) / S;
@@ -644,22 +681,12 @@ float hazeDepth(float d, float h0, float h1, float sh) {
             let light = 1;
             const rim = smooth(0, 0.09, Math.min(x, y, 1 - x, 1 - y));
             if (k < 8) {
-              let shape = 0;
-              const wx = x + (fbm(x * 6 + ox + 70, y * 6 + oy, 4) - 0.5) * 0.17;
-              const wy = y + (fbm(x * 6 + ox, y * 6 + oy + 70, 4) - 0.5) * 0.14;
-              for (const b of lobes) {
-                const dx = (wx - b.cx) / b.rx;
-                const dy = (wy - b.cy) / b.ry;
-                const q = Math.max(0, 1 - dx * dx - dy * dy);
-                shape = shape + q * q * (1 - shape * 0.75);
-              }
-              shape = Math.min(1, shape);
-              if (shape > 0) {
-                const n = fbm(x * 5.2 + ox, y * 5.2 + oy, 5);
-                const detail = fbm(x * 11.5 + ox + 40, y * 11.5 + oy, 5);
-                const raw = shape * (0.58 + n * 0.72) + (shape > 0.04 ? (detail - 0.5) * 0.22 * shape : 0);
+              const raw = dens[py * S + px];
+              if (raw > 0.14) {
                 a = Math.pow(clamp((raw - 0.14) * 1.85), 1.05) * 0.96;
-                light = clamp(1.04 - y * 0.72 + (n - 0.48) * 0.28);
+                const sun = Math.exp(-occl(px, py) * 0.17);
+                // Освещённые вершины почти белые, основание в собственной тени, по краю свет просвечивает
+                light = clamp(0.22 + 0.78 * sun * (0.72 + 0.28 * smooth(0.78, 0.3, y)) + (1 - a) * 0.25);
               }
             } else if (k < 12) {
               // Слоистое: широкая ровная пелена с мягкими волнами
@@ -679,9 +706,7 @@ float hazeDepth(float d, float h0, float h1, float sh) {
               a = clamp((fiber - 0.40) * 2.1) * smooth(0.36, 0.66, patch) * clamp(1.25 * (1 - dx * dx - dy * dy));
             }
             const o = (py * S + px) * 4;
-            img.data[o] = 188 + light * 67;
-            img.data[o + 1] = 198 + light * 57;
-            img.data[o + 2] = 214 + light * 41;
+            img.data[o] = img.data[o + 1] = img.data[o + 2] = 255 * light; // цвет задаёт шейдер: солнце и тень
             img.data[o + 3] = 255 * a * rim;
           }
         }
@@ -807,6 +832,8 @@ float hazeDepth(float d, float h0, float h1, float sh) {
           varying vec2 vUv;
           varying float vAlpha;
           varying float vTint;
+          varying float vHaze;
+          varying float vAbove;
           #include <common>
           #include <logdepthbuf_pars_vertex>
           void main() {
@@ -833,6 +860,8 @@ float hazeDepth(float d, float h0, float h1, float sh) {
             if (rnd > 0.5) uv0.x = 1.0 - uv0.x;
             vUv = vec2((mod(idx, 4.0) + uv0.x) * 0.25, 1.0 - (floor(idx * 0.25) + 1.0 - uv0.y) * 0.25);
             vTint = mix(mix(aB.w, 1.0, uSpace * 0.6), 1.0, cirrus);
+            vAbove = above;
+            vHaze = smoothstep(25.0, 260.0, dist) * 0.55 * (1.0 - uSpace) * (1.0 - above * 0.6);
             vAlpha = aB.y * (1.0 - 0.62 * uSpace * (1.0 - cirrus)) * smoothstep(0.65, 2.0, dist) * (1.0 - 0.75 * uLow * smoothstep(90.0, 330.0, dist));
             gl_Position = projectionMatrix * viewMatrix * vec4(center + right * q.x + up * q.y, 1.0);
             #include <logdepthbuf_vertex>
@@ -842,13 +871,20 @@ float hazeDepth(float d, float h0, float h1, float sh) {
           varying vec2 vUv;
           varying float vAlpha;
           varying float vTint;
+          varying float vHaze;
+          varying float vAbove;
+          uniform float uSpace;
           #include <common>
           #include <logdepthbuf_pars_fragment>
           void main() {
             vec4 tex = texture2D(uMap, vUv);
             float alpha = tex.a * vAlpha;
             if (alpha < 0.012) discard;
-            gl_FragColor = vec4(tex.rgb * vAlpha * mix(vec3(0.66, 0.72, 0.83), vec3(1.03), vTint), alpha);
+            float L = tex.a > 0.004 ? tex.r / tex.a : 1.0;
+            L = mix(L, 1.0, max(uSpace * 0.45, vAbove * 0.55)) * mix(0.78, 1.0, vTint);
+            vec3 col = mix(vec3(0.50, 0.57, 0.70), vec3(1.0, 0.985, 0.95), smoothstep(0.08, 0.95, L));
+            col = mix(col, vec3(0.80, 0.86, 0.94), vHaze);
+            gl_FragColor = vec4(col * alpha, alpha);
             #include <logdepthbuf_fragment>
           }`,
         transparent: true,

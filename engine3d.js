@@ -15,8 +15,9 @@
 
   // Порядок слоёв карты на 3D-рельефе без мерцания. Слои разной детальности (mid → dynamic → israelPinned → detail)
   // строятся с разной сеткой, и на склонах грубая сетка местами выше точной: грубый слой проступал полосами и мерцал
-  // при движении камеры. Каждый более точный слой сдвигается к камере на долю расстояния (масштаб view-space вектора:
-  // экранная позиция не меняется, меняется только глубина), устаревший тайл — на полшага ниже нового.
+  // при движении камеры. Каждый более грубый слой отодвигается от камеры на долю расстояния (масштаб view-space вектора:
+  // экранная позиция не меняется, меняется только глубина), устаревший тайл — ещё на полшага дальше. Самый точный слой
+  // остаётся на истинной глубине, поэтому границы, круги и метки над рельефом не уходят под карту.
   const TILE_PULL_STEP = 0.0025;
 
   // У EOX море на Z11+ почти чёрное (сырой Sentinel-2), а на Z10 и ниже — синее с рельефом дна: без поправки
@@ -38,19 +39,28 @@
           '#include <map_fragment>',
           `#include <map_fragment>
           {
+            // Мягкий переход: тёмная вода плавно становится прозрачной (без рваных краёв у берега)
             float seaMx = max(diffuseColor.r, max(diffuseColor.g, diffuseColor.b));
-            if (seaMx < 0.03 || (seaMx < 0.14 && diffuseColor.b > diffuseColor.r + 0.02 && diffuseColor.b >= diffuseColor.g)) discard;
+            float seaHue = clamp((diffuseColor.b - diffuseColor.r) * 60.0 + 0.3, 0.0, 1.0);
+            float seaBlue = smoothstep(0.06, 0.12, diffuseColor.b - diffuseColor.r) * smoothstep(0.02, 0.06, diffuseColor.b - diffuseColor.g);
+            float seaK = max(max(smoothstep(0.20, 0.12, seaMx) * seaHue, smoothstep(0.07, 0.04, seaMx)), seaBlue);
+            if (seaK > 0.985) discard;
+            diffuseColor.a *= 1.0 - seaK;
           }`
         );
       } else if (seaMode === 'tint') {
-        // Узкие заливы (Эйлат) почти чёрные и на низких зумах: подтягиваем тёмную воду к синему цвету Средиземного моря
+        // Вода на Z≤10: тёмные заливы (Эйлат) и все оттенки синего (шельф, швы сцен) приводятся к одному цвету моря
         shader.fragmentShader = shader.fragmentShader.replace(
           '#include <map_fragment>',
           `#include <map_fragment>
           {
             float seaMx = max(diffuseColor.r, max(diffuseColor.g, diffuseColor.b));
-            float seaK = (seaMx < 0.035 || (diffuseColor.b > diffuseColor.r + 0.02 && diffuseColor.b >= diffuseColor.g)) ? smoothstep(0.14, 0.10, seaMx) : 0.0;
-            diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.082, 0.149, 0.267) + (diffuseColor.rgb - vec3(seaMx)) * 0.4, seaK);
+            float seaHue = clamp((diffuseColor.b - diffuseColor.r) * 60.0 + 0.3, 0.0, 1.0);
+            // Синяя вода всех оттенков (шельф у берегов, швы сцен в море) приводится к одному цвету
+            float seaBlue = smoothstep(0.06, 0.12, diffuseColor.b - diffuseColor.r) * smoothstep(0.02, 0.06, diffuseColor.b - diffuseColor.g);
+            float seaK = max(max(smoothstep(0.20, 0.12, seaMx) * seaHue, smoothstep(0.07, 0.04, seaMx)), seaBlue);
+            float seaLum = dot(diffuseColor.rgb, vec3(0.333));
+            diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.082, 0.149, 0.267) + vec3(seaLum - 0.16) * 0.12, seaK);
           }`
         );
       }
@@ -1746,7 +1756,7 @@
       });
       mat.userData = { targetOpacity: opacity, loaded: false, failed: false, is3DRelief, createdAt: performance.now() };
       if (!transparent) {
-        const pullRank = !is3DRelief ? 0 : isDetailLayer ? 3 : isPinnedLayer ? 2 : isDynamicLayer ? 1 : 0;
+        const pullRank = !is3DRelief ? 0 : isDetailLayer ? 0 : isPinnedLayer ? -1 : isDynamicLayer ? -2 : -3;
         const seaMode = !url.includes('eox') ? null : z >= 11 ? 'cut' : 'tint';
         setupTileShader(mat, seaMode, pullRank);
       }
@@ -1821,7 +1831,8 @@
           let sea = 0;
           for (let i = 0; i < d.length; i += 4) {
             const r = d[i], g = d[i + 1], b = d[i + 2];
-            if (Math.max(r, g, b) < 60 && b >= r + 2 && b >= g - 3) sea++;
+            const mx = Math.max(r, g, b);
+            if (mx < 16 || (mx < 40 && b >= r - 3)) sea++;
           }
           return sea >= 256 * 0.95;
         } catch (_) {

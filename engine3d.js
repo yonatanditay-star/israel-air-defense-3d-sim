@@ -583,6 +583,113 @@ float hazeDepth(float d, float h0, float h1, float sh) {
     }
 
     // Генерация реалистичной hi-res текстуры пышного кучевого облака (многослойный fBm-шум + верхний свет + мягкая объёмная тень снизу)
+    // Атлас облаков 4×4, рисунки новые при каждом входе: 0–7 кучевые (у каждого свой силуэт), 8–11 слоистые, 12–15 перистые
+    _makeCloudAtlas() {
+      const S = this.touchUi ? 128 : 224;
+      const canvas = document.createElement('canvas');
+      canvas.width = canvas.height = S * 4;
+      const ctx = canvas.getContext('2d');
+      const seed = (Math.random() * 1e6) | 0;
+      const hash = (ix, iy) => {
+        let n = (Math.imul(ix, 374761393) + Math.imul(iy, 668265263) + Math.imul(seed, 1442695041)) | 0;
+        n = Math.imul(n ^ (n >>> 13), 1274126177);
+        return ((n ^ (n >>> 16)) >>> 0) / 4294967295;
+      };
+      const vnoise = (x, y) => {
+        const ix = Math.floor(x), iy = Math.floor(y);
+        const fx = x - ix, fy = y - iy;
+        const ux = fx * fx * (3 - 2 * fx), uy = fy * fy * (3 - 2 * fy);
+        const a = hash(ix, iy), b = hash(ix + 1, iy), c = hash(ix, iy + 1), d = hash(ix + 1, iy + 1);
+        return a + (b - a) * ux + (c - a) * uy + (a - b - c + d) * ux * uy;
+      };
+      const fbm = (x, y, oct) => {
+        let v = 0, amp = 0.5, sum = 0;
+        for (let o = 0; o < oct; o++) {
+          v += vnoise(x, y) * amp;
+          sum += amp;
+          x = x * 2.04 + 5.3;
+          y = y * 2.04 + 1.7;
+          amp *= 0.5;
+        }
+        return v / sum;
+      };
+      const clamp = (v) => Math.max(0, Math.min(1, v));
+      const smooth = (a, b, v) => {
+        const t = clamp((v - a) / (b - a));
+        return t * t * (3 - 2 * t);
+      };
+      const rnd = Math.random;
+      for (let k = 0; k < 16; k++) {
+        const img = ctx.createImageData(S, S);
+        // Кучевое: те же мягкие «пушистые доли», что у первых облаков симулятора, но у каждого рисунка своя раскладка
+        const lobes = [];
+        if (k < 8) {
+          const wide = 0.85 + rnd() * 0.3; // вытянутое или компактное
+          const tall = 0.65 + rnd() * 0.65; // приплюснутое или высокое
+          const lobe = (cx, cy, rx, ry) => lobes.push({ cx: 0.5 + (cx - 0.5) * wide, cy: 0.58 - (0.58 - cy) * tall, rx: rx * wide, ry: ry * (0.75 + 0.3 * tall) });
+          const j = (a) => (rnd() - 0.5) * a;
+          lobe(0.5 + j(0.06), 0.52, 0.37, 0.26);
+          lobe(0.37 + j(0.08), 0.56, 0.27 + j(0.06), 0.20);
+          lobe(0.64 + j(0.08), 0.55, 0.27 + j(0.06), 0.20);
+          lobe(0.45 + j(0.14), 0.42 + j(0.06), 0.25 + j(0.06), 0.22 + j(0.04));
+          lobe(0.56 + j(0.14), 0.43 + j(0.06), 0.23 + j(0.06), 0.21 + j(0.04));
+        }
+        const ox = k * 17.3;
+        const oy = k * 9.1;
+        for (let py = 0; py < S; py++) {
+          for (let px = 0; px < S; px++) {
+            const x = (px + 0.5) / S;
+            const y = (py + 0.5) / S;
+            let a = 0;
+            let light = 1;
+            const rim = smooth(0, 0.09, Math.min(x, y, 1 - x, 1 - y));
+            if (k < 8) {
+              let shape = 0;
+              const wx = x + (fbm(x * 6 + ox + 70, y * 6 + oy, 4) - 0.5) * 0.17;
+              const wy = y + (fbm(x * 6 + ox, y * 6 + oy + 70, 4) - 0.5) * 0.14;
+              for (const b of lobes) {
+                const dx = (wx - b.cx) / b.rx;
+                const dy = (wy - b.cy) / b.ry;
+                const q = Math.max(0, 1 - dx * dx - dy * dy);
+                shape = shape + q * q * (1 - shape * 0.75);
+              }
+              shape = Math.min(1, shape);
+              if (shape > 0) {
+                const n = fbm(x * 5.2 + ox, y * 5.2 + oy, 5);
+                const detail = fbm(x * 11.5 + ox + 40, y * 11.5 + oy, 5);
+                const raw = shape * (0.58 + n * 0.72) + (shape > 0.04 ? (detail - 0.5) * 0.22 * shape : 0);
+                a = Math.pow(clamp((raw - 0.14) * 1.85), 1.05) * 0.96;
+                light = clamp(1.04 - y * 0.72 + (n - 0.48) * 0.28);
+              }
+            } else if (k < 12) {
+              // Слоистое: широкая ровная пелена с мягкими волнами
+              const dx = (x - 0.5) / 0.48;
+              const dy = (y - 0.5) / 0.40;
+              const n = fbm(x * 5 + ox, y * 5.5 + oy, 5);
+              a = smooth(0.05, 0.85, (1 - dx * dx - dy * dy) * 1.1 + (n - 0.5) * 2.2) * 0.92;
+              light = clamp(0.74 + (n - 0.5) * 0.9 + (0.5 - y) * 0.3);
+            } else {
+              // Перистое: тонкие волокна, вытянутые и чуть изогнутые ветром
+              const bend = (fbm(x * 1.6 + ox, oy, 2) - 0.5) * 0.5;
+              const yy = y + bend;
+              const fiber = fbm(x * 2.4 + ox, yy * 26 + oy, 4);
+              const patch = fbm(x * 2.2 + ox + 9, yy * 4 + oy, 3);
+              const dx = (x - 0.5) / 0.5;
+              const dy = (y - 0.5) / 0.46;
+              a = clamp((fiber - 0.40) * 2.1) * smooth(0.36, 0.66, patch) * clamp(1.25 * (1 - dx * dx - dy * dy));
+            }
+            const o = (py * S + px) * 4;
+            img.data[o] = 188 + light * 67;
+            img.data[o + 1] = 198 + light * 57;
+            img.data[o + 2] = 214 + light * 41;
+            img.data[o + 3] = 255 * a * rim;
+          }
+        }
+        ctx.putImageData(img, (k & 3) * S, (k >> 2) * S);
+      }
+      return canvas;
+    }
+
     // Генерация реалистичной военной текстуры поверхности ракет и ПВО (зерно краски, тонкие линии панелей, заклёпки, лёгкий нагар/патина)
     _makeMilitarySurfaceTexture(baseHex, style = 'missile') {
       if (!this._milTexCache) this._milTexCache = {};
@@ -672,9 +779,9 @@ float hazeDepth(float d, float h0, float h1, float sh) {
       return tex;
     }
 
-    // Объёмная облачность на всю карту. Шейдер идёт лучом сквозь слой 2,8–6 км и накапливает плотность, поэтому у облаков
-    // есть толщина, освещённая и теневая стороны и тень на земле, а вид одинаково цельный и из космоса, и у самой земли.
-    // Где и какие облака — решает карта погоды (_makeWeatherMap): при каждом входе она генерируется заново.
+    // Облака — пушистые 3D-облачка (16 рисунков в атласе), сотни тысяч по всей карте. Одни и те же облачка видны
+    // и вблизи, и из космоса: сверху они складываются в сеть. Где их много, а где ясно, решает карта погоды,
+    // новая при каждом входе (_makeWeatherMap).
     _buildClouds3D() {
       this.cloudsGroup = new THREE.Group();
       this.cloudsGroup.visible = this.showClouds;
@@ -683,19 +790,269 @@ float hazeDepth(float d, float h0, float h1, float sh) {
       const nw = window.latLonToXZ(60, -14);
       const se = window.latLonToXZ(2, 90);
       const rect = new THREE.Vector4(nw.x, nw.z, se.x - nw.x, se.z - nw.z);
+      this._buildCloudShadows(rect);
+      this._buildCloudSpaceLayer(rect);
+
+      const map = new THREE.CanvasTexture(this._makeCloudAtlas());
+      map.anisotropy = 4;
+      map.premultiplyAlpha = true; // без этого уменьшенные облачка сереют по краям
+
+      this.cloudMat = new THREE.ShaderMaterial({
+        uniforms: { uMap: { value: map }, uLow: { value: 0 }, uSpace: { value: 0 } },
+        vertexShader: `
+          attribute vec4 aA; // центр, ширина
+          attribute vec4 aB; // высота, плотность, номер рисунка + случайная дробь, яркость (у перистых — направление ветра)
+          uniform float uLow;
+          uniform float uSpace;
+          varying vec2 vUv;
+          varying float vAlpha;
+          varying float vTint;
+          #include <common>
+          #include <logdepthbuf_pars_vertex>
+          void main() {
+            vec3 center = (modelMatrix * vec4(aA.xyz, 1.0)).xyz;
+            vec3 right = vec3(viewMatrix[0][0], viewMatrix[1][0], viewMatrix[2][0]);
+            vec3 up = vec3(viewMatrix[0][1], viewMatrix[1][1], viewMatrix[2][1]);
+            vec3 toCam = cameraPosition - center;
+            float dist = length(toCam);
+            float idx = floor(aB.z);
+            float rnd = fract(aB.z);
+            float cirrus = step(11.5, idx);
+            float above = smoothstep(0.35, 0.95, toCam.y / dist) * (1.0 - cirrus);
+            if (cirrus > 0.5) {
+              // Перистые лежат тонким слоем вдоль ветра, а не поворачиваются за камерой
+              right = vec3(cos(aB.w), 0.0, sin(aB.w));
+              up = vec3(-sin(aB.w), 0.0, cos(aB.w));
+            }
+            // Сбоку у облака ровное основание, сверху оно округлее
+            center += toCam / dist * aB.x * 0.6 * above; // нижний край не врезается в землю
+            vec2 q = vec2(position.x, position.y + 0.30 * (1.0 - above) * (1.0 - cirrus)) * vec2(aA.w, aB.x * (1.0 + 0.35 * above));
+            // Издалека соседние облачка чуть шире и сливаются в сплошную пелену, а не в россыпь точек
+            q *= 1.0 + 0.45 * smoothstep(110.0, 420.0, dist) * (1.0 - cirrus);
+            vec2 uv0 = clamp(position.xy + 0.5, 0.01, 0.99);
+            if (rnd > 0.5) uv0.x = 1.0 - uv0.x;
+            vUv = vec2((mod(idx, 4.0) + uv0.x) * 0.25, 1.0 - (floor(idx * 0.25) + 1.0 - uv0.y) * 0.25);
+            vTint = mix(mix(aB.w, 1.0, uSpace * 0.6), 1.0, cirrus);
+            vAlpha = aB.y * (1.0 - 0.62 * uSpace * (1.0 - cirrus)) * smoothstep(0.65, 2.0, dist) * (1.0 - 0.75 * uLow * smoothstep(90.0, 330.0, dist));
+            gl_Position = projectionMatrix * viewMatrix * vec4(center + right * q.x + up * q.y, 1.0);
+            #include <logdepthbuf_vertex>
+          }`,
+        fragmentShader: `
+          uniform sampler2D uMap;
+          varying vec2 vUv;
+          varying float vAlpha;
+          varying float vTint;
+          #include <common>
+          #include <logdepthbuf_pars_fragment>
+          void main() {
+            vec4 tex = texture2D(uMap, vUv);
+            float alpha = tex.a * vAlpha;
+            if (alpha < 0.012) discard;
+            gl_FragColor = vec4(tex.rgb * vAlpha * mix(vec3(0.66, 0.72, 0.83), vec3(1.03), vTint), alpha);
+            #include <logdepthbuf_fragment>
+          }`,
+        transparent: true,
+        blending: THREE.CustomBlending,
+        blendEquation: THREE.AddEquation,
+        blendSrc: THREE.OneFactor,
+        blendDst: THREE.OneMinusSrcAlphaFactor,
+        depthWrite: false,
+        side: THREE.DoubleSide
+      });
+
+      this.cloudChunks = [];
+      this._cloudJob = this._spawnClouds(rect);
+      this.scene.add(this.cloudsGroup);
+    }
+
+    // Генератор: расставляет облачка участками, начиная от Израиля. Работа разбита по кадрам, загрузка не подвисает.
+    *_spawnClouds(rect) {
+      const step = this.touchUi ? 3.2 : 2.0;
+      const SIZE = 96;
+      const list = [];
+      for (let z = rect.y + 40; z < rect.y + rect.w - 40; z += SIZE) {
+        for (let x = rect.x + 40; x < rect.x + rect.z - 40; x += SIZE) list.push([x, z]);
+      }
+      const d = (c) => Math.hypot(c[0] + SIZE / 2, c[1] + SIZE / 2);
+      list.sort((a, b) => d(a) - d(b));
+      const quad = new THREE.Float32BufferAttribute([-0.5, -0.5, 0, 0.5, -0.5, 0, 0.5, 0.5, 0, -0.5, 0.5, 0], 3);
+      const n = Math.ceil(SIZE / step);
+      const st = SIZE / n;
+      for (const [x0, z0] of list) {
+        const a = [];
+        const b = [];
+        const add = (x, y, z, w, h, al, tint, kind) => {
+          a.push(x - x0 - SIZE / 2, y, z - z0 - SIZE / 2, w);
+          b.push(h, al, kind + Math.random() * 0.998, tint);
+        };
+        for (let j = 0; j < n; j++) {
+          yield;
+          for (let i = 0; i < n; i++) {
+            const x = x0 + (i + Math.random()) * st;
+            const z = z0 + (j + Math.random()) * st;
+            const body = this._cloudField(x, z);
+            if (body < 0.004) continue;
+            const k = Math.min(1, body / 0.26);
+            const type = this._cfType; // 0 — слоистая облачность, 1 — кучевая
+            const high = this._cfHigh; // высота яруса в этом районе, 0..1
+            const ground = this.getTerrainY(x, z);
+            // Светотень: если в сторону солнца облачность плотнее, это место в тени, если реже — освещённый склон
+            const relief = (body - this._cloudField(x - 1.8, z + 1.6)) * 4.2;
+            const tint = Math.max(0.5, Math.min(1, 0.72 + relief + 0.12 * k + 0.08 * Math.random()));
+            if (Math.random() > (type - 0.12) * 3.2) {
+              // Слоистые: низкая сплошная пелена из широких плоских облаков
+              const w = st * (2.1 + 1.9 * k) * (0.8 + 0.5 * Math.random());
+              const y = Math.max(ground + 0.16, 0.42 + 0.30 * high + 0.08 * Math.random());
+              add(x, y, z, w, w * (0.40 + 0.14 * Math.random()), Math.min(0.88, 0.30 + k * 0.62), Math.min(1, tint + 0.06), 8 + ((Math.random() * 4) | 0));
+              // Из пелены местами выступают пухлые вершины
+              if (k > 0.3 && Math.random() < 0.45) {
+                const r = st * (0.9 + 1.1 * Math.random());
+                add(x + (Math.random() - 0.5) * st, y + 0.10, z + (Math.random() - 0.5) * st, r, r * 0.55, 0.45 + 0.4 * k, Math.min(1, tint + 0.12), (Math.random() * 8) | 0);
+              }
+              continue;
+            }
+            // Кучевые: основание на высоте яруса (1,6–5 км), размер и пропорции у каждого свои
+            const small = 1 - 0.38 * high; // чем выше ярус, тем мельче облачка
+            const w = st * (1.15 + 1.75 * k) * (0.6 + 0.95 * Math.random() * Math.random() + 0.25 * Math.random()) * small;
+            const h = w * (0.42 + 0.26 * Math.random());
+            const y = Math.max(ground + 0.14, 0.40 + 0.85 * high + 0.06 * Math.random());
+            const al = Math.min(0.92, 0.6 + k * 0.42 + Math.random() * 0.12);
+            const pick = () => (Math.random() * 8) | 0;
+            add(x, y, z, w, h, al, tint, pick());
+            // Облако — группа из нескольких слитых клубов разного размера, а не одиночный значок
+            const mates = this.touchUi ? 1 : 1 + ((Math.random() * 2) | 0);
+            for (let t = 0; t < mates; t++) {
+              const r = 0.45 + 0.4 * Math.random();
+              const turn = Math.random() * 6.283;
+              add(x + Math.cos(turn) * w * 0.36, y, z + Math.sin(turn) * w * 0.30, w * r, h * r, al * (0.85 + 0.15 * Math.random()), tint, pick());
+            }
+            // Плотные очаги растут вверх; самые сильные — грозовые башни до 10–11 км
+            const tower = k > 0.92 && type > 0.6 && w > st * 2.2 && Math.random() < 0.6;
+            const tiers = tower ? 4 : k > 0.75 ? 2 : k > 0.38 ? 1 : 0;
+            for (let t = 1; t <= tiers; t++) {
+              const r = tower ? 1.02 - 0.09 * t : 0.82 - 0.16 * t;
+              const off = tower ? w * 0.22 : st * 0.8;
+              add(x + (Math.random() - 0.5) * off, y + h * (tower ? 0.26 : 0.24) * t, z + (Math.random() - 0.5) * off, w * r, h * r, al * 0.94, Math.min(1, tint + 0.10 * t), pick());
+            }
+          }
+        }
+        // Перистые: отдельный ярус 8–11 км, длинные тонкие волокна вдоль ветра, часто и там, где внизу ясно
+        const CI = 8;
+        for (let cz = 0; cz < SIZE; cz += CI) {
+          for (let cx = 0; cx < SIZE; cx += CI) {
+            const x = x0 + cx + Math.random() * CI;
+            const z = z0 + cz + Math.random() * CI;
+            const m = this._cirrusField(x, z);
+            if (m <= 0 || Math.random() > 0.35 + m) continue;
+            const w = 11 + Math.random() * 15;
+            add(x, 2.0 + Math.random() * 0.7, z, w, w * (0.34 + 0.26 * Math.random()), 0.14 + 0.30 * Math.min(1, m), this._cfWind + (Math.random() - 0.5) * 0.22, 12 + ((Math.random() * 4) | 0));
+          }
+        }
+        const count = a.length / 4;
+        if (!count) continue;
+        const geo = new THREE.InstancedBufferGeometry();
+        geo.setAttribute('position', quad);
+        geo.setIndex([0, 1, 2, 0, 2, 3]);
+        const srcA = new Float32Array(a);
+        const srcB = new Float32Array(b);
+        geo.setAttribute('aA', new THREE.InstancedBufferAttribute(srcA.slice(), 4));
+        geo.setAttribute('aB', new THREE.InstancedBufferAttribute(srcB.slice(), 4));
+        geo.instanceCount = count;
+        geo.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 1, 0), SIZE * 0.76);
+        const mesh = new THREE.Mesh(geo, this.cloudMat);
+        mesh.position.set(x0 + SIZE / 2, 0, z0 + SIZE / 2);
+        mesh.renderOrder = 15; // участки между собой three.js сам рисует от дальних к ближним
+        this.cloudsGroup.add(mesh);
+        this.cloudChunks.push({ mesh, srcA, srcB, count, key: new Uint16Array(count), dx: 9, dy: 9, dz: 9 });
+      }
+    }
+
+    // Внутри участка облачка тоже рисуются от дальних к ближним; пересортировка — когда заметно сменился ракурс
+    _sortCloudChunk(c, lx, ly, lz) {
+      const B = 1024;
+      const start = this._cloudBuckets || (this._cloudBuckets = new Uint32Array(B + 1));
+      start.fill(0);
+      const { srcA, srcB, count, key } = c;
+      const span = Math.hypot(lx, ly, lz) + 80;
+      const near = Math.max(0, span - 160);
+      for (let i = 0; i < count; i++) {
+        const o = i * 4;
+        const dist = Math.hypot(srcA[o] - lx, srcA[o + 1] - ly, srcA[o + 2] - lz);
+        const k = B - 1 - Math.max(0, Math.min(B - 1, (((dist - near) / (span - near)) * B) | 0));
+        key[i] = k;
+        start[k + 1]++;
+      }
+      for (let k = 0; k < B; k++) start[k + 1] += start[k];
+      const A = c.mesh.geometry.attributes.aA;
+      const Bt = c.mesh.geometry.attributes.aB;
+      for (let i = 0; i < count; i++) {
+        const t = start[key[i]]++ * 4;
+        const o = i * 4;
+        for (let m = 0; m < 4; m++) {
+          A.array[t + m] = srcA[o + m];
+          Bt.array[t + m] = srcB[o + m];
+        }
+      }
+      A.needsUpdate = Bt.needsUpdate = true;
+    }
+
+    _updateClouds3D(dt) {
+      if (!this.cloudsGroup) return;
+      if (this._cloudJob) {
+        const t0 = performance.now();
+        let done = false;
+        while (!done && performance.now() - t0 < 7) done = this._cloudJob.next().done;
+        if (done) this._cloudJob = null;
+      }
+      if (!this.showClouds) return;
+      this.cloudWindTime += dt * Math.min(4, Math.max(0.25, this.timeScale || 1));
+      const wind = this.cloudWindTime * 0.02;
+      this.cloudsGroup.position.x = wind;
+      this.cloudShadow.material.uniforms.uWind.value = wind;
+      const cam = this.camera.position;
+      this.cloudMat.uniforms.uLow.value = 1 - Math.max(0, Math.min(1, (cam.y - 6) / 50));
+      let space = Math.max(0, Math.min(1, (cam.y - 55) / 75));
+      space = space * space * (3 - 2 * space);
+      this.cloudMat.uniforms.uSpace.value = space; // облачка остаются поверх слоя лёгким объёмом
+      this.cloudSpace.visible = space > 0;
+      const u = this.cloudSpace.material.uniforms;
+      u.uMix.value = space;
+      u.uPx.value = (2 * Math.tan((this.camera.fov * Math.PI) / 360)) / Math.max(1, this.renderer.domElement.height);
+      this.camera.getWorldDirection(u.uFwd.value);
+      let budget = 3; // не больше трёх пересортировок за кадр
+      for (const c of this.cloudChunks) {
+        const lx = cam.x - wind - c.mesh.position.x;
+        const lz = cam.z - c.mesh.position.z;
+        const len = Math.hypot(lx, cam.y, lz);
+        if (len > 420) continue; // дальше порядок неразличим
+        const s = Math.max(len, 1);
+        // Внутри участка важно положение камеры, снаружи — направление на неё
+        const ref = len < 110 ? 110 : s;
+        const ux = lx / ref, uy = cam.y / ref, uz = lz / ref;
+        if (Math.hypot(ux - c.dx, uy - c.dy, uz - c.dz) < (len < 110 ? 0.012 : 0.12)) continue;
+        c.dx = ux;
+        c.dy = uy;
+        c.dz = uz;
+        this._sortCloudChunk(c, lx, cam.y, lz);
+        if (--budget <= 0) break;
+      }
+    }
+
+    // Вид из космоса: сплошной слой по тому же полю облачности. Включается с высотой, когда отдельные облачка уже не различить.
+    _buildCloudSpaceLayer(rect) {
       const base = 0.7;
       const top = 1.5;
 
       const mat = new THREE.ShaderMaterial({
         defines: { STEPS: this.touchUi ? 11 : 30 },
         uniforms: {
-          uWeather: { value: this._makeWeatherMap(rect) },
-          uNoise: { value: this._makeCloudNoise() },
+          uWeather: this.cloudShadow.material.uniforms.uWeather,
+          uNoise: this.cloudShadow.material.uniforms.uNoise,
           uRect: { value: rect },
           uSlab: { value: new THREE.Vector2(base, top) },
-          uTime: { value: 0 },
+          uWind: this.cloudShadow.material.uniforms.uWind,
+          uMix: { value: 0 },
           uPx: { value: 0.001 },
-          uFocus: { value: new THREE.Vector4(0, 0, -1, 0.01) },
           uSun: { value: new THREE.Vector3(-0.58, 0.62, 0.52).normalize() },
           uFwd: { value: new THREE.Vector3(0, 0, -1) }
         },
@@ -713,9 +1070,9 @@ float hazeDepth(float d, float h0, float h1, float sh) {
           uniform sampler2D uNoise;
           uniform vec4 uRect;
           uniform vec2 uSlab;
-          uniform float uTime;
+          uniform float uWind;
+          uniform float uMix; // 0 — у земли (видны облачка), 1 — космос
           uniform float uPx;
-          uniform vec4 uFocus; // центр и радиусы области, где облака нарисованы клубами
           uniform vec3 uSun;
           uniform vec3 uFwd;
           varying vec3 vPos;
@@ -723,7 +1080,7 @@ float hazeDepth(float d, float h0, float h1, float sh) {
           #include <logdepthbuf_pars_fragment>
 
           vec4 weather(vec2 p) {
-            vec2 uv = (p - vec2(uTime * 0.010, 0.0) - uRect.xy) / uRect.zw;
+            vec2 uv = (p - vec2(uWind, 0.0) - uRect.xy) / uRect.zw;
             return texture2D(uWeather, uv);
           }
           // Мип-уровень шума по реальному размеру пикселя: вдали нет ряби, вблизи есть мелкие клубы
@@ -732,7 +1089,7 @@ float hazeDepth(float d, float h0, float h1, float sh) {
           }
           // Толщина облака в точке карты (0 — чисто). w.x — покрытие, w.y — тип: 0 слоистые, 1 кучевые
           float cloudBody(vec2 p, vec4 w, float foot, float detail) {
-            vec2 q = p - vec2(uTime * 0.028, uTime * 0.006) + (w.zw - 0.5) * 46.0;
+            vec2 q = p - vec2(uWind, 0.0) + (w.zw - 0.5) * 46.0;
             vec4 a = noiseAt(q, 71.0, foot);
             vec4 b = noiseAt(mat2(0.788, 0.616, -0.616, 0.788) * q + 11.3, 23.0, foot);
             float shape = mix(a.r * 0.62 + b.r * 0.38, a.r * 0.42 + b.r * 0.20 + b.g * 0.38, w.y);
@@ -741,7 +1098,7 @@ float hazeDepth(float d, float h0, float h1, float sh) {
               vec4 d = noiseAt(mat2(0.36, 0.933, -0.933, 0.36) * q + 1.9, 1.37, foot);
               shape += (c.r - 0.5) * 0.30 + (c.g - 0.5) * mix(0.02, 0.07, w.y) + (d.r - 0.5) * 0.06;
             }
-            return shape - (1.02 - w.x * 0.86);
+            return shape - (0.985 - w.x * 0.86);
           }
 
           void main() {
@@ -781,7 +1138,7 @@ float hazeDepth(float d, float h0, float h1, float sh) {
               // Плоское основание, купол тем выше, чем плотнее облако; слоистые облака тонкие
               float lift = mix(0.62, 0.30, w.y);
               float dens = clamp((body - h * lift) * 4.2, 0.0, 1.0) * smoothstep(0.0, 0.10, h + 0.03);
-              dens *= smoothstep(0.25, 1.6, t) * smoothstep(uFocus.z, uFocus.w, distance(p.xz, uFocus.xy));
+              dens *= smoothstep(0.25, 1.6, t);
               if (dens < 0.01) continue;
               // Солнце: если в его сторону облако толще, точка в тени, если тоньше — освещённый склон.
               // Шаг растёт с размером пикселя, поэтому рельеф облаков читается и вблизи, и из космоса
@@ -801,16 +1158,6 @@ float hazeDepth(float d, float h0, float h1, float sh) {
               if (alpha > 0.97) break;
             }
 
-            // Тень на земле: плотность в точке, откуда солнце светит на эту землю
-            float shadow = 0.0;
-            if (ro.y > uSlab.x && rd.y < -0.02 && alpha < 0.95) {
-              float tg = -ro.y / rd.y;
-              vec2 g = ro.xz + rd.xz * tg + uSun.xz / uSun.y * (uSlab.x + 0.15);
-              vec4 wg = weather(g);
-              if (wg.x > 0.10) shadow = clamp(cloudBody(g, wg, tg * uPx * 2.0, 0.0) * 4.0, 0.0, 1.0) * 0.36;
-              shadow *= smoothstep(0.0, 4.0, ro.y - uSlab.x);
-            }
-
             vec2 pm = ro.xz + rd.xz * (alpha > 0.01 ? depthSum / alpha : t0);
             vec2 e = min(pm - uRect.xy, uRect.xy + uRect.zw - pm);
             float edge = smoothstep(0.0, 90.0, min(e.x, e.y));
@@ -819,13 +1166,12 @@ float hazeDepth(float d, float h0, float h1, float sh) {
             float haze = smoothstep(30.0, 190.0, tm) * low;
 
             float light = clamp(lit / max(alpha, 1e-3), 0.0, 1.0);
-            vec3 col = mix(vec3(0.52, 0.58, 0.68), vec3(0.98, 0.975, 0.96), smoothstep(0.15, 0.95, light));
+            vec3 col = mix(vec3(0.74, 0.79, 0.87), vec3(1.0), smoothstep(0.12, 0.72, light));
             col = mix(col, vec3(0.82, 0.86, 0.91), haze * 0.8);
             alpha *= edge * (1.0 - haze * 0.45) * 0.96;
-            shadow *= edge;
-            float total = alpha + shadow * (1.0 - alpha);
-            if (total < 0.012) discard;
-            gl_FragColor = vec4(col * alpha / total, total);
+            alpha *= uMix;
+            if (alpha < 0.012) discard;
+            gl_FragColor = vec4(col, alpha);
 
             #if defined( USE_LOGDEPTHBUF ) && defined( USE_LOGDEPTHBUF_EXT )
               // Глубина реального облака, а не стенки коробки: ракеты и горы правильно перекрывают его и прячутся за ним
@@ -845,153 +1191,108 @@ float hazeDepth(float d, float h0, float h1, float sh) {
       mesh.position.set(rect.x + rect.z / 2, (top + 0.6) / 2 - 0.3, rect.y + rect.w / 2);
       mesh.frustumCulled = false;
       mesh.renderOrder = 14;
-      this.cloudVolume = mesh;
+      mesh.visible = false;
+      this.cloudSpace = mesh;
       this.cloudsGroup.add(mesh);
-      this._buildCloudPuffs();
-      this.scene.add(this.cloudsGroup);
     }
 
-    // Ближние облака: тысячи мягких объёмных клубов. Стоят там же, где карта погоды и шум дают облако в дальнем слое,
-    // поэтому сверху складываются в ту же сеть облаков, а при приближении у каждого есть купол, бока и плоское основание.
-    _buildCloudPuffs() {
-      const touch = this.touchUi;
-      const P = {
-        step: touch ? 1.05 : 0.74,
-        radius: touch ? 62 : 96, // в пределах этого радиуса от центра обзора облака состоят из клубов
-        fine: touch ? 16 : 30, // ближе — дополнительные мелкие клубы
-        max: touch ? 30000 : 120000,
-        count: 0,
-        cx: 1e9,
-        cz: 1e9,
-        builtAt: -1e9,
-        sortX: 1e9,
-        sortY: 0,
-        sortZ: 0,
-        center: new THREE.Vector2()
-      };
-      P.src = new Float32Array(P.max * 9);
-      P.next = new Float32Array(P.max * 9); // сюда по частям собирается следующий набор
-      P.key = new Uint16Array(P.max);
-      P.a = new THREE.InstancedBufferAttribute(new Float32Array(P.max * 4), 4).setUsage(THREE.DynamicDrawUsage);
-      P.b = new THREE.InstancedBufferAttribute(new Float32Array(P.max * 4), 4).setUsage(THREE.DynamicDrawUsage);
-      P.c = new THREE.InstancedBufferAttribute(new Float32Array(P.max), 1).setUsage(THREE.DynamicDrawUsage);
-      const geo = new THREE.InstancedBufferGeometry();
-      geo.setAttribute('position', new THREE.Float32BufferAttribute([-1, -1, 0, 1, -1, 0, 1, 1, 0, -1, 1, 0], 3));
-      geo.setIndex([0, 1, 2, 0, 2, 3]);
-      geo.setAttribute('aA', P.a);
-      geo.setAttribute('aB', P.b);
-      geo.setAttribute('aC', P.c);
-      geo.instanceCount = 0;
-      const vu = this.cloudVolume.material.uniforms;
+    // Мягкая тень облаков на земле: то же поле облачности, что и у облачков, сдвинутое от солнца
+    _buildCloudShadows(rect) {
       const mat = new THREE.ShaderMaterial({
-        uniforms: { uNoise: vu.uNoise, uSun: vu.uSun, uFocus: vu.uFocus, uWind: { value: new THREE.Vector2() }, uFine: { value: P.fine } },
+        uniforms: {
+          uWeather: { value: this._makeWeatherMap(rect) },
+          uNoise: { value: this._makeCloudNoise() },
+          uRect: { value: rect },
+          uWind: { value: 0 }
+        },
         vertexShader: `
-          attribute vec4 aA; // центр, радиус
-          attribute vec4 aB; // наклон облака (xz), высота в облаке 0..1, случайное число
-          attribute float aC; // дробная часть — плотность, +1 у мелких клубов, которые видны только вблизи
-          uniform vec2 uWind;
-          uniform vec4 uFocus;
-          uniform float uFine;
-          varying vec2 vQ;
-          varying vec4 vB;
-          varying float vFade;
-          varying float vY;
-          varying vec3 vR;
-          varying vec3 vU;
-          varying vec3 vF;
+          varying vec3 vPos;
           #include <common>
           #include <logdepthbuf_pars_vertex>
           void main() {
-            vec3 c = aA.xyz + vec3(uWind.x, 0.0, uWind.y);
-            vec3 toCam = cameraPosition - c;
-            float dist = length(toCam);
-            vF = toCam / dist;
-            vR = normalize(cross(abs(vF.y) > 0.999 ? vec3(0.0, 0.0, -1.0) : vec3(0.0, 1.0, 0.0), vF));
-            vU = cross(vF, vR);
-            vFade = (1.0 - smoothstep(uFocus.z, uFocus.w, distance(c.xz, uFocus.xy)));
-            vFade *= smoothstep(0.35, 1.3, dist / aA.w);
-            vFade *= mix(1.0, 1.0 - smoothstep(uFine * 0.6, uFine, dist), step(1.0, aC)) * fract(aC);
-            vQ = position.xy;
-            vB = aB;
-            // Сбоку клуб приплюснут, сверху круглый
-            vec3 wp = c + (vR * position.x + vU * position.y * mix(1.0, 0.74, abs(vU.y))) * aA.w;
-            vY = wp.y;
-            gl_Position = vFade < 0.004 ? vec4(2.0, 2.0, 2.0, 1.0) : projectionMatrix * viewMatrix * vec4(wp, 1.0);
+            vPos = (modelMatrix * vec4(position, 1.0)).xyz;
+            gl_Position = projectionMatrix * viewMatrix * vec4(vPos, 1.0);
             #include <logdepthbuf_vertex>
           }`,
         fragmentShader: `
+          uniform sampler2D uWeather;
           uniform sampler2D uNoise;
-          uniform vec3 uSun;
-          varying vec2 vQ;
-          varying vec4 vB;
-          varying float vFade;
-          varying float vY;
-          varying vec3 vR;
-          varying vec3 vU;
-          varying vec3 vF;
+          uniform vec4 uRect;
+          uniform float uWind;
+          varying vec3 vPos;
           #include <common>
           #include <logdepthbuf_pars_fragment>
           void main() {
             #include <logdepthbuf_fragment>
-            float r = length(vQ);
-            if (r > 1.0) discard;
-            vec2 o = vec2(vB.w * 7.13, vB.w * 3.71);
-            float s = vB.w * 6.283;
-            vec2 q = mat2(cos(s), sin(s), -sin(s), cos(s)) * vQ;
-            float n = texture2D(uNoise, q * 0.105 + o).r * 0.62 + texture2D(uNoise, q * 0.21 + o.yx).g * 0.20 + texture2D(uNoise, q * 0.34 - o).r * 0.18;
-            // Мягкий клуб с неровным краем
-            float body = 1.0 - r + (n - 0.5) * 1.15;
-            float a = smoothstep(0.04, 0.72, body) * (1.0 - smoothstep(0.70, 1.0, r));
-            a *= smoothstep(0.60, 0.78, vY); // плоское основание
-            a *= vFade * 0.92;
-            if (a < 0.006) discard;
-            // Нормаль шара плюс общий склон облака: клубы освещены как части одного тела
-            vec3 nrm = vR * vQ.x + vU * vQ.y + vF * sqrt(max(0.0, 1.0 - r * r));
-            nrm = normalize(nrm * 0.50 + vec3(vB.x, 0.45, vB.y) * 1.15 + (n - 0.5) * 0.5);
-            float sun = dot(nrm, uSun) * 0.5 + 0.5;
-            float light = sun * 0.66 + vB.z * 0.40 + (n - 0.5) * 0.24;
-            vec3 col = mix(vec3(0.53, 0.59, 0.69), vec3(1.0, 0.99, 0.975), smoothstep(0.34, 1.06, light));
-            gl_FragColor = vec4(col, a);
+            vec3 rd = normalize(vPos - cameraPosition);
+            if (cameraPosition.y < 0.6 || rd.y > -0.02) discard;
+            vec2 g = cameraPosition.xz - rd.xz * cameraPosition.y / rd.y + vec2(-0.75, 0.67) - vec2(uWind, 0.0);
+            vec4 w = texture2D(uWeather, (g - uRect.xy) / uRect.zw);
+            if (w.x < 0.10) discard;
+            vec2 q = g + (w.zw - 0.5) * 46.0;
+            vec4 a = texture2D(uNoise, q / 71.0);
+            vec4 b = texture2D(uNoise, (mat2(0.788, 0.616, -0.616, 0.788) * q + 11.3) / 23.0);
+            float c = texture2D(uNoise, (q + 4.7) / 5.3).r;
+            float body = mix(a.r * 0.62 + b.r * 0.38, a.r * 0.42 + b.r * 0.20 + b.g * 0.38, w.y) + (c - 0.5) * 0.3 - (1.02 - w.x * 0.86);
+            float s = clamp(body * 4.0 + 0.1, 0.0, 1.0) * 0.36 * smoothstep(0.6, 4.0, cameraPosition.y) * smoothstep(-0.02, -0.12, rd.y);
+            if (s < 0.01) discard;
+            gl_FragColor = vec4(0.0, 0.0, 0.0, s);
           }`,
         transparent: true,
-        depthWrite: false
+        depthWrite: false,
+        side: THREE.DoubleSide
       });
+      const geo = new THREE.PlaneGeometry(rect.z, rect.w);
+      geo.rotateX(-Math.PI / 2);
       const mesh = new THREE.Mesh(geo, mat);
+      mesh.position.set(rect.x + rect.z / 2, 0.55, rect.y + rect.w / 2);
       mesh.frustumCulled = false;
-      mesh.renderOrder = 15;
-      P.mesh = mesh;
-      this.cloudPuffs = P;
+      mesh.renderOrder = 13;
+      this.cloudShadow = mesh;
       this.cloudsGroup.add(mesh);
     }
 
-    // То же поле облаков, что cloudBody() в шейдере: координаты в системе, движущейся вместе с ветром
+    // Билинейная выборка канала текстуры на процессоре
+    _sampleTex(tex, u, v, ch, wrap) {
+      const { data, width: W, height: H } = tex.image;
+      let x = u * W - 0.5;
+      let y = v * H - 0.5;
+      if (!wrap) {
+        x = Math.max(0, Math.min(W - 1.001, x));
+        y = Math.max(0, Math.min(H - 1.001, y));
+      }
+      const ix = Math.floor(x), iy = Math.floor(y);
+      const fx = x - ix, fy = y - iy;
+      const x0 = wrap ? ix & (W - 1) : ix, y0 = wrap ? iy & (H - 1) : iy;
+      const x1 = wrap ? (ix + 1) & (W - 1) : ix + 1, y1 = wrap ? (iy + 1) & (H - 1) : iy + 1;
+      const a = data[(y0 * W + x0) * 4 + ch], b = data[(y0 * W + x1) * 4 + ch];
+      const c = data[(y1 * W + x0) * 4 + ch], d = data[(y1 * W + x1) * 4 + ch];
+      return (a + (b - a) * fx + (c - a) * fy + (a - b - c + d) * fx * fy) / 255;
+    }
+
+    // Перистая облачность: свой рисунок, не связанный с нижними ярусами. Больше нуля — есть; _cfWind — направление волокон
+    _cirrusField(x, z) {
+      const N = this.cloudShadow.material.uniforms.uNoise.value;
+      const o = this._cirrusSeed || (this._cirrusSeed = [Math.random(), Math.random()]);
+      const m = this._sampleTex(N, x / 520 + o[0], z / 360 + o[1], 0, true) * 0.75 + this._sampleTex(N, x / 150 + o[1], z / 110 + o[0], 0, true) * 0.25;
+      this._cfWind = (this._sampleTex(N, x / 900 + o[1], z / 900 + o[0], 0, true) - 0.5) * 1.6;
+      return (m - 0.56) * 4.5;
+    }
+
+    // Поле облачности в точке карты: больше нуля — облако. Та же формула в шейдере теней (_buildCloudShadows)
     _cloudField(qx, qz) {
-      const samp = (tex, u, v, ch, wrap) => {
-        const { data, width: W, height: H } = tex.image;
-        let x = u * W - 0.5;
-        let y = v * H - 0.5;
-        if (!wrap) {
-          x = Math.max(0, Math.min(W - 1.001, x));
-          y = Math.max(0, Math.min(H - 1.001, y));
-        }
-        const ix = Math.floor(x), iy = Math.floor(y);
-        const fx = x - ix, fy = y - iy;
-        const x0 = wrap ? ix & (W - 1) : ix, y0 = wrap ? iy & (H - 1) : iy;
-        const x1 = wrap ? (ix + 1) & (W - 1) : ix + 1, y1 = wrap ? (iy + 1) & (H - 1) : iy + 1;
-        const a = data[(y0 * W + x0) * 4 + ch], b = data[(y0 * W + x1) * 4 + ch];
-        const c = data[(y1 * W + x0) * 4 + ch], d = data[(y1 * W + x1) * 4 + ch];
-        return (a + (b - a) * fx + (c - a) * fy + (a - b - c + d) * fx * fy) / 255;
-      };
-      const u = this.cloudVolume.material.uniforms;
-      const t = this.cloudWindTime;
+      const samp = this._sampleTex;
+      const u = this.cloudShadow.material.uniforms;
       const rect = u.uRect.value;
-      const wu = (qx + t * 0.018 - rect.x) / rect.z;
-      const wv = (qz + t * 0.006 - rect.y) / rect.w;
+      const wu = (qx - rect.x) / rect.z;
+      const wv = (qz - rect.y) / rect.w;
       const cover = samp(u.uWeather.value, wu, wv, 0, false);
       const need = 1.02 - cover * 0.86;
       if (need > 0.93) return -1;
       const type = samp(u.uWeather.value, wu, wv, 1, false);
       const N = u.uNoise.value;
+      this._cfType = type;
+      this._cfHigh = Math.max(0, Math.min(1, (samp(N, qx / 260 + 0.37, qz / 260 + 0.11, 0, true) - 0.25) * 2));
       qx += (samp(u.uWeather.value, wu, wv, 2, false) - 0.5) * 46;
       qz += (samp(u.uWeather.value, wu, wv, 3, false) - 0.5) * 46;
       const bx = (0.788 * qx - 0.616 * qz + 11.3) / 23;
@@ -1003,154 +1304,6 @@ float hazeDepth(float d, float h0, float h1, float sh) {
       const cum = aR * 0.42 + bR * 0.2 + bG * 0.38;
       const cR = samp(N, (qx + 4.7) / 5.3, (qz + 4.7) / 5.3, 0, true);
       return flat + (cum - flat) * type + (cR - 0.5) * 0.3 - need;
-    }
-
-    // Генератор: отдаёт управление после каждого ряда, чтобы перестройка не давала рывка
-    *_fillCloudPuffs(cx, cz) {
-      const P = this.cloudPuffs;
-      const wx = this.cloudWindTime * 0.028;
-      const wz = this.cloudWindTime * 0.006;
-      const hash = (x, y, k) => {
-        let n = (Math.imul(x, 374761393) + Math.imul(y, 668265263) + Math.imul(k, 1442695041)) | 0;
-        n = Math.imul(n ^ (n >>> 13), 1274126177);
-        return ((n ^ (n >>> 16)) >>> 0) / 4294967296;
-      };
-      const st = P.step;
-      const R = P.radius;
-      const i0 = Math.floor((cx - wx - R) / st), i1 = Math.ceil((cx - wx + R) / st);
-      const j0 = Math.floor((cz - wz - R) / st), j1 = Math.ceil((cz - wz + R) / st);
-      const out = P.next;
-      const t0 = this.cloudWindTime;
-      const cam = this.camera.position;
-      const fine2 = (P.fine + 9) * (P.fine + 9);
-      const rect = this.cloudVolume.material.uniforms.uRect.value;
-      let n = 0;
-      const put = (x, y, z, r, gx, gz, h, seed, small) => {
-        if (n >= P.max) return;
-        const o = n * 9;
-        out[o] = x; out[o + 1] = y; out[o + 2] = z; out[o + 3] = r;
-        out[o + 4] = gx; out[o + 5] = gz; out[o + 6] = h; out[o + 7] = seed; out[o + 8] = small;
-        n++;
-      };
-      // От центра к краям: если клубов окажется больше лимита, не хватит только самых дальних
-      const jm = (j0 + j1) >> 1;
-      for (let s = 0; s <= 2 * (j1 - j0); s++) {
-        const j = jm + (s & 1 ? -((s + 1) >> 1) : s >> 1);
-        if (j < j0 || j > j1) continue;
-        yield;
-        for (let i = i0; i <= i1; i++) {
-          const x = (i + 0.1 + hash(i, j, 1) * 0.8) * st;
-          const z = (j + 0.1 + hash(i, j, 2) * 0.8) * st;
-          const dx = x + wx - cx, dz = z + wz - cz;
-          if (dx * dx + dz * dz > R * R) continue;
-          if (x + wx < rect.x + 40 || z + wz < rect.y + 40 || x + wx > rect.x + rect.z - 40 || z + wz > rect.y + rect.w - 40) continue;
-          const body = this._cloudField(x, z);
-          if (body < 0.008) continue;
-          const gx = Math.max(-0.7, Math.min(0.7, (body - this._cloudField(x + 0.9, z)) * 3.2));
-          const gz = Math.max(-0.7, Math.min(0.7, (body - this._cloudField(x, z + 0.9)) * 3.2));
-          const k = Math.min(1, body / 0.28);
-          const top = 0.04 + 1.25 * Math.pow(k, 1.15) * (0.82 + 0.36 * hash(i, j, 3));
-          const r = st * (0.66 + 1.15 * k) * (0.72 + 0.6 * hash(i, j, 4));
-          // Край облака — полупрозрачные клочья, середина плотная
-          const al = Math.min(0.97, 0.22 + body * 8);
-          const levels = top > 0.95 ? 3 : top > 0.45 ? 2 : 1;
-          for (let l = 0; l < levels; l++) {
-            const f = levels === 1 ? 0.3 : l / (levels - 1);
-            const a = hash(i, j, 10 + l) * 6.283;
-            const d = l ? 0.25 * st * hash(i, j, 20 + l) : 0;
-            put(x + Math.cos(a) * d, 0.80 + top * f * 0.8, z + Math.sin(a) * d, r * (1 - 0.34 * f), gx, gz, 0.10 + 0.90 * Math.min(1, top * (0.35 + 0.65 * f)), hash(i, j, 30 + l), al);
-          }
-          const ex = x + wx - cam.x, ez = z + wz - cam.z;
-          if (ex * ex + ez * ez < fine2) {
-            // Мелкие клубы по поверхности купола
-            for (let m = 0; m < 4; m++) {
-              const a = (m + hash(i, j, 40 + m)) * 1.5708;
-              const up = hash(i, j, 50 + m);
-              const ring = r * (0.95 - 0.55 * up);
-              put(x + Math.cos(a) * ring, 0.80 + top * (0.1 + 0.85 * up), z + Math.sin(a) * ring, r * (0.28 + 0.24 * hash(i, j, 60 + m)),
-                gx * 0.6 + Math.cos(a) * 0.4, gz * 0.6 + Math.sin(a) * 0.4, 0.2 + 0.8 * up * k, hash(i, j, 70 + m), 1 + al);
-            }
-          }
-        }
-      }
-      P.next = P.src;
-      P.src = out;
-      P.count = n;
-      P.cx = cx;
-      P.cz = cz;
-      P.builtAt = t0;
-      P.sortX = 1e9;
-    }
-
-    // Прозрачные клубы рисуются от дальних к ближним: сортировка подсчётом, линейное время
-    _sortCloudPuffs() {
-      const P = this.cloudPuffs;
-      const c = this.camera.position;
-      const moved = Math.hypot(c.x - P.sortX, c.y - P.sortY, c.z - P.sortZ);
-      if (moved < 0.02 + c.y * 0.02) return;
-      P.sortX = c.x; P.sortY = c.y; P.sortZ = c.z;
-      const BUCKETS = 4096;
-      const start = this._puffBuckets || (this._puffBuckets = new Uint32Array(BUCKETS + 1));
-      start.fill(0);
-      const wx = this.cloudWindTime * 0.028, wz = this.cloudWindTime * 0.006;
-      const s = P.src;
-      for (let i = 0; i < P.count; i++) {
-        const o = i * 9;
-        const d = Math.hypot(s[o] + wx - c.x, s[o + 1] - c.y, s[o + 2] + wz - c.z);
-        // Корень даёт мелкие корзины вблизи, где порядок заметнее
-        const k = BUCKETS - 1 - Math.min(BUCKETS - 1, (Math.sqrt(d / 400) * BUCKETS) | 0);
-        P.key[i] = k;
-        start[k + 1]++;
-      }
-      for (let k = 0; k < BUCKETS; k++) start[k + 1] += start[k];
-      for (let i = 0; i < P.count; i++) {
-        const t = start[P.key[i]]++;
-        const o = i * 9;
-        for (let m = 0; m < 4; m++) {
-          P.a.array[t * 4 + m] = s[o + m];
-          P.b.array[t * 4 + m] = s[o + 4 + m];
-        }
-        P.c.array[t] = s[o + 8];
-      }
-      P.a.updateRange.count = P.b.updateRange.count = P.count * 4;
-      P.c.updateRange.count = P.count;
-      P.a.needsUpdate = P.b.needsUpdate = P.c.needsUpdate = true;
-      P.mesh.geometry.instanceCount = P.count;
-    }
-
-    _updateCloudPuffs() {
-      const P = this.cloudPuffs;
-      const u = this.cloudVolume.material.uniforms;
-      const cam = this.camera.position;
-      // Центр области клубов — между камерой и точкой, куда она смотрит
-      let dx = this.camState.targetX - cam.x;
-      let dz = this.camState.targetZ - cam.z;
-      const len = Math.hypot(dx, dz);
-      const lim = Math.min(1, (P.radius * 0.55) / Math.max(1e-3, len));
-      P.center.set(cam.x + dx * lim, cam.z + dz * lim);
-      // Выше ~350 км камера видит только дальний слой
-      const high = Math.max(0, Math.min(1, (cam.y - P.radius * 0.55) / (P.radius * 0.35)));
-      const r1 = (P.radius - 10) * (1 - high);
-      u.uFocus.value.set(P.center.x, P.center.y, r1 * 0.66 - high * 30, Math.max(0.01, r1));
-      P.mesh.visible = high < 1;
-      if (high >= 1) return;
-      const now = performance.now();
-      const far = Math.hypot(P.center.x - P.cx, P.center.y - P.cz);
-      const camMoved = Math.hypot(cam.x - (P.camX || 1e9), cam.z - (P.camZ || 1e9));
-      if ((far > 8 || (camMoved > 7 && cam.y < P.fine) || Math.abs(this.cloudWindTime - P.builtAt) > 12) && !P.job) {
-        P.camX = cam.x;
-        P.camZ = cam.z;
-        P.job = this._fillCloudPuffs(P.center.x, P.center.y);
-      }
-      if (P.job) {
-        // После дальнего перелёта камеры старый набор бесполезен: новый собирается быстрее
-        const budget = far > P.radius ? 14 : 4;
-        let done = false;
-        while (!done && performance.now() - now < budget) done = P.job.next().done;
-        if (done) P.job = null;
-      }
-      P.mesh.material.uniforms.uWind.value.set(this.cloudWindTime * 0.028, this.cloudWindTime * 0.006);
-      this._sortCloudPuffs();
     }
 
     // Карта погоды на всю карту мира симулятора: R — покрытие, G — тип (слоистые/кучевые). Каждый вход — новая.
@@ -1344,17 +1497,6 @@ float hazeDepth(float d, float h0, float h1, float sh) {
       tex.generateMipmaps = true;
       tex.needsUpdate = true;
       return tex;
-    }
-
-    _updateClouds3D(dt) {
-      if (!this.cloudVolume || !this.showClouds) return;
-      this.cloudWindTime += dt * Math.min(4, Math.max(0.25, this.timeScale || 1));
-      const u = this.cloudVolume.material.uniforms;
-      u.uTime.value = this.cloudWindTime;
-      // Размер пикселя на единице расстояния: по нему шейдер выбирает детализацию шума
-      u.uPx.value = (2 * Math.tan((this.camera.fov * Math.PI) / 360)) / Math.max(1, this.renderer.domElement.height);
-      this.camera.getWorldDirection(u.uFwd.value);
-      this._updateCloudPuffs();
     }
 
     setSystemPk(typeId, pct) {

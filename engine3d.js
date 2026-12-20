@@ -110,6 +110,43 @@ float hazeDepth(float d, float h0, float h1, float sh) {
           }
           #endif`;
 
+  // Сглаживание цвета мозаики по районам. Снимки EOX разных сезонов стыкуются по границам: Голаны и север
+  // Иордании — сочная зимняя зелень, рядом Сирия — летний рыже-красный, Нефуд пересыщен оранжевым.
+  // Зелень и оранжевый в этих районах приглушаются к общему тону, с мягким краем района (без новых ступенек).
+  let HARM_UNIFORMS = null;
+  function harmUniforms() {
+    if (HARM_UNIFORMS) return HARM_UNIFORMS;
+    const reg = (lat, lon, rLat, rLon) => {
+      const c = window.latLonToXZ(lat, lon);
+      const a = window.latLonToXZ(lat + rLat, lon + rLon);
+      return new THREE.Vector4(c.x, c.z, Math.abs(a.x - c.x), Math.abs(a.z - c.z));
+    };
+    HARM_UNIFORMS = {
+      uHarmLevant: { value: reg(33.0, 36.6, 2.4, 2.7) }, // Израиль, Голаны, Иордания, юг Сирии, Ливан
+      uHarmGolan: { value: reg(32.95, 35.82, 0.55, 0.4) },
+      uHarmNafud: { value: reg(27.4, 43.5, 4.6, 7.0) } // Нефуд и дуга Дехны
+    };
+    return HARM_UNIFORMS;
+  }
+  const HARM_FRAGMENT = `
+          {
+            vec2 hp = vHazeWorld.xz;
+            float hLev = 1.0 - smoothstep(0.55, 1.0, length((hp - uHarmLevant.xy) / uHarmLevant.zw));
+            float hGol = 1.0 - smoothstep(0.45, 1.0, length((hp - uHarmGolan.xy) / uHarmGolan.zw));
+            float hNaf = 1.0 - smoothstep(0.55, 1.0, length((hp - uHarmNafud.xy) / uHarmNafud.zw));
+            if (hLev + hGol + hNaf > 0.0) {
+              vec3 c = diffuseColor.rgb;
+              float lum = dot(c, vec3(0.30, 0.59, 0.11));
+              float green = smoothstep(-0.005, 0.035, c.g - c.r) * step(c.b, c.g + 0.01);
+              float orange = smoothstep(0.08, 0.22, c.r - c.b) * smoothstep(1.05, 1.35, c.r / max(c.g, 1e-3));
+              float k = 1.0 - green * min(0.6, 0.30 * hLev + 0.38 * hGol) - orange * min(0.45, 0.22 * hLev + 0.40 * hNaf);
+              c = vec3(lum) + (c - vec3(lum)) * k;
+              // Остаток зелени на Голанах — в сторону оливково-бурого соседних плато, чуть светлее
+              c = mix(c, c * vec3(1.10, 1.02, 0.94), green * hGol * 0.6);
+              diffuseColor.rgb = c;
+            }
+          }`;
+
   function setupTileShader(mat, seaMode, pullRank, tile) {
     const seamOn = !!(seaMode && tile);
     if (seamOn) {
@@ -125,6 +162,15 @@ float hazeDepth(float d, float h0, float h1, float sh) {
       shader.uniforms.uHazeCamAltKm = HAZE_UNIFORMS.uHazeCamAltKm;
       shader.uniforms.uHazeSunDir = HAZE_UNIFORMS.uHazeSunDir;
       shader.uniforms.uHazeCamPos = HAZE_UNIFORMS.uHazeCamPos;
+      if (seaMode) {
+        const hu = harmUniforms();
+        shader.uniforms.uHarmLevant = hu.uHarmLevant;
+        shader.uniforms.uHarmGolan = hu.uHarmGolan;
+        shader.uniforms.uHarmNafud = hu.uHarmNafud;
+        shader.fragmentShader = shader.fragmentShader
+          .replace('#include <common>', '#include <common>\nuniform vec4 uHarmLevant;\nuniform vec4 uHarmGolan;\nuniform vec4 uHarmNafud;')
+          .replace('#include <alphamap_fragment>', HARM_FRAGMENT + '\n#include <alphamap_fragment>');
+      }
       if (seamOn) {
         shader.uniforms.uSeamTex = SEAM_UNIFORMS.uSeamTex;
         shader.uniforms.uSeamTile = mat.__seamTile;

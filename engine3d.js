@@ -2,8 +2,11 @@
 (function () {
   const MAP_STYLES = {
     satellite: {
-      // EOxCloudless (Sentinel-2 cloudless 2025) от EOX, WMTS GoogleMapsCompatible (EPSG:3857), CC BY-NC-SA 4.0 — некоммерческое использование с атрибуцией
-      baseUrl: (z, x, y) => `https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless-2025_3857/default/GoogleMapsCompatible/${z}/${y}/${x}.jpg`,
+      // EOxCloudless (Sentinel-2 cloudless 2024) от EOX: одна мозаика на всех зумах, 10 м/пикс., CC BY-NC-SA 4.0
+      // (в мозаике 2025 у Беэр-Шевы летний снимок стыкуется с зимним — заметный шов, поэтому 2024)
+      baseUrl: (z, x, y) => `https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless-2024_3857/default/GoogleMapsCompatible/${z}/${y}/${x}.jpg`,
+      // Выше Z14 сервер EOX лишь растягивает 10-метровый снимок: запрашивать такие тайлы бессмысленно и медленно
+      maxZoom: 14,
       labelsUrl: (z, x, y) => {
         const host = ((x + y) & 1) === 0 ? 'server.arcgisonline.com' : 'services.arcgisonline.com';
         return `https://${host}/ArcGIS/rest/services/Canvas/World_Dark_Gray_Reference/MapServer/tile/${z}/${y}/${x}`;
@@ -1534,6 +1537,8 @@
           if (item.isStillNeeded && !item.isStillNeeded()) {
             if (item.onCancel) item.onCancel();
             this._tileQueue.splice(i, 1);
+            // Удаление элемента левее уже найденного лучшего сдвигает его индекс на 1 (иначе берётся не тот тайл или undefined)
+            if (bestIdx > i) bestIdx--;
             continue;
           }
           if (item.priority < bestPrio) {
@@ -1802,7 +1807,8 @@
       // Внешнее бесшовное продолжение карты мира (Zoom 4, 42 тайла, фоновый приоритет 3.5)
       for (let tx = 6; tx <= 12; tx++) {
         for (let ty = 3; ty <= 8; ty++) {
-          this._addTileMesh(style.baseUrl(4, tx, ty), 4, tx, ty, -9.2, false, 1, this.baseGroup4, null, 3.5);
+          // Наивысший приоритет: 42 дешёвых тайла дают сплошную подложку (иначе из космоса видны чёрные дыры, пока грузятся детальные)
+          this._addTileMesh(style.baseUrl(4, tx, ty), 4, tx, ty, -9.2, false, 1, this.baseGroup4, null, -1);
         }
       }
 
@@ -1812,7 +1818,7 @@
       for (let tx = 35; tx <= 43; tx++) {
         for (let ty = 22; ty <= 29; ty++) {
           const prio = 2.6 + Math.hypot(tx - 38, ty - 25) * 0.08;
-          this._addTileMesh(style.baseUrl(6, tx, ty), 6, tx, ty, -9, false, 1, this.baseGroup5, null, prio);
+          this._addTileMesh(style.baseUrl(6, tx, ty), 6, tx, ty, -9, false, 1, this.baseGroup5, null, prio - 3.5);
           if (this.showLabels && style.labelsUrl) {
             this._addTileMesh(style.labelsUrl(6, tx, ty), 6, tx, ty, -5, true, 0.9, this.labelGroup5, null, prio + 0.5);
           }
@@ -2122,6 +2128,8 @@
         else if (distance <= 2.4) detailZ = 14;
         else if (distance <= 8.0) detailZ = 13;
       }
+      const satMaxZ = (MAP_STYLES[this.mapStyle] || MAP_STYLES.satellite).maxZoom;
+      if (satMaxZ && detailZ > satMaxZ) detailZ = satMaxZ;
       if (detailZ >= 13) {
         const dt = window.latLonToTile(center.lat, center.lon, detailZ);
         const detailKeyNow = `${this.mapStyle}:${detailZ}:${dt.tx}:${dt.ty}`;
@@ -2185,7 +2193,7 @@
       if (!Number.isFinite(lat) || !Number.isFinite(lon) || !this.tileTexCache) return;
       const style = MAP_STYLES[this.mapStyle] || MAP_STYLES.satellite;
       const inLevantHiRes = lat >= 29.0 && lat <= 34.2 && lon >= 33.4 && lon <= 36.8;
-      const maxAllowedZ = this.mapStyle === 'tactical' ? 10 : inLevantHiRes ? 16 : 15;
+      const maxAllowedZ = this.mapStyle === 'tactical' ? 10 : Math.min(style.maxZoom || 99, inLevantHiRes ? 16 : 15);
 
       for (const z of zooms) {
         if (z > maxAllowedZ) continue;
@@ -2295,7 +2303,7 @@
       const seen = new Set();
       points.forEach((pt) => {
         const inLevant = pt.lat >= 29.0 && pt.lat <= 34.2 && pt.lon >= 33.4 && pt.lon <= 36.8;
-        const maxZ = this.mapStyle === 'tactical' ? 10 : inLevant ? 17 : 16;
+        const maxZ = this.mapStyle === 'tactical' ? 10 : Math.min(style.maxZoom || 99, inLevant ? 17 : 16);
         pt.zooms.forEach((z) => {
           if (z > maxZ) return;
           const { tx, ty } = window.latLonToTile(pt.lat, pt.lon, z);

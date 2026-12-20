@@ -22,7 +22,7 @@
   // У EOX море на Z11+ почти чёрное (сырой Sentinel-2), а на Z10 и ниже — синее с рельефом дна: без поправки
   // при приближении и движении по воде темнеют квадраты. Шейдер выбрасывает тёмно-синие пиксели моря на Z11+,
   // и сквозь них видна синяя вода нижних зумов (подложка Z6 загружена всегда). Тёмная зелень суши не трогается.
-  function setupTileShader(mat, seaCutout, pullRank) {
+  function setupTileShader(mat, seaMode, pullRank) {
     mat.__pull = { value: pullRank * TILE_PULL_STEP };
     mat.__pullBase = pullRank * TILE_PULL_STEP;
     mat.onBeforeCompile = (shader) => {
@@ -33,18 +33,29 @@
           '#include <project_vertex>',
           '#include <project_vertex>\nmvPosition.xyz *= (1.0 - uTilePull);\ngl_Position = projectionMatrix * mvPosition;'
         );
-      if (seaCutout) {
+      if (seaMode === 'cut') {
         shader.fragmentShader = shader.fragmentShader.replace(
           '#include <map_fragment>',
           `#include <map_fragment>
           {
             float seaMx = max(diffuseColor.r, max(diffuseColor.g, diffuseColor.b));
-            if (seaMx < 0.03 || (seaMx < 0.11 && diffuseColor.b > diffuseColor.r + 0.02 && diffuseColor.b >= diffuseColor.g)) discard;
+            if (seaMx < 0.03 || (seaMx < 0.14 && diffuseColor.b > diffuseColor.r + 0.02 && diffuseColor.b >= diffuseColor.g)) discard;
+          }`
+        );
+      } else if (seaMode === 'tint') {
+        // Узкие заливы (Эйлат) почти чёрные и на низких зумах: подтягиваем тёмную воду к синему цвету Средиземного моря
+        shader.fragmentShader = shader.fragmentShader.replace(
+          '#include <map_fragment>',
+          `#include <map_fragment>
+          {
+            float seaMx = max(diffuseColor.r, max(diffuseColor.g, diffuseColor.b));
+            float seaK = (seaMx < 0.035 || (diffuseColor.b > diffuseColor.r + 0.02 && diffuseColor.b >= diffuseColor.g)) ? smoothstep(0.14, 0.10, seaMx) : 0.0;
+            diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.082, 0.149, 0.267) + (diffuseColor.rgb - vec3(seaMx)) * 0.4, seaK);
           }`
         );
       }
     };
-    mat.customProgramCacheKey = () => (seaCutout ? 'tileSea' : 'tile');
+    mat.customProgramCacheKey = () => 'tile_' + (seaMode || 'none');
   }
 
   function setTileRetired(mesh, retired) {
@@ -1021,6 +1032,17 @@
           0.03 * Math.sin(lat * 43 - lon * 52 + 1.3);
         h = Math.max(0, h * (1 + ridge));
       }
+      // Плавный спуск гор к воде у Кинерета, Мёртвого моря и Эйлатского залива: раньше высота обрывалась
+      // до 0 ровно на краю прямоугольника воды, и получались вертикальные «стены» с растянутой текстурой
+      const waterFade = (latMin, latMax, lonMin, lonMax, margin) => {
+        const dLat = Math.max(latMin - lat, 0, lat - latMax);
+        const dLon = Math.max(lonMin - lon, 0, lon - lonMax);
+        const t = Math.min(1, Math.hypot(dLat, dLon) / margin);
+        return t * t * (3 - 2 * t);
+      };
+      h *= waterFade(32.71, 32.89, 35.54, 35.64, 0.03);
+      h *= waterFade(31.02, 31.78, 35.36, 35.58, 0.04);
+      h *= waterFade(-90, 29.55, 34.91, 35.03, 0.06);
       return h;
     }
 
@@ -1725,7 +1747,8 @@
       mat.userData = { targetOpacity: opacity, loaded: false, failed: false, is3DRelief, createdAt: performance.now() };
       if (!transparent) {
         const pullRank = !is3DRelief ? 0 : isDetailLayer ? 3 : isPinnedLayer ? 2 : isDynamicLayer ? 1 : 0;
-        setupTileShader(mat, z >= 11 && url.includes('eox'), pullRank);
+        const seaMode = !url.includes('eox') ? null : z >= 11 ? 'cut' : 'tint';
+        setupTileShader(mat, seaMode, pullRank);
       }
 
       const mesh = new THREE.Mesh(geo, mat);

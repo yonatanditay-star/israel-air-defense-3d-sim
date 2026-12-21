@@ -7786,7 +7786,6 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
 
     _returnToWarhead(t) {
       this._startFollowGlide(t.currentPos || this._threatPosAt(t, Math.min(1, t.t)));
-      this._followGlide.fromStage = true; // пока камера летит к боевой части, время идёт ×1: на ×50 она успела бы упасть
       this.focusedThreatId = t.id;
       this._stageCam = null;
       this.targetCam.distance = 0.0068;
@@ -7813,7 +7812,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
         return sc.pos;
       }
       if (simDt > 0) {
-        sc.hold += dt;
+        sc.hold += Math.max(dt, simDt); // на ускорении не ждём: боевая часть успела бы упасть
         sc.vel.multiplyScalar(Math.exp(-3 * dt));
         sc.pos.addScaledVector(sc.vel, Math.min(simDt, dt));
       }
@@ -8119,7 +8118,15 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
             maxSpeedLabel: t.speedLabel,
             color: t.color,
             focused: t.id === this.focusedThreatId,
-            stageId: this.trailerRunning ? null : this.spentStages.findByThreat(t.id),
+            // Кнопка слежения за ступенью: null — ступени нет или она сгорела, 'wait' — ещё не отделилась, 'ready' — можно следить
+            stageState:
+              t.modelType !== 'ballistic' && t.modelType !== 'ghadr'
+                ? null
+                : !t.stageSeparated
+                  ? 'wait'
+                  : this.spentStages.findByThreat(t.id)
+                    ? 'ready'
+                    : null,
             impactArea: t.impactArea || 'Тель-Авив',
             impactCoords: t.impactCoords || '',
             altitudeKm: Number((Math.max(0, tPos.y / window.KM_TO_UNITS)).toFixed(2)),
@@ -11246,9 +11253,6 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
         }
       } else if (!cinematicActive && this.trailerRunning && this.trailerSpeedMult > 1) {
         cinematicScale = this.timeScale * this.trailerSpeedMult;
-      } else if (!cinematicActive && (this._stageCam || (this._followGlide && this._followGlide.fromStage)) && cinematicScale > 1) {
-        // Камера на ступени: нагрев и распад длятся секунды, на ×10 их не увидеть. Кнопка скорости не меняется
-        cinematicScale = this._stageCam ? Math.min(cinematicScale, this.spentStages.watchScale(this._stageCam.id)) : 1;
       }
 
       this.currentEffectiveScale = cinematicScale;

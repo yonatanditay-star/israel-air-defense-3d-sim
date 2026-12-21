@@ -1103,6 +1103,33 @@ body.placing-defense #scene3d {
   cursor: crosshair !important;
 }
 
+.stage-follow-btn {
+  position: absolute;
+  top: 72px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 14px;
+  border-radius: 10px;
+  background: rgba(11, 20, 38, 0.92);
+  border: 1px solid rgba(148, 163, 184, 0.4);
+  color: var(--text-bright);
+  font: 600 13px/1.2 var(--font-ui);
+  white-space: nowrap;
+  cursor: pointer;
+  z-index: 19;
+}
+.stage-follow-btn.ready { background: #0c4a6e; border-color: #38bdf8; }
+.stage-follow-btn:hover:not(:disabled) { border-color: #e0f2fe; }
+.stage-follow-btn:disabled { color: var(--text-muted); cursor: default; }
+.stage-follow-btn:disabled kbd { display: none; }
+.stage-follow-btn[hidden],
+body.hud-hidden .stage-follow-btn,
+body.trailer-active .stage-follow-btn { display: none; }
+.tool-pill:disabled { opacity: 0.6; cursor: default; }
+
 .placement-banner {
   position: absolute;
   top: 72px;

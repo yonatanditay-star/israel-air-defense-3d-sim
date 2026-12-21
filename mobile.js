@@ -143,7 +143,8 @@
     follow.classList.toggle('show', !!focused);
     if (!focused) return;
     const onStage = focused.kind === 'stage';
-    stageBtn.hidden = !(onStage ? focused.hasWarhead : focused.stageId);
+    stageBtn.hidden = !(onStage ? focused.hasWarhead : focused.stageState);
+    stageBtn.disabled = !onStage && focused.stageState === 'wait';
     const stageText = onStage ? 'Боеголовка' : 'Ступень';
     if (stageBtn.textContent !== stageText) stageBtn.textContent = stageText;
     fset('name', focused.label || '');

@@ -9,7 +9,8 @@
     stepSec: 0.1,            // наибольший подшаг физики
     kickBackMs: [2, 6],      // толчок назад вдоль оси, м/с
     kickSideMs: [0.2, 0.8],  // боковой толчок, м/с
-    spinRad: [0.3, 1.2],     // кувыркание, рад/с
+    spinRad: [0.2, 0.6],     // кувыркание в пустоте, рад/с: оборот за 10–30 с
+    spinMaxRad: 2.8,         // предел раскрутки набегающим воздухом
     rho0: 1.225,             // плотность воздуха у земли, кг/м³
     scaleHeightKm: 8.5,
     boosterBeta: 150,        // баллистический коэффициент ступени, кг/м² (мал: лёгкая пустая труба)
@@ -171,8 +172,10 @@
         fresh: true,
         heat: 0,
         scale,
-        emit: 0
+        emit: 0,
+        wob: rnd(0, 6)
       };
+      b.spin0 = b.spin;
       b.vel.copy(this._pathVel(path, pos, this._a)).add(b.rel);
       m.mesh.position.copy(pos);
       m.mesh.quaternion.copy(threat.mesh.quaternion);
@@ -398,9 +401,8 @@
         b.vel.add(dv);
         b.off.addScaledVector(b.rel, dt);
         b.pos.copy(b.base).add(b.off);
-        b.m.mesh.quaternion.premultiply(this._q.setFromAxisAngle(b.axis, b.spin * dt));
-
         const ms = (b.vel.length() / this.km) * 1000;
+        this._tumble(b, 0.5 * rho * ms * ms, b.pos.y / this.km, dt);
         const falling = b.vel.y < 0;
         // На подъёме после отделения раскаляться нечему: нагрев плавно включается на спуске
         const want = falling ? this._heat(rho, b.vel) : 0;
@@ -419,6 +421,24 @@
         this.boosters.forEach((b) => b.dead && this._release(b));
         this.boosters = this.boosters.filter((b) => !b.dead);
       }
+    }
+
+    // Вращение: в пустоте ось и скорость постоянны; ниже ~70 км напор воздуха раскручивает трубу в плоский штопор с биением
+    _tumble(b, q, altKm, dt) {
+      const k = clamp01(q / 1500) * clamp01((74 - altKm) / 9);
+      if (k > 0) {
+        const want = b.spin0 + (CFG.spinMaxRad - b.spin0) * Math.pow(k, 0.7);
+        b.spin += (want - b.spin) * Math.min(1, dt * 1.1);
+        // Ось уходит поперёк корпуса, а срывы потока её понемногу раскачивают
+        const long = this._s.set(0, 0, 1).applyQuaternion(b.m.mesh.quaternion);
+        b.axis.addScaledVector(long, -b.axis.dot(long) * Math.min(1, dt * 0.8 * k));
+        b.wob += dt * (1.3 + 2 * k);
+        b.axis.x += Math.sin(b.wob * 1.7) * 0.5 * k * dt;
+        b.axis.y += Math.sin(b.wob * 2.3 + 1) * 0.5 * k * dt;
+        b.axis.z += Math.sin(b.wob * 1.1 + 2) * 0.5 * k * dt;
+        b.axis.normalize();
+      }
+      b.m.mesh.quaternion.premultiply(this._q.setFromAxisAngle(b.axis, b.spin * dt));
     }
 
     _stepDebris(dt, left) {
@@ -474,14 +494,6 @@
       if (b) return b.id;
       const d = this.debris.find((x) => x.stage && x.stage.threatId === threatId);
       return d ? d.stage.id : null;
-    }
-    // Предел ускорения времени, пока камера на ступени: в плотном воздухе плавно снижается до ×1, на распаде ×1
-    watchScale(id) {
-      const f = this.find(id);
-      if (!f) return 1; // обломки только что погасли: кадр задерживается на миг
-      if (f.broken) return 1;
-      if (f.body.vel.y >= 0 || f.body.pos.y / this.km > 85) return Infinity;
-      return 1 + 9 * clamp01((0.3 - f.body.heat) / 0.2);
     }
     list() {
       const out = this.boosters.map((b) => ({ stage: b, body: b, broken: false }));

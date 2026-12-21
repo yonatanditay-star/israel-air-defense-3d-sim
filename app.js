@@ -314,6 +314,7 @@
       if (activeCountBadgeEl) {
         activeCountBadgeEl.textContent = String(liveThreats.length);
       }
+      updateStageFollowBtn(focusedItem);
       const btnActiveTargets = document.getElementById('btnActiveTargetsCount');
       if (btnActiveTargets) {
         btnActiveTargets.classList.toggle('has-targets', liveThreats.length > 0);
@@ -734,8 +735,28 @@
   specCardEl.addEventListener('pointerdown', (e) => {
     if (e.button === 0 && e.target.closest('[data-stage-toggle]')) engine.toggleStageFollow();
   });
-  const stageToggleHtml = (label) =>
-    `<button class="tool-pill" data-stage-toggle title="Клавиша B" style="width: 100%; margin: 8px 0 4px;">${label}</button>`;
+  const STAGE_WAIT = 'Следить за ступенью: после отделения';
+  const stageToggleHtml = (label, off = false) =>
+    `<button class="tool-pill" data-stage-toggle title="Клавиша B" ${off ? 'disabled' : ''} style="width: 100%; margin: 8px 0 4px;">${label}</button>`;
+
+  // Та же кнопка вверху экрана: она на виду, даже когда карточка не помещается в правую панель
+  const stageFollowBtn = document.getElementById('stageFollowBtn');
+  stageFollowBtn.addEventListener('click', () => {
+    engine.toggleStageFollow();
+    stageFollowBtn.blur();
+  });
+  function updateStageFollowBtn(item) {
+    const onStage = !!item && item.kind === 'stage';
+    const show = !!item && !engine.trailerRunning && (onStage ? item.hasWarhead : !!item.stageState);
+    stageFollowBtn.hidden = !show;
+    if (!show) return;
+    const wait = !onStage && item.stageState === 'wait';
+    const text = onStage ? 'Вернуться к боеголовке' : wait ? STAGE_WAIT : 'Следить за ступенью';
+    stageFollowBtn.disabled = wait;
+    stageFollowBtn.classList.toggle('ready', !onStage && !wait);
+    const label = stageFollowBtn.firstElementChild;
+    if (label.textContent !== text) label.textContent = text;
+  }
 
   function renderFocusedCard(item) {
     const altText = Number.isFinite(item.altitudeKm) ? `${item.altitudeKm.toFixed(2)} км` : '0.00 км';
@@ -777,7 +798,7 @@
           </div>
           <button class="mini-btn" id="btnCardUnfollow" title="Открепить камеру (ESC)">✕</button>
         </div>
-        ${item.stageId ? stageToggleHtml('Следить за ступенью (B)') : ''}
+        ${item.stageState === 'ready' ? stageToggleHtml('Следить за ступенью (B)') : item.stageState ? stageToggleHtml(STAGE_WAIT, true) : ''}
 
         <div class="spec-grid">
           <div class="spec-cell">

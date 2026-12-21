@@ -12856,12 +12856,19 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
           moved = true;
         }
         // Вверх / вниз по высоте (строго >= 0 над землёй). Пробел — только пауза, камеру не двигает
+        // E / Q, C — подъём и спуск по всему диапазону: от потолка maxAltKm до minAltKm у самой земли. Скорость ∝ высоте,
+        // поэтому весь путь 15 м ↔ 2500 км занимает ~9 с (с Shift ~3 с), у земли движение точное
         if (this.keys.has('KeyE')) {
-          this.targetCam.targetY = Math.min(350, this.targetCam.targetY + vertSpeed);
+          this.targetCam.targetY = Math.min(C.maxAltKm * window.KM_TO_UNITS, this.targetCam.targetY + vertSpeed);
           moved = true;
         }
         if (this.keys.has('KeyQ') || this.keys.has('KeyC')) {
-          this.targetCam.targetY = Math.max(0, this.targetCam.targetY - vertSpeed);
+          const ty = this.targetCam.targetY - vertSpeed;
+          this.targetCam.targetY = Math.max(0, ty);
+          // Точка взгляда уже на земле, а камера ещё выше неё — спускаемся дальше, сокращая дистанцию вдоль взгляда
+          if (ty < 0 && this.targetCam.pitch > 0.02) {
+            this.targetCam.distance = Math.max(0.0015, this.targetCam.distance - -ty / Math.max(0.2, Math.sin(this.targetCam.pitch)));
+          }
           moved = true;
         }
         // Зум клавишами + / -

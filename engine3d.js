@@ -65,6 +65,7 @@ float hazeLimit(float d, float camKm, float elev) {
 }`;
   // Лимб Земли — светящаяся кромка атмосферы на границе с космосом. Все настройки здесь; на ходу их меняет
   // engine.setLimbConfig({ intensity: 1.2 })
+  const REENTRY_VOLUME = 0.8;
   const LIMB_CONFIG = {
     thicknessKm: 36,         // высота, на которой синий слой слабеет в e раз
     lineKm: 9,               // толщина яркой светлой линии у самого горизонта
@@ -6687,131 +6688,8 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       const roarGain = ctx.createGain();
       roarGain.gain.value = 0.72;
 
-      // Слой 3: УЛЬТРА-РЕАЛИСТИЧНЫЙ ОГНЕННЫЙ СВИСТ И СГОРАНИЕ БОЕГОЛОВКИ В ПЛАЗМЕ (как горящий болид/снаряд!)
-      const burnLen = sampleRate * 4;
-      const burnBuf = ctx.createBuffer(1, burnLen, sampleRate);
-      const burnData = burnBuf.getChannelData(0);
-      let sparkEnv = 0;
-      let flameState = 0;
-      for (let i = 0; i < burnLen; i++) {
-        const w = Math.random() * 2 - 1;
-        // Острые микро-искры и хлёсткий треск сгорающей обшивки
-        if (Math.random() < 0.014) {
-          sparkEnv = 0.75 + Math.random() * 0.95;
-        }
-        sparkEnv *= 0.952;
-        // Хаотичная пульсация живого пламени горелки
-        flameState = flameState * 0.985 + w * 0.14;
-        const crackle = (Math.random() * 2 - 1) * sparkEnv;
-        burnData[i] = Math.max(-1, Math.min(1, w * 0.34 + crackle * 0.88 + flameState * 0.45));
-      }
-      const burnSrc = ctx.createBufferSource();
-      burnSrc.buffer = burnBuf;
-      burnSrc.loop = true;
-
-      // Мягкая нелинейная сатурация для «горячего» ревущего огня плазмы
-      const shaper = ctx.createWaveShaper();
-      const curve = new Float32Array(256);
-      for (let i = 0; i < 256; i++) {
-        const x = (i * 2) / 256 - 1;
-        curve[i] = Math.tanh(x * 2.4);
-      }
-      shaper.curve = curve;
-
-      // 3а. Мощный ревущий огонь / плазменная горелка (420–1050 Гц + живое клокотание 19 Гц)
-      const fireBand = ctx.createBiquadFilter();
-      fireBand.type = 'bandpass';
-      fireBand.frequency.value = 680;
-      fireBand.Q.value = 0.85;
-      const fireGain = ctx.createGain();
-      fireGain.gain.value = 0.85;
-      const fireFlutter = ctx.createOscillator();
-      fireFlutter.type = 'triangle';
-      fireFlutter.frequency.value = 19.0;
-      const fireFlutterDepth = ctx.createGain();
-      fireFlutterDepth.gain.value = 0.32;
-      fireFlutter.connect(fireFlutterDepth);
-      fireFlutterDepth.connect(fireGain.gain);
-
-      // 3б. Пронзительный гиперзвуковой свист-вытье падающего тела (2 острых резонанса + LFO-срыв + живой гармонический свист)
-      const whistle1 = ctx.createBiquadFilter();
-      whistle1.type = 'bandpass';
-      whistle1.frequency.value = 2150;
-      whistle1.Q.value = 16.5;
-      const whistle1Gain = ctx.createGain();
-      whistle1Gain.gain.value = 1.15;
-
-      const whistle2 = ctx.createBiquadFilter();
-      whistle2.type = 'bandpass';
-      whistle2.frequency.value = 3450;
-      whistle2.Q.value = 20.0;
-      const whistle2Gain = ctx.createGain();
-      whistle2Gain.gain.value = 0.78;
-
-      const screamOsc = ctx.createOscillator();
-      screamOsc.type = 'triangle';
-      screamOsc.frequency.value = 1480;
-      const screamBand = ctx.createBiquadFilter();
-      screamBand.type = 'bandpass';
-      screamBand.frequency.value = 1520;
-      screamBand.Q.value = 4.5;
-      const screamGain = ctx.createGain();
-      screamGain.gain.value = 0.14;
-
-      const whistleLfo = ctx.createOscillator();
-      whistleLfo.type = 'sine';
-      whistleLfo.frequency.value = 7.4;
-      const whistleLfoDepth = ctx.createGain();
-      whistleLfoDepth.gain.value = 135;
-      whistleLfo.connect(whistleLfoDepth);
-      whistleLfoDepth.connect(whistle1.frequency);
-      whistleLfoDepth.connect(whistle2.frequency);
-      whistleLfoDepth.connect(screamOsc.frequency);
-
-      // 3в. Резкий высокочастотный треск и шипение сгорающих искр (> 3.4 кГц + пик 5.6 кГц)
-      const sizzleHp = ctx.createBiquadFilter();
-      sizzleHp.type = 'highpass';
-      sizzleHp.frequency.value = 3400;
-      const sizzlePeak = ctx.createBiquadFilter();
-      sizzlePeak.type = 'peaking';
-      sizzlePeak.frequency.value = 5600;
-      sizzlePeak.Q.value = 2.0;
-      sizzlePeak.gain.value = 7.5;
-      const sizzleGain = ctx.createGain();
-      sizzleGain.gain.value = 0.78;
-
-      const reentryGain = ctx.createGain();
-      reentryGain.gain.value = 0;
-
-      burnSrc.connect(fireBand);
-      fireBand.connect(shaper);
-      shaper.connect(fireGain);
-      fireGain.connect(reentryGain);
-
-      burnSrc.connect(whistle1);
-      whistle1.connect(whistle1Gain);
-      whistle1Gain.connect(reentryGain);
-
-      burnSrc.connect(whistle2);
-      whistle2.connect(whistle2Gain);
-      whistle2Gain.connect(reentryGain);
-
-      screamOsc.connect(screamBand);
-      screamBand.connect(screamGain);
-      screamGain.connect(reentryGain);
-
-      burnSrc.connect(sizzleHp);
-      sizzleHp.connect(sizzlePeak);
-      sizzlePeak.connect(sizzleGain);
-      sizzleGain.connect(reentryGain);
-
-      reentryGain.connect(ctx.destination);
-      burnSrc.start();
-      screamOsc.start();
-      whistleLfo.start();
-      fireFlutter.start();
-
-      this.reentryAudio = { band: whistle1, overtone: whistle2, fire: fireBand, scream: screamOsc, gain: reentryGain };
+      // Слой 3: рёв боеголовки, горящей в атмосфере (отдельный модуль reentry-sound.js)
+      this.reentryAudio = new window.ReentrySound(ctx, ctx.destination);
 
       const masterGain = ctx.createGain();
       masterGain.gain.value = 0;
@@ -7122,31 +7000,27 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
         if (this.audioCtx) {
           if (this.rocketAudio) this.rocketAudio.masterGain.gain.setTargetAtTime(0, this.audioCtx.currentTime, 0.08);
           if (this.uavAudio) this.uavAudio.masterGain.gain.setTargetAtTime(0, this.audioCtx.currentTime, 0.08);
-          if (this.reentryAudio) this.reentryAudio.gain.gain.setTargetAtTime(0, this.audioCtx.currentTime, 0.08);
+          if (this.reentryAudio) this.reentryAudio.silence(0.08);
         }
         return;
       }
 
-      // 3. Гиперзвуковой свист трения и горения БЧ «Гадр» и «Шахаб-3» (строго в радиусе до 2 км!)
-      const maxReentryDist = 2.0 * window.KM_TO_UNITS; // максимум 2 км!
+      // 3. Рёв боеголовок «Гадр» и «Шахаб-3», горящих в атмосфере: сила по скорости и плотности воздуха, слышно до 4 км
+      const maxReentryDist = 4.0 * window.KM_TO_UNITS;
       let bestReentryVol = 0;
-      let bestReentryIntensity = 0;
+      let bestReentry = null;
       for (const t of this.threats) {
-        if (!t.alive) continue;
-        if (t.modelType !== 'ballistic' && t.modelType !== 'ghadr') continue;
-        if (t.t <= 0.55) continue;
+        if (!t.alive || (t.modelType !== 'ballistic' && t.modelType !== 'ghadr') || t.t <= 0.55) continue;
         const pos = t.currentPos || this._threatPosAt(t, Math.min(1, t.t));
-        const altKm = pos.y / window.KM_TO_UNITS;
-        if (altKm > 35) continue;
         const d = this.camera.position.distanceTo(pos);
-        if (d < maxReentryDist) {
-          const prox = Math.max(0, 1 - d / maxReentryDist);
-          const airDensity = Math.max(0.18, Math.min(1, (35 - altKm) / 28));
-          const vol = Math.pow(prox, 1.35) * airDensity * 0.76;
-          if (vol > bestReentryVol) {
-            bestReentryVol = vol;
-            bestReentryIntensity = airDensity;
-          }
+        if (d >= maxReentryDist) continue;
+        const speed = t.currentSpeedKmS || 0;
+        const k = window.ReentrySound.strength(pos.y / window.KM_TO_UNITS, speed);
+        const near = 1 - d / maxReentryDist;
+        const vol = Math.pow(near, 2) * Math.pow(k, 0.8) * REENTRY_VOLUME;
+        if (vol > bestReentryVol) {
+          bestReentryVol = vol;
+          bestReentry = { k, near, speed };
         }
       }
 
@@ -7247,22 +7121,8 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       const now = this.audioCtx.currentTime;
 
       if (this.reentryAudio) {
-        if (bestReentryVol <= 0.002) {
-          this.reentryAudio.gain.gain.setTargetAtTime(0, now, 0.12);
-        } else {
-          this.reentryAudio.gain.gain.setTargetAtTime(bestReentryVol, now, 0.05);
-          // Живой огненный свист и ревущее сгорание БЧ в плотной плазме (частоты и напор растут с плотностью!)
-          this.reentryAudio.band.frequency.setTargetAtTime(1750 + bestReentryIntensity * 1550, now, 0.05);
-          if (this.reentryAudio.overtone) {
-            this.reentryAudio.overtone.frequency.setTargetAtTime(2950 + bestReentryIntensity * 2050, now, 0.05);
-          }
-          if (this.reentryAudio.fire) {
-            this.reentryAudio.fire.frequency.setTargetAtTime(480 + bestReentryIntensity * 580, now, 0.05);
-          }
-          if (this.reentryAudio.scream) {
-            this.reentryAudio.scream.frequency.setTargetAtTime(1180 + bestReentryIntensity * 860, now, 0.05);
-          }
-        }
+        if (bestReentryVol <= 0.002) this.reentryAudio.silence();
+        else this.reentryAudio.set(bestReentryVol, bestReentry.k, bestReentry.near, bestReentry.speed);
       }
 
       if (this.rocketAudio) {

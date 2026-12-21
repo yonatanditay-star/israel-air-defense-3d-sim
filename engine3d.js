@@ -640,10 +640,12 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
     radiusTransitionKm: 1.3,    // км: вуаль ~2,6 км в ширину на 55 км (ядро ~1,2 км)
     radiusVacuumKm: 2.0,        // км: вуаль ~4 км на 80 км (ядро ~1,8 км)
     radiusHighKm: 2.4,          // км: вуаль ~4,8 км выше highAltKm (ядро ~2,2 км)
-    innerLenFrac: 0.45,         // плотная часть: доля длины вуали
-    innerWidthFrac: 0.45,       // плотная часть: доля ширины вуали
+    // Плотная часть — доля размеров вуали по слоям [переход ~55–60 км, вакуум ~80–85 км, выше highAltKm]:
+    // ядро ≈ 5,0 × 1,6 км на 60 км, ≈ 8,4 × 2,3 км на 85 км, ≈ 8,1 × 2,2 км выше 120 км
+    innerLenFrac: [0.75, 0.6, 0.45],
+    innerWidthFrac: [0.6, 0.58, 0.45],
     veilStrength: 0.55,         // плотность внешней вуали ночью/с орбиты
-    veilDayMul: 0.18,           // днём вуаль едва намечена и тает в голубом небе
+    veilDayMul: 0.35,           // днём угадывается широкий колокол, без белого пятна; ночью/в сумерках/с орбиты — полностью
     dayLengthMul: 0.6,          // днём видимая длина ~60%: внешняя вуаль тает раньше
     trailHideMul: 0.6,          // тонкая линия траектории прячется за веером на эту долю длины вуали
     nozzleOffsetKm: { ballistic: 0.0075, ghadr: 0.0067 }, // км: от центра корпуса до среза сопла
@@ -3623,7 +3625,9 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
         // Мировой масштаб: длина и радиус только в км по KM_TO_UNITS, без поправки на дистанцию камеры
         const len = lenKm * K;
         // Тонкая линия траектории не торчит из короткого конуса: её конец прячется внутри веера (в _updateTrailLine)
-        p.hideLen = altKm > cfg.denseMaxAltKm ? len * cfg.trailHideMul * fade * widen : 0;
+        // Линия следа выходит из хвоста ядра (где оно уже тает к нулю), а не из его плотной середины
+        const inLen = lerp(lerp(cfg.innerLenFrac[0], cfg.innerLenFrac[1], vac), cfg.innerLenFrac[2], hi);
+        p.hideLen = altKm > cfg.denseMaxAltKm ? len * Math.max(cfg.trailHideMul, inLen * 0.95) * fade * widen : 0;
         const aspect = radKm / lenKm;
         const thin = p.state === 'cutoff' ? 0.45 + 0.55 * fade : 1; // истончение конуса при отсечке
         p.cone.scale.set(len * aspect * thin, len * aspect * thin, len * (0.8 + 0.2 * fade));
@@ -3645,8 +3649,10 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
         u.uColorMix.value = Math.min(1, widen * 0.6 + vac * 0.4);
         u.uBell.value = lerp(0.8, 0.32, Math.max(widen * 0.6, vac)); // колокол раскрывается сразу за соплом
         // Ниже 22 км — как раньше (одна плотная часть на весь меш); выше — ядро внутри широкой вуали
-        u.uInL.value = lerp(1, cfg.innerLenFrac, widen);
-        u.uInW.value = lerp(1, cfg.innerWidthFrac, widen);
+        const inL = lerp(lerp(cfg.innerLenFrac[0], cfg.innerLenFrac[1], vac), cfg.innerLenFrac[2], hi);
+        const inW = lerp(lerp(cfg.innerWidthFrac[0], cfg.innerWidthFrac[1], vac), cfg.innerWidthFrac[2], hi);
+        u.uInL.value = lerp(1, inL, widen);
+        u.uInW.value = lerp(1, inW, widen);
         u.uVeil.value = cfg.veilStrength * widen;
         u.uCore.value = fade * fade; // яркое ядро гаснет быстрее оболочки — без «огненного шара»
 

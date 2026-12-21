@@ -495,7 +495,7 @@
       if (!st.isThreat) return this._d.copy(o.velDir).normalize();
       return this._d.copy(this.e._threatPosAt(o, Math.min(1, o.t + 0.002))).sub(pos).normalize();
     }
-    // Трёхимпульсный двигатель «Станнера»: разгон, пауза, короткий импульс в середине пути, пауза и последний импульс
+    // Двигатель «Станнера»: разгон, пауза и финальный импульс до самой встречи, без среднего импульса
     // перед встречей. Расписание общее со скоростью ракеты (_makeStunnerPlan в engine3d.js)
     _pulse(st, el) {
       st.pulses = st.o.burnPlan.pulses;

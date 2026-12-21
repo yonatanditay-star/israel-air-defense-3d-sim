@@ -8749,25 +8749,42 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       return apogeeDip * dragFactor;
     }
 
-    // «Станнер»: трёхимпульсный двигатель. Разгон, полёт с торможением о воздух, второй импульс, снова торможение и
-    // последний импульс перед встречей. D — время до встречи, с; vMax — наибольшая скорость, км/с; altKm — высота
-    // встречи; climb — синус угла набора. Скорость (доля наибольшей) и путь считаются точно на каждом участке
+    // «Станнер»: двухфазный двигатель без среднего импульса. Разгон, полёт с торможением о воздух и финальный импульс
+    // перед встречей. D — время до встречи, с; vMax — наибольшая скорость, км/с; altKm — высота встречи; climb — синус
+    // угла набора. Раньше посередине был третий, средний импульс: он добавлял скорость. Чтобы время подлёта и дальность
+    // не изменились, его вклад отдан финальному участку: тот включается раньше ровно настолько, чтобы к моменту D
+    // ракета прошла тот же путь, что и с тремя импульсами. Скорость (доля наибольшей) и путь считаются точно
     _makeStunnerPlan(D, vMax, altKm, climb, distKm) {
       const C = STUNNER_MOTOR;
       const end1 = Math.min(C.boostSec, D * 0.45);
       const from3 = D - Math.max(1.5, Math.min(C.terminalSec, D * 0.14));
-      const gap = from3 - end1;
-      const pulses = [{ n: 0, from: 0, to: end1 }];
-      if (gap > 7) {
-        const len = Math.min(C.midSec, gap * 0.3);
-        const from = end1 + (gap - len) / 2;
-        pulses.push({ n: 1, from, to: from + len });
-      }
-      pulses.push({ n: 2, from: from3, to: Infinity });
       // Торможение: воздух на средней высоте полёта (вес на площадь C.beta) и подъём против тяжести. На большую
       // дальность такие ракеты летят дугой через разреженный воздух, поэтому средняя высота растёт с дальностью
       const rho = 1.225 * Math.exp(-Math.max(altKm * 0.6, Math.min(20, distKm * 0.1)) / 7.6);
       const K = Math.max(1e-6, (rho / (2 * C.beta)) * vMax * 1000 + (9.8 * Math.max(0, climb)) / (vMax * 1000));
+      const gap = from3 - end1;
+      if (!(gap > 7)) return this._stunnerSegs(D, end1, from3, K, null);
+      // Путь прежнего профиля с тремя импульсами: финальный участок начинается раньше, пока не наберёт тот же путь
+      const len = Math.min(C.midSec, gap * 0.3);
+      const midFrom = end1 + (gap - len) / 2;
+      const need = this._planAt(this._stunnerSegs(D, end1, from3, K, { from: midFrom, to: midFrom + len }), D).s;
+      let lo = end1;
+      let hi = from3;
+      for (let i = 0; i < 30; i++) {
+        const m = (lo + hi) * 0.5;
+        if (this._planAt(this._stunnerSegs(D, end1, m, K, null), D).s >= need) lo = m;
+        else hi = m;
+      }
+      return this._stunnerSegs(D, end1, lo, K, null);
+    }
+
+    // Участки скорости для расписания импульсов: разгон до end1, финальный импульс с from3 до встречи и, только для
+    // сравнения с прежним профилем, средний импульс mid
+    _stunnerSegs(D, end1, from3, K, mid) {
+      const C = STUNNER_MOTOR;
+      const pulses = [{ n: 0, from: 0, to: end1 }];
+      if (mid) pulses.push({ n: 1, from: mid.from, to: mid.to });
+      pulses.push({ n: 2, from: from3, to: Infinity });
       const segs = [];
       let s = 0;
       let v = 0.04;

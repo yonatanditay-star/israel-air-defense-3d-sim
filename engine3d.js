@@ -43,12 +43,39 @@ vec3 hazeAirColor(vec3 rd, vec3 sun) {
 }
 // Предел видимости: у земли даль пропадает к ~75 км, с подъёмом камеры отодвигается к горизонту.
 // Одинаков для рельефа, облаков и линий; elev — крутизна луча (с большой высоты тонет только пологая даль)
+float hazeOrbit(float camKm) { return smoothstep(15.0, 120.0, camKm); }
+// Горизонт изогнутой Земли над плоской картой: наклон (синус угла) вниз от горизонтали, где кончается видимая
+// земля. У земли 0, с высотой растёт; карта, океан и облака растворяются по этой линии, на ней же стоит лимб
+float hazeHorizon(float camKm) {
+  float dist = min(1.6 * sqrt(12742.0 * camKm + camKm * camKm), 4300.0);
+  return hazeOrbit(camKm) * camKm / sqrt(camKm * camKm + dist * dist);
+}
+// 0 за краем Земли, 1 внутри; elev — синус угла вниз
+float hazeEdge(float camKm, float elev) {
+  float e = hazeHorizon(camKm);
+  return e < 1e-5 ? 1.0 : smoothstep(-0.0015, 0.0025, elev - e);
+}
 float hazeLimit(float d, float camKm, float elev) {
   float far = min(78.0 + 21.0 * camKm, max(78.0, sqrt(12742.0 * max(camKm, 0.0))));
   float near = max(0.24 * far, 1.6 * camKm);
   far = max(far, near * 1.5);
-  return smoothstep(near, far, d) * mix(1.0, 1.0 - smoothstep(0.05, 0.35, elev), smoothstep(10.0, 60.0, camKm));
+  float lowLim = smoothstep(near, far, d) * mix(1.0, 1.0 - smoothstep(0.05, 0.35, elev), smoothstep(10.0, 60.0, camKm));
+  // С орбиты плотный воздух тонкий: земля ясная почти до самого края, в лимб уходит только узкая полоса у горизонта
+  return mix(lowLim, 1.0 - smoothstep(0.004, 0.065, elev - hazeHorizon(camKm)), hazeOrbit(camKm));
 }`;
+  // Лимб Земли — светящаяся кромка атмосферы на границе с космосом. Все настройки здесь; на ходу их меняет
+  // engine.setLimbConfig({ intensity: 1.2 })
+  const LIMB_CONFIG = {
+    thicknessKm: 36,         // высота, на которой синий слой слабеет в e раз
+    lineKm: 9,               // толщина яркой светлой линии у самого горизонта
+    fresnelPower: 6,         // резкость: чем больше, тем ближе свечение прижато к краю
+    intensity: 1.0,          // общая яркость
+    startAltKm: 20,          // ниже этой высоты камеры лимба нет, только дымка
+    fullAltKm: 85,           // с этой высоты лимб в полную силу
+    dayColor: [0.20, 0.50, 1.00],
+    twilightColor: [1.00, 0.46, 0.14],
+    nightColor: [0.02, 0.05, 0.13]
+  };
   const HAZE_VERTEX_PARS = '\nvarying vec3 vHazeWorld;';
   const HAZE_VERTEX = '\nvHazeWorld = (modelMatrix * vec4(transformed, 1.0)).xyz;';
   const HAZE_FRAGMENT_PARS = `
@@ -70,6 +97,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
   float camKm = max(uHazeCamAltKm, groundKm);
   // Воздух (Рэлей, 8 км) и аэрозоль у земли (Ми, 1,5 км): в долинах дымка гуще, чем на хребтах
   float tau = 0.0041 * hazeDepth(dKm, groundKm, camKm, 8.0) + 0.0147 * hazeDepth(dKm, groundKm, camKm, 1.5);
+  tau *= 1.0 - 0.65 * hazeOrbit(uHazeCamAltKm);
   float lim = hazeLimit(dKm, uHazeCamAltKm, max(-ray.y, 0.0) * 4.0 / max(dKm, 1e-3));
   return (1.0 - exp(-tau) * (1.0 - lim)) * smoothstep(1.0, 8.0, dKm);
 }`;
@@ -83,6 +111,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       shader.fragmentShader = shader.fragmentShader
         .replace('#include <common>', '#include <common>' + HAZE_FRAGMENT_PARS)
         .replace('#include <fog_fragment>', `#include <fog_fragment>
+  gl_FragColor.a *= hazeEdge(uHazeCamAltKm, (uHazeCamPos.y - vHazeWorld.y) / max(distance(vHazeWorld, uHazeCamPos), 1e-4));
   if (uHazeOn > 0.5) {
     vec3 hzRay = vHazeWorld - uHazeCamPos;
     gl_FragColor.a *= 1.0 - hazeAmount(hzRay, max(vHazeWorld.y, 0.0) * 2.7586, length(hzRay) * 4.0);
@@ -93,6 +122,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
     return mat;
   }
   const HAZE_FRAGMENT = `
+  gl_FragColor.a *= hazeEdge(uHazeCamAltKm, (uHazeCamPos.y - vHazeWorld.y) / max(distance(vHazeWorld, uHazeCamPos), 1e-4));
   if (uHazeOn > 0.5) {
     vec3 hzRay = vHazeWorld - uHazeCamPos;
     float hzDistKm = length(hzRay) * 4.0;                    // 1 ед. сцены = 0,25 км
@@ -529,7 +559,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       this.atmoEarthRadius = earthRadius;
       this.atmoOuterRadius = outerRadius;
 
-      const geo = new THREE.SphereGeometry(outerRadius, 64, 40);
+      const geo = new THREE.SphereGeometry(1, 48, 32);
       const uniforms = {
         uHazeOn: HAZE_UNIFORMS.uHazeOn,
         uHazeInCloud: HAZE_UNIFORMS.uHazeInCloud,
@@ -545,9 +575,10 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       const vertexShader = `
         varying vec3 vWorldPos;
         void main() {
-          vec4 wp = modelMatrix * vec4(position, 1.0);
-          vWorldPos = wp.xyz;
-          gl_Position = projectionMatrix * viewMatrix * wp;
+          // Купол вокруг камеры; границу 105 км шейдер считает сам. У сферы из граней камера на ~100 км
+          // проходила сквозь грани, и над горизонтом появлялась серая полоса с изломом
+          vWorldPos = cameraPosition + position;
+          gl_Position = projectionMatrix * vec4(mat3(viewMatrix) * position * 100.0, 1.0);
         }
       `;
 
@@ -651,8 +682,10 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
           // Слой дымки у земли: полоса у горизонта ровно того же цвета, в который уходят дальние горы.
           // Чем выше камера, тем тоньше полоса; из космоса остаётся обычный край атмосферы
           float hazeUp = smoothstep(3.0, 25.0, camAltKm);
-          float hazeBand = (1.0 - smoothstep(mix(0.07, 0.0, hazeUp), mix(0.32, 0.12, hazeUp), rd.y)) * uHazeOn * (1.0 - smoothstep(60.0, 250.0, camAltKm));
-          finalCol = mix(finalCol, hazeAirColor(rd, uHazeSunDir), hazeBand);
+          float hazeTop = mix(mix(0.32, 0.12, hazeUp), 0.055, smoothstep(25.0, 60.0, camAltKm));
+          float hazeBand = (1.0 - smoothstep(mix(0.07, 0.0, hazeUp), hazeTop, rd.y + hazeHorizon(camAltKm))) * uHazeOn * (1.0 - smoothstep(40.0, 95.0, camAltKm));
+          // край полосы на большой высоте синеет, а не сереет на фоне чёрного неба
+          finalCol = mix(finalCol, mix(vec3(0.14, 0.38, 0.85), hazeAirColor(rd, uHazeSunDir), mix(1.0, hazeBand, smoothstep(20.0, 45.0, camAltKm))), hazeBand);
           alpha = mix(alpha, 1.0, hazeBand);
           // Внутри облака его туман закрывает и небо
           finalCol = mix(finalCol, vec3(0.90, 0.92, 0.95), uHazeInCloud);
@@ -683,46 +716,89 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       this.atmosphereMesh.visible = this.showAtmosphere;
       this.scene.add(this.atmosphereMesh);
 
-      // Голубой край атмосферы над горизонтом с большой высоты: карта плоская, поэтому он считается от её горизонта,
-      // а не от сферы — иначе земля обрывалась бы прямо в чёрный космос. Купол всегда вокруг камеры
-      const limb = new THREE.Mesh(
-        new THREE.SphereGeometry(1, 48, 32),
-        new THREE.ShaderMaterial({
-          uniforms: {
-            uHazeSunDir: HAZE_UNIFORMS.uHazeSunDir,
-            uHazeCamAltKm: HAZE_UNIFORMS.uHazeCamAltKm
-          },
-          vertexShader: `
-            varying vec3 vRd;
-            void main() {
-              vRd = position;
-              gl_Position = projectionMatrix * vec4(mat3(viewMatrix) * position * 100.0, 1.0);
-            }`,
-          fragmentShader: `
-            precision highp float;
-            uniform float uHazeCamAltKm;
-            uniform vec3 uHazeSunDir;
-            varying vec3 vRd;
-            ${HAZE_COLOR_GLSL}
-            void main() {
-              vec3 rd = normalize(vRd);
-              float a = exp(-max(rd.y, 0.0) / mix(0.050, 0.022, smoothstep(100.0, 1500.0, uHazeCamAltKm)));
-              vec3 col = mix(vec3(0.16, 0.42, 0.95), hazeAirColor(rd, uHazeSunDir), smoothstep(0.45, 1.0, a));
-              a *= smoothstep(40.0, 110.0, uHazeCamAltKm);
-              if (a < 0.004) discard;
-              gl_FragColor = vec4(col, a);
-            }`,
-          side: THREE.BackSide,
-          transparent: true,
-          depthWrite: false,
-          depthTest: false
-        })
-      );
+      this._buildLimb();
+    }
+
+    // Лимб: купол вокруг камеры, один вызов отрисовки, без шагов по лучу. Карта плоская, поэтому кромка считается
+    // от линии hazeHorizon: угол над ней переводится в километры высоты луча над краем Земли
+    _buildLimb() {
+      const uniforms = {
+        uSunDirection: HAZE_UNIFORMS.uHazeSunDir,
+        uCamAltKm: HAZE_UNIFORMS.uHazeCamAltKm,
+        uThick: { value: 0 }, uLine: { value: 0 }, uFresnel: { value: 0 }, uIntensity: { value: 0 },
+        uAlt: { value: new THREE.Vector2() },
+        uDay: { value: new THREE.Vector3() }, uTwilight: { value: new THREE.Vector3() }, uNight: { value: new THREE.Vector3() }
+      };
+      const mat = new THREE.ShaderMaterial({
+        uniforms,
+        vertexShader: `
+          varying vec3 vRd;
+          void main() {
+            vRd = position;
+            gl_Position = projectionMatrix * vec4(mat3(viewMatrix) * position * 100.0, 1.0);
+          }`,
+        fragmentShader: `
+          precision highp float;
+          uniform float uCamAltKm, uThick, uLine, uFresnel, uIntensity;
+          uniform vec2 uAlt;
+          uniform vec3 uSunDirection, uDay, uTwilight, uNight;
+          varying vec3 vRd;
+          ${HAZE_COLOR_GLSL}
+          void main() {
+            vec3 rd = normalize(vRd);
+            float grow = smoothstep(uAlt.x, uAlt.y, uCamAltKm);
+            // Касательный край: максимум на горизонте, к центру диска и к зениту — ноль
+            float e = rd.y + hazeHorizon(uCamAltKm); // угол над краем Земли
+            float fresnel = pow(max(1.0 - abs(e), 0.0), uFresnel) * smoothstep(-0.20, -0.03, e);
+            float k = grow * fresnel * uIntensity;
+            if (k < 0.002) discard;
+            // Высота луча над краем Земли, км
+            float horKm = sqrt(12742.0 * uCamAltKm + uCamAltKm * uCamAltKm);
+            float hKm = max(e, 0.0) * horKm;
+            float line = exp(-hKm / uLine);
+            float upper = exp(-hKm / uThick) * (1.0 - smoothstep(uThick * 2.0, uThick * 5.0, hKm));
+            // Высота солнца в той точке горизонта, куда смотрит луч
+            float c = 6371.0 / (6371.0 + uCamAltKm);
+            vec2 az = rd.xz / max(length(rd.xz), 1e-4);
+            float mu = dot(vec3(az.x * sqrt(1.0 - c * c), c, az.y * sqrt(1.0 - c * c)), uSunDirection);
+            float day = smoothstep(-0.10, 0.22, mu);
+            float twi = exp(-pow((mu + 0.01) / 0.11, 2.0));
+            float toSun = 0.35 + 0.65 * smoothstep(-0.4, 0.8, dot(az, uSunDirection.xz) / max(length(uSunDirection.xz), 1e-4));
+            // День: светлая линия цвета дымки, выше насыщенный синий
+            vec3 col = day * mix(uDay * upper, hazeAirColor(rd, uSunDirection), line);
+            // Закат: тонкая янтарная полоса у самого низа, над ней синева
+            col = mix(col, uTwilight * exp(-hKm / (uLine * 1.6)) + uDay * 0.45 * upper * (1.0 - line), twi * toSun);
+            // Ночь: едва заметный тёмно-синий ореол
+            col += uNight * upper * (1.0 - day) * (1.0 - twi);
+            gl_FragColor = vec4(col * k, 1.0);
+          }`,
+        side: THREE.BackSide,
+        transparent: true,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        depthTest: false
+      });
+      const limb = new THREE.Mesh(new THREE.SphereGeometry(1, 48, 32), mat);
       limb.frustumCulled = false;
-      limb.renderOrder = -9.6;
+      limb.renderOrder = -9.6; // до неба, карты, облаков, ракет и шлейфов: ничего не перекрывает
       limb.visible = this.showAtmosphere;
       this.scene.add(limb);
       this.limbMesh = limb;
+      this.setLimbConfig();
+    }
+
+    setLimbConfig(patch) {
+      const c = Object.assign(LIMB_CONFIG, patch);
+      const u = this.limbMesh.material.uniforms;
+      u.uThick.value = c.thicknessKm;
+      u.uLine.value = c.lineKm;
+      u.uFresnel.value = c.fresnelPower;
+      u.uIntensity.value = c.intensity;
+      u.uAlt.value.set(c.startAltKm, c.fullAltKm);
+      u.uDay.value.fromArray(c.dayColor);
+      u.uTwilight.value.fromArray(c.twilightColor);
+      u.uNight.value.fromArray(c.nightColor);
+      return c;
     }
 
     setShowAtmosphere(val) {
@@ -1056,15 +1132,18 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
             float mie = abs(dh) < 0.05 ? exp(-h0 / 2.5) : 2.5 * (exp(-h0 / 2.5) - exp(-h1 / 2.5)) / dh;
             float ray = abs(dh) < 0.05 ? exp(-h0 / 8.0) : 8.0 * (exp(-h0 / 8.0) - exp(-h1 / 8.0)) / dh;
             // Облака за ~75 км у земли тонут в той же дымке, что и рельеф
-            vHaze = (1.0 - exp(-dKm * (mie * 0.0147 + ray * 0.0041)) * (1.0 - hazeLimit(dKm * 0.7, h1, max(toCam.y, 0.0) / dist))) * smoothstep(1.0, 8.0, dKm) * uHazeOn;
+            vHaze = (1.0 - exp(-dKm * (mie * 0.0147 + ray * 0.0041) * (1.0 - 0.65 * hazeOrbit(h1))) * (1.0 - hazeLimit(dKm * 0.7, h1, max(toCam.y, 0.0) / dist))) * smoothstep(1.0, 8.0, dKm) * uHazeOn;
             // С высоты облака не пропадают даже у самого горизонта, только светлеют и голубеют в воздухе;
             // у земли полностью тонут в дымке
             float low = 1.0 - smoothstep(5.0, 20.0, h1);
-            vHaze *= mix(0.72, 1.0, low);
+            float cEl = max(toCam.y, 0.0) / dist;
+            vHaze *= mix(0.72, 1.0, max(low, hazeOrbit(h1) * (1.0 - smoothstep(0.0, 0.03, cEl - hazeHorizon(h1)))));
             // Внутри облака дальние облака тонут в его тумане и не просвечивают сквозь ближние клубы
             float fog = uInCloud * (1.0 - exp(-dKm / 2.5));
             vHaze = max(vHaze, fog);
-            vAlpha = aB.y * smoothstep(0.65, 2.0, dist) * (1.0 - smoothstep(0.80, 1.0, vHaze) * low) * (1.0 - smoothstep(0.45, 0.85, fog));
+            vAlpha = aB.y * smoothstep(0.65, 2.0, dist) * (1.0 - smoothstep(0.80, 1.0, vHaze) * low) * (1.0 - smoothstep(0.45, 0.85, fog)) * hazeEdge(h1, cEl);
+            // Перистый слой ровно на высоте камеры виден с ребра, тонкой мерцающей чертой: прячем
+            if (cirrus > 0.5) vAlpha *= smoothstep(0.012, 0.06, abs(toCam.y) / dist);
             gl_Position = projectionMatrix * viewMatrix * vec4(center + right * q.x + up * q.y, 1.0);
             #include <logdepthbuf_vertex>
           }`,
@@ -1382,6 +1461,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
           uniform float uWind;
           uniform float uBias;
           varying vec3 vPos;
+          ${HAZE_COLOR_GLSL}
           #include <common>
           #include <logdepthbuf_pars_fragment>
           void main() {
@@ -1396,7 +1476,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
             vec4 b = texture2D(uNoise, (mat2(0.788, 0.616, -0.616, 0.788) * q + 11.3) / 23.0);
             float c = texture2D(uNoise, (q + 4.7) / 5.3).r;
             float body = mix(a.r * 0.62 + b.r * 0.38, a.r * 0.42 + b.r * 0.20 + b.g * 0.38, w.y) + (c - 0.5) * 0.3 - (1.02 - w.x * 0.86) + uBias;
-            float s = clamp(body * 4.0 + 0.1, 0.0, 1.0) * 0.24 * smoothstep(0.6, 4.0, cameraPosition.y) * smoothstep(-0.02, -0.12, rd.y);
+            float s = clamp(body * 4.0 + 0.1, 0.0, 1.0) * 0.24 * smoothstep(0.6, 4.0, cameraPosition.y) * smoothstep(-0.02, -0.12, rd.y + hazeHorizon(max(cameraPosition.y, 0.0) * 4.0));
             if (s < 0.01) discard;
             gl_FragColor = vec4(0.0, 0.0, 0.0, s);
           }`,
@@ -2246,12 +2326,14 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       oceanGeo.rotateX(-Math.PI / 2);
       const oceanMat = new THREE.MeshBasicMaterial({
         color: 0x05101d,
+        transparent: true,
         depthWrite: false,
         depthTest: false
       });
+      setupTileShader(oceanMat, null, 0, null);
       const ocean = new THREE.Mesh(oceanGeo, oceanMat);
       ocean.position.y = 0;
-      ocean.renderOrder = -10;
+      ocean.renderOrder = -9.55; // после лимба, до неба и тайлов
       this.scene.add(ocean);
 
       this.baseGroup4 = new THREE.Group();
@@ -3503,7 +3585,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
           transparent: true,
           opacity: km === 2400 ? 0.12 : 0.08
         });
-        group.add(new THREE.Line(geo, mat));
+        group.add(new THREE.Line(geo, fadeLineInHaze(mat))); // без дымки дальние кольца сливались в черту на горизонте
       });
       this.rangeRingsGroup = group;
       this.rangeRingsGroup.visible = this.systems.length > 0;

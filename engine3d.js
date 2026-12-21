@@ -578,69 +578,70 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
   }
 
   const LAUNCH_PLUME_VFX_CONFIG = {
-    poolSize: 4000, // клубов на все стартовые облака (~90–160 на пуск × долгая жизнь); при залпе затирается самый старый — он же самый прозрачный
-    poolSizeMobile: 1400,
+    poolSize: 6000, // клубов на все стартовые облака (~100–210 на пуск): залп из 12 РСЗО + 4 «Хец» + 2 БР ≈ 2500; при переполнении
+    // берётся самый поблёкший из ближайших к голове кольца слотов (самый старый по доле жизни), живая середина облака не крадётся
+    poolSizeMobile: 2000,
     glowPoolSize: 16,
     groundLiftKm: 0.0005, // над опорой, плюс мягкое затухание у земли в шейдере
     profiles: {
       rocket: { // РСЗО: выброс назад 10–18 м × 3–6 м, пыль 18–25 м, дым на ПУ 0,6–1 с, подсветка 0,2–0,5 с
-        timers: { smokeLifeSec: [6, 9], dustLifeSec: [7, 11] }, // остаточный дым / пыль висят после выхода ПУ (glowDuration = glow.sec, engulfPeak = engulf.sec)
+        timers: { smokeLifeSec: [10, 18], dustLifeSec: [12, 22] }, // остаточный дым / пыль висят после выхода ПУ (glowDuration = glow.sec, engulfPeak = engulf.sec)
         dustShare: 0.55,
         jet: { count: 12, lengthKm: [0.01, 0.018], widthKm: [0.003, 0.006], lifeSec: [2.5, 4], alpha: 0.72 },
         roll: { count: 12, radiusKm: [0.008, 0.014], puffKm: [0.004, 0.007], lifeSec: [3, 5], alpha: 0.62 },
-        engulf: { boxFrac: 0.45, count: 22, padKm: 0.0015, swirlKm: 0.002, riseKm: 0.002, puffKm: [0.0038, 0.0065], sec: [0.6, 1.0], alpha: 0.86, revealSec: [1.5, 3] },
+        engulf: { boxFrac: 0.45, count: 22, padKm: 0.0015, swirlKm: 0.002, riseKm: 0.002, puffKm: [0.0038, 0.0065], sec: [1.0, 1.8], alpha: 0.86, revealSec: [1.5, 3] },
         column: { count: 10, heightKm: 0.03, sec: 0.3, accel: 150, puffKm: [0.004, 0.008], lifeSec: [2, 3], alpha: 0.5 },
         dust: { count: 14, radiusKm: [0.018, 0.025], puffKm: [0.003, 0.006], lifeSec: [1.2, 2], alpha: 0.45 },
-        glow: { radiusKm: 0.008, sec: [0.2, 0.5], intensity: 0.8 },
+        glow: { radiusKm: 0.008, sec: [0.3, 0.7], intensity: 0.8 },
         far: { radiusKm: 0.02, lifeSec: 5, alpha: 0.3 }
       },
       tamir: { // Iron Dome: выброс назад 14–22 м × 6–12 м, пыль 20–25 м, дым на ПУ 0,6–1,4 с, подсветка 0,4–0,9 с
-        timers: { smokeLifeSec: [7, 11], dustLifeSec: [8, 13] }, // остаточный дым / пыль висят после выхода ПУ (glowDuration = glow.sec, engulfPeak = engulf.sec)
+        timers: { smokeLifeSec: [12, 22], dustLifeSec: [15, 25] }, // остаточный дым / пыль висят после выхода ПУ (glowDuration = glow.sec, engulfPeak = engulf.sec)
         dustShare: 0.25,
         jet: { count: 14, lengthKm: [0.014, 0.022], widthKm: [0.006, 0.012], lifeSec: [3, 5], alpha: 0.74 },
         roll: { count: 16, radiusKm: [0.012, 0.02], puffKm: [0.006, 0.01], lifeSec: [4, 6], alpha: 0.64 },
-        engulf: { boxFrac: 0.4, count: 22, padKm: 0.002, swirlKm: 0.003, riseKm: 0.003, puffKm: [0.0045, 0.008], sec: [0.6, 1.4], alpha: 0.86, revealSec: [2, 4] },
+        engulf: { boxFrac: 0.4, count: 22, padKm: 0.002, swirlKm: 0.003, riseKm: 0.003, puffKm: [0.0045, 0.008], sec: [1.5, 2.5], alpha: 0.86, revealSec: [2, 4] },
         column: { count: 8, heightKm: 0.05, sec: 0.4, accel: 200, puffKm: [0.004, 0.008], lifeSec: [3, 4.5], alpha: 0.55 },
         dust: { count: 16, radiusKm: [0.02, 0.025], puffKm: [0.004, 0.007], lifeSec: [1.6, 2.6], alpha: 0.45 },
-        glow: { radiusKm: 0.012, sec: [0.4, 0.9], intensity: 0.85 },
+        glow: { radiusKm: 0.012, sec: [0.6, 1.2], intensity: 0.85 },
         far: { radiusKm: 0.03, lifeSec: 8, alpha: 0.35 }
       },
       stunner: { // «Праща Давида»: почти вертикально, вал 18–28 м, пыль 30–40 м, дым на ПУ 1–1,8 с, подсветка 0,5–1,2 с
-        timers: { smokeLifeSec: [9, 15], dustLifeSec: [10, 18] }, // остаточный дым / пыль висят после выхода ПУ (glowDuration = glow.sec, engulfPeak = engulf.sec)
+        timers: { smokeLifeSec: [15, 28], dustLifeSec: [18, 32] }, // остаточный дым / пыль висят после выхода ПУ (glowDuration = glow.sec, engulfPeak = engulf.sec)
         dustShare: 0.2,
         jet: { count: 16, lengthKm: [0.03, 0.045], widthKm: [0.006, 0.01], lifeSec: [4, 6], alpha: 0.76 },
         roll: { count: 22, radiusKm: [0.018, 0.028], puffKm: [0.007, 0.012], lifeSec: [5, 8], alpha: 0.68 },
-        engulf: { boxFrac: 0.45, count: 28, padKm: 0.003, swirlKm: 0.004, riseKm: 0.004, puffKm: [0.006, 0.01], sec: [1.0, 1.8], alpha: 0.88, revealSec: [2.5, 5] },
+        engulf: { boxFrac: 0.45, count: 28, padKm: 0.003, swirlKm: 0.004, riseKm: 0.004, puffKm: [0.006, 0.01], sec: [2.0, 3.2], alpha: 0.88, revealSec: [2.5, 5] },
         column: { count: 10, heightKm: 0.07, sec: 0.5, accel: 120, puffKm: [0.005, 0.01], lifeSec: [4, 6], alpha: 0.58 },
         dust: { count: 18, radiusKm: [0.03, 0.04], puffKm: [0.005, 0.009], lifeSec: [1.8, 2.8], alpha: 0.45 },
-        glow: { radiusKm: 0.016, sec: [0.5, 1.2], intensity: 0.9 },
+        glow: { radiusKm: 0.016, sec: [0.8, 1.6], intensity: 0.9 },
         far: { radiusKm: 0.05, lifeSec: 10, alpha: 0.4 }
       },
       arrow2: { // Arrow-2/3: вертикально, вал 25–45 м, пыль 40–60 м, ПУ почти скрыта 1,5–2,5 с, подсветка 0,8–1,4 с
-        timers: { smokeLifeSec: [15, 26], dustLifeSec: [18, 30] }, // остаточный дым / пыль висят после выхода ПУ (glowDuration = glow.sec, engulfPeak = engulf.sec)
+        timers: { smokeLifeSec: [22, 40], dustLifeSec: [25, 45] }, // остаточный дым / пыль висят после выхода ПУ (glowDuration = glow.sec, engulfPeak = engulf.sec)
         dustShare: 0.2,
         jet: { count: 18, lengthKm: [0.045, 0.07], widthKm: [0.008, 0.014], lifeSec: [5, 8], alpha: 0.78 },
         roll: { count: 28, radiusKm: [0.025, 0.045], puffKm: [0.009, 0.016], lifeSec: [7, 11], alpha: 0.72 },
-        engulf: { boxFrac: 0.55, count: 46, padKm: 0.004, swirlKm: 0.005, riseKm: 0.006, puffKm: [0.009, 0.015], sec: [1.5, 2.5], alpha: 0.92, revealSec: [4, 8] },
+        engulf: { boxFrac: 0.55, count: 46, padKm: 0.004, swirlKm: 0.005, riseKm: 0.006, puffKm: [0.009, 0.015], sec: [2.5, 4.5], alpha: 0.92, revealSec: [4, 8] },
         column: { count: 12, heightKm: 0.1, sec: 0.8, accel: 60, puffKm: [0.008, 0.016], lifeSec: [5, 8], alpha: 0.62 },
         dust: { count: 22, radiusKm: [0.04, 0.06], puffKm: [0.006, 0.011], lifeSec: [2, 3.2], alpha: 0.45 },
-        glow: { radiusKm: 0.026, sec: [0.8, 1.4], intensity: 1.15 },
+        glow: { radiusKm: 0.026, sec: [1.2, 2.2], intensity: 1.15 },
         far: { radiusKm: 0.09, lifeSec: 12, alpha: 0.45 }
       },
       ballistic: { // «Шахаб-3», «Гадр»: вертикально, вал 35–60 м, пыль 60–90 м, ПУ в дыму 2–4 с, яркая подсветка 1,8–2,5 с
-        timers: { smokeLifeSec: [20, 34], dustLifeSec: [25, 45] }, // остаточный дым / пыль висят после выхода ПУ (glowDuration = glow.sec, engulfPeak = engulf.sec)
+        timers: { smokeLifeSec: [30, 55], dustLifeSec: [35, 70] }, // остаточный дым / пыль висят после выхода ПУ (glowDuration = glow.sec, engulfPeak = engulf.sec)
         dustShare: 0.55,
         jet: { count: 20, lengthKm: [0.035, 0.06], widthKm: [0.01, 0.018], lifeSec: [6, 9], alpha: 0.8 },
         roll: { count: 34, radiusKm: [0.035, 0.06], puffKm: [0.012, 0.022], lifeSec: [9, 14], alpha: 0.74, lateSec: 2.5 },
-        engulf: { boxFrac: 0.6, count: 44, padKm: 0.005, swirlKm: 0.006, riseKm: 0.008, puffKm: [0.008, 0.014], sec: [2.0, 4.0], alpha: 0.9, revealSec: [6, 12] },
+        engulf: { boxFrac: 0.6, count: 44, padKm: 0.005, swirlKm: 0.006, riseKm: 0.008, puffKm: [0.008, 0.014], sec: [3.5, 6.0], alpha: 0.9, revealSec: [6, 12] },
         column: { count: 16, heightKm: 0.3, sec: 3.2, accel: 10, // м/с²: разгон БР у стола, столб не выше ракеты
                   puffKm: [0.015, 0.035], lifeSec: [7, 11], alpha: 0.64 },
         dust: { count: 26, radiusKm: [0.06, 0.09], puffKm: [0.008, 0.014], lifeSec: [2.4, 3.6], alpha: 0.45 },
-        glow: { radiusKm: 0.04, sec: [1.8, 2.5], intensity: 1.6 },
+        glow: { radiusKm: 0.04, sec: [2.0, 3.5], intensity: 1.6 },
         far: { radiusKm: 0.12, lifeSec: 16, alpha: 0.5 }
       },
       pad: { // пусковые крылатых ракет и дронов: маленький выброс ускорителя назад
-        timers: { smokeLifeSec: [6, 9], dustLifeSec: [7, 11] }, // остаточный дым / пыль висят после выхода ПУ (glowDuration = glow.sec, engulfPeak = engulf.sec)
+        timers: { smokeLifeSec: [10, 18], dustLifeSec: [12, 22] }, // остаточный дым / пыль висят после выхода ПУ (glowDuration = glow.sec, engulfPeak = engulf.sec)
         dustShare: 0.4,
         jet: { count: 8, lengthKm: [0.008, 0.014], widthKm: [0.003, 0.005], lifeSec: [2.5, 4], alpha: 0.62 },
         roll: { count: 10, radiusKm: [0.008, 0.014], puffKm: [0.004, 0.007], lifeSec: [3, 5], alpha: 0.56 },

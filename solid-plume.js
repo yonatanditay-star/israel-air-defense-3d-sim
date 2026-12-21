@@ -296,8 +296,9 @@
           // Плотность растёт плавно (0 → пик за ~0,15 с), рассеивается к концу жизни
           // Плотность: рост за ~0,15 с → плато (iG.w — доля жизни) → долгий редеющий хвост до 0 (дым висит в воздухе)
           float x = clamp((t - iG.w) / max(1.0 - iG.w, 1e-3), 0.0, 1.0);
-          float tail = iG.w > 0.0 ? pow(1.0 - x, 1.25) : 1.0 - smoothstep(0.35, 1.0, t);
-          float a = iP.z * smoothstep(0.0, 0.15, age) * tail * passWeight(c.y) * airFade(c);
+          // Хвост 1 → 0 без ступеньки: ~65% плотности на середине хвоста, ~20% на 80%, ноль только в самом конце
+          float tail = iG.w > 0.0 ? pow(max(1.0 - x * x, 0.0), 1.6) : 1.0 - smoothstep(0.35, 1.0, t);
+          float a = iP.z * smoothstep(0.0, iG.w > 0.0 ? 0.2 : 0.15, age) * tail * passWeight(c.y) * airFade(c);
           a *= mix(smoothstep(1.0, 4.0, px), smoothstep(1.2, 6.0, dist), far) * (1.0 - smoothstep(0.3, 0.9, px / uH)) * (1.0 - smoothstep(20.0, 40.0, km));
           if (a < 0.006) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }
           float an = seed * 40.0 + (seed - 0.5) * age * 0.12;
@@ -512,11 +513,31 @@
       ring.used = Math.max(ring.used, i + 1);
       return i;
     }
+    // Кольцо стартовых облаков: если слот у головы ещё виден, среди ближайших 48 берётся самый поблёкший
+    // (наибольшая доля прожитой жизни) — при переполнении живая середина облака не исчезает
+    _nextLaunch(ring) {
+      const i0 = this._next(ring);
+      if (ring.used < ring.max) return i0;
+      const A = ring.a.iA.array;
+      const V = ring.a.iV.array;
+      const now = this.clock;
+      let best = i0;
+      let bestF = (now - A[i0 * 4 + 3]) / Math.max(1e-3, V[i0 * 4 + 3]);
+      for (let s = 1; s < 48 && bestF < 0.9; s++) {
+        const j = (i0 + s) % ring.max;
+        const f = (now - A[j * 4 + 3]) / Math.max(1e-3, V[j * 4 + 3]);
+        if (f > bestF) {
+          bestF = f;
+          best = j;
+        }
+      }
+      return best;
+    }
     // flags: 1 — пыль, 2 — вал у земли, 4 — подсвечен факелом, 8 — дальнее пятно (см. шейдер клубов)
     // ground — { y, hot }: высота опоры и время подсветки факелом; без него клуб висит свободно
     // plateau — доля жизни с полной плотностью, потом медленный хвост рассеивания (0 — старый профиль следа)
     _puff(p, v, birth, life, r0, r1, alpha, flags, ring = this.puf, ground = null, plateau = 0) {
-      const i = this._next(ring);
+      const i = ring === this.lpuf ? this._nextLaunch(ring) : this._next(ring);
       this._put(ring, i, 'iA', p.x, p.y, p.z, birth);
       this._put(ring, i, 'iV', v.x, v.y, v.z, life);
       this._put(ring, i, 'iP', r0, r1, alpha, (+flags || 0) + rnd(0.01, 0.98));
@@ -632,6 +653,11 @@
       const box = this._unitBox(unit, origin);
       const ground = box.min.y + C.groundLiftKm * 1000 * U;
       const G = { y: ground, hot: rnd(P.glow.sec[0], P.glow.sec[1]) * 0.6 };
+      const rr = (a) => rnd(a[0], a[1]);
+      // Четыре независимых таймера: glow.sec — подсветка, engulf.sec — плотная фаза (плато дыма вокруг неё),
+      // smokeLifeSec / dustLifeSec — полное время видимости дыма и пыли (пыль дольше и ниже)
+      const peakS = rr(P.engulf.sec);
+      const plat = (life, k = 1) => Math.min(0.3, (peakS * k) / life);
       // Обволакивание — вокруг пускового блока (у ПВО — контейнер, а не мачты и радар узла)
       const bb = block ? this._blockBox(block) : box;
       const cx = (bb.min.x + bb.max.x) / 2;
@@ -640,7 +666,6 @@
       const hz = Math.max(2 * U, (bb.max.z - bb.min.z) / 2);
       const top = Math.max(bb.max.y, ground + 3 * U);
       const m = (km) => km * 1000; // км → м
-      const rr = (a) => rnd(a[0], a[1]);
       // Куда уходит струя у земли: назад по −launchDir; у вертикальных ПУ — во все стороны
       const bx = -dir.x;
       const bz = -dir.z;
@@ -671,9 +696,11 @@
         p.y = Math.max(p.y, ground);
         const f = fan(0.8);
         v.set(f.x, 0.1, f.z).multiplyScalar(w * 0.6);
-        this._puff(p, v, now + k * 0.08, rr(T.smokeLifeSec), w * 0.35, w, J.alpha, 4 | (Math.random() < P.dustShare ? 1 : 0), R, G, 0.12);
+        const lj = rr(T.smokeLifeSec);
+        this._puff(p, v, now + k * 0.08, lj, w * 0.35, w, J.alpha, 4 | (Math.random() < P.dustShare ? 1 : 0), R, G, plat(lj));
         // Хвост струи у земли — плоское пятно на грунте
-        if (k > 0.5 && s > down) this._puff(p, v, now + k * 0.08, rr(T.dustLifeSec), w * 0.6, w * 1.6, Math.max(J.alpha, 0.85), 16 | 4 | (Math.random() < P.dustShare ? 1 : 0), R, G, 0.1);
+        const ld = rr(T.dustLifeSec);
+        if (k > 0.5 && s > down) this._puff(p, v, now + k * 0.08, ld, w * 0.6, w * 1.6, Math.max(J.alpha, 0.85), 16 | 4 | (Math.random() < P.dustShare ? 1 : 0), R, G, plat(ld, 0.8));
       }
       // 2. Вал газа по земле: приплюснутый, растекается и тормозит (путь проходит за ~1,6 с), сносится ветром
       // Центр вала — там, где струя касается земли (или где она кончается, если не достаёт)
@@ -689,9 +716,11 @@
         const fl = 4 | (Math.random() < P.dustShare ? 1 : 0);
         const late = now + rnd(0, P.roll.lateSec || 0.2);
         // Плотное пятно на земле: закрывает текстуру поверхности, край рваный и мягкий
-        this._puff(p, v, late, rr(T.dustLifeSec), r1 * 0.9, r1 * 1.8, 0.78, 16 | fl, R, G, 0.1);
+        const ld = rr(T.dustLifeSec);
+        this._puff(p, v, late, ld, r1 * 0.9, r1 * 1.8, 0.78, 16 | fl, R, G, plat(ld, 0.8));
         // Объём над ним: круглый клуб, опирается на землю с мягким рваным затуханием (стена вала, а не плоская подложка)
-        this._puff(p, v, late, rr(T.smokeLifeSec), r1 * 0.55, r1, P.roll.alpha, 4, R, G, 0.14); // объём белёсый: пыль — в пятнах и ободе, без песочных «блинов»
+        const ls = rr(T.smokeLifeSec);
+        this._puff(p, v, late, ls, r1 * 0.55, r1, P.roll.alpha, 4, R, G, plat(ls)); // объём белёсый: пыль — в пятнах и ободе, без песочных «блинов»
       }
       // Пятно под самой ПУ: земля под машиной и вокруг колёс тонет в дыму
       for (let i = 0; i < 4; i++) {
@@ -699,7 +728,7 @@
         v.set(rnd(-1, 1), 0, rnd(-1, 1)).multiplyScalar(hx * 0.2);
         const r1 = Math.max(hx, hz) * rnd(1.0, 1.3) / U;
         const lifeU = rr(T.dustLifeSec);
-        this._puff(p, v, now + rnd(0, 0.1), lifeU, r1 * 0.6, r1, 0.8, 16 | 4, R, G, Math.min(0.6, rr(P.engulf.sec) / lifeU));
+        this._puff(p, v, now + rnd(0, 0.1), lifeU, r1 * 0.6, r1, 0.8, 16 | 4, R, G, Math.min(0.6, peakS / lifeU));
       }
       // 3. Обволакивание: клубы по всему габариту ПУ — спереди, сзади, по бокам и над крышей; густо, затем рассеиваются
       const E = P.engulf;
@@ -755,7 +784,8 @@
         // Клуб на высоте h появляется, когда ракета туда поднялась (h = a·t²/2): столб не обгоняет нос ракеты
         const h = k * m(col.heightKm);
         const tUp = Math.sqrt((2 * h) / (col.accel || 30));
-        this._puff(p, v, now + tUp + 0.05, rr(T.smokeLifeSec), r1 * 0.5, r1 * 1.3, col.alpha * (1 - 0.35 * k), k < 0.35 ? 4 : 0, R, k < 0.35 ? G : null, 0.12);
+        const lc = rr(T.smokeLifeSec);
+        this._puff(p, v, now + tUp + 0.05, lc, r1 * 0.5, r1 * 1.3, col.alpha * (1 - 0.35 * k), k < 0.35 ? 4 : 0, R, k < 0.35 ? G : null, plat(lc));
       }
       // 5. Кольцо пыли: тонкий быстрый песчаный обод по краю вала, рваный от шума клубов
       for (let i = 0; i < P.dust.count; i++) {
@@ -765,11 +795,14 @@
         v.set(f.x, 0, f.z).multiplyScalar(dist / 1.6);
         p.set(jx, ground, jz);
         const r1 = m(rr(P.dust.puffKm));
-        this._puff(p, v, now + rnd(0.05, 0.2), rr(T.dustLifeSec), r1 * 0.5, r1 * 1.6, P.dust.alpha * rnd(0.6, 1), 1 | 16, R, G, 0.08);
+        const ld = rr(T.dustLifeSec);
+        this._puff(p, v, now + rnd(0.05, 0.2), ld, r1 * 0.5, r1 * 1.6, P.dust.alpha * rnd(0.6, 1), 1 | 16, R, G, plat(ld, 0.6));
       }
       // 6. Дальний вид: одно мягкое пятно, проявляется только издалека
       p.set(cx, ground, cz);
-      this._puff(p, v.set(0, 0, 0), now, P.far.lifeSec, m(P.far.radiusKm) * 0.3, m(P.far.radiusKm), P.far.alpha, 8 | 2, R, G);
+      // Дальнее пятно живёт столько же, сколько дым (раньше было короче — издалека облако исчезало первым)
+      const lf = Math.max(P.far.lifeSec, (T.smokeLifeSec[0] + T.smokeLifeSec[1]) / 2);
+      this._puff(p, v.set(0, 0, 0), now, lf, m(P.far.radiusKm) * 0.3, m(P.far.radiusKm), P.far.alpha, 8 | 2, R, G, plat(lf));
       // 7. Тёплое пятно света на земле под струёй
       const gi = this._next(this.glw);
       const gs = rnd(P.glow.sec[0], P.glow.sec[1]);

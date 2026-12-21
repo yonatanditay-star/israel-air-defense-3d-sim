@@ -439,22 +439,9 @@
       return this._d.copy(this.e._threatPosAt(o, Math.min(1, o.t + 0.002))).sub(pos).normalize();
     }
     // Трёхимпульсный двигатель «Станнера»: разгон, пауза, короткий импульс в середине пути, пауза и последний импульс
-    // перед встречей. Только вид: расчётное время встречи берётся из уже готового решения, полёт не меняется
+    // перед встречей. Расписание общее со скоростью ракеты (_makeStunnerPlan в engine3d.js)
     _pulse(st, el) {
-      const o = st.o;
-      if (!st.pulses) {
-        const D = o.duration;
-        const end1 = Math.min(o.boostSec, D * 0.45);
-        const from3 = D - Math.max(1.5, Math.min(4, D * 0.14));
-        const gap = from3 - end1;
-        st.pulses = [{ n: 0, from: 0, to: end1 }];
-        if (gap > 7) {
-          const len = Math.min(5, gap * 0.3);
-          const from = end1 + (gap - len) / 2;
-          st.pulses.push({ n: 1, from, to: from + len });
-        }
-        st.pulses.push({ n: 2, from: from3, to: Infinity });
-      }
+      st.pulses = st.o.burnPlan.pulses;
       return st.pulses.find((p) => el >= p.from && el < p.to) || null;
     }
     // Горит ли двигатель и какой: { m — его конус, k — яркость } или null

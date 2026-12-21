@@ -66,6 +66,8 @@ float hazeLimit(float d, float camKm, float elev) {
   // Лимб Земли — светящаяся кромка атмосферы на границе с космосом. Все настройки здесь; на ходу их меняет
   // engine.setLimbConfig({ intensity: 1.2 })
   const REENTRY_VOLUME = 0.8;
+  // Двигатель «Станнера»: длительности импульсов, с; доли наибольшей скорости; beta — вес на площадь с учётом формы, кг/м²
+  const STUNNER_MOTOR = { boostSec: 18, midSec: 5, terminalSec: 4, peak1: 0.88, gain2: 0.4, gain3: 0.4, beta: 22000 };
   const KV_FOLDED = 0.4; // размер боевого блока «Хец-3» под обтекателем, доля полного
   const LIMB_CONFIG = {
     thicknessKm: 36,         // высота, на которой синий слой слабеет в e раз
@@ -7806,6 +7808,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
 
     // Реалистичный разгон ракеты до момента выгорания топлива (по мере уменьшения массы ускорение растёт!)
     _accelFactor(elapsedSec, boostSec) {
+      if (typeof boostSec === 'object') return this._planAt(boostSec, elapsedSec).v;
       if (boostSec <= 0) return 1;
       const x = Math.max(0, Math.min(1, elapsedSec / boostSec));
       return 0.04 + 0.96 * Math.pow(x, 1.35);
@@ -7813,6 +7816,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
 
     // Точный интеграл от _accelFactor(t, B) от 0 до t: даёт точное «эффективное время на макс. скорости»
     _effectiveBoostTime(t, B) {
+      if (typeof B === 'object') return this._planAt(B, t).s;
       if (B <= 0) return Math.max(0, t);
       const tClamped = Math.max(0, t);
       const fAtB = 0.04 * B + (0.96 * B) / 2.35;
@@ -7835,9 +7839,75 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       return apogeeDip * dragFactor;
     }
 
+    // «Станнер»: трёхимпульсный двигатель. Разгон, полёт с торможением о воздух, второй импульс, снова торможение и
+    // последний импульс перед встречей. D — время до встречи, с; vMax — наибольшая скорость, км/с; altKm — высота
+    // встречи; climb — синус угла набора. Скорость (доля наибольшей) и путь считаются точно на каждом участке
+    _makeStunnerPlan(D, vMax, altKm, climb, distKm) {
+      const C = STUNNER_MOTOR;
+      const end1 = Math.min(C.boostSec, D * 0.45);
+      const from3 = D - Math.max(1.5, Math.min(C.terminalSec, D * 0.14));
+      const gap = from3 - end1;
+      const pulses = [{ n: 0, from: 0, to: end1 }];
+      if (gap > 7) {
+        const len = Math.min(C.midSec, gap * 0.3);
+        const from = end1 + (gap - len) / 2;
+        pulses.push({ n: 1, from, to: from + len });
+      }
+      pulses.push({ n: 2, from: from3, to: Infinity });
+      // Торможение: воздух на средней высоте полёта (вес на площадь C.beta) и подъём против тяжести. На большую
+      // дальность такие ракеты летят дугой через разреженный воздух, поэтому средняя высота растёт с дальностью
+      const rho = 1.225 * Math.exp(-Math.max(altKm * 0.6, Math.min(20, distKm * 0.1)) / 7.6);
+      const K = Math.max(1e-6, (rho / (2 * C.beta)) * vMax * 1000 + (9.8 * Math.max(0, climb)) / (vMax * 1000));
+      const segs = [];
+      let s = 0;
+      let v = 0.04;
+      pulses.forEach((p, i) => {
+        if (!i) {
+          segs.push({ t0: 0, s0: 0, v0: 0.04, v1: C.peak1, len: end1, kind: 0 });
+          v = C.peak1;
+          s = 0.04 * end1 + ((C.peak1 - 0.04) * end1) / 2.35;
+        } else {
+          const len = p.n === 2 ? D - from3 : p.to - p.from;
+          const v1 = Math.min(1, v + (p.n === 2 ? C.gain3 : C.gain2));
+          segs.push({ t0: p.from, s0: s, v0: v, v1, len, kind: 1 });
+          s += ((v + v1) / 2) * len;
+          v = v1;
+        }
+        const next = pulses[i + 1];
+        if (!next) return;
+        const len = next.from - p.to;
+        segs.push({ t0: p.to, s0: s, v0: v, K, len, kind: 2 });
+        s += Math.log(1 + v * K * len) / K;
+        v = v / (1 + v * K * len);
+      });
+      return { pulses, segs };
+    }
+
+    // Скорость v (доля наибольшей) и пройденный путь s (в секундах на наибольшей скорости) в момент t
+    _planAt(plan, t) {
+      const segs = plan.segs;
+      let i = segs.length - 1;
+      while (i > 0 && t < segs[i].t0) i--;
+      const g = segs[i];
+      const d = Math.max(0, t - g.t0);
+      if (g.kind === 2) return { v: g.v0 / (1 + g.v0 * g.K * d), s: g.s0 + Math.log(1 + g.v0 * g.K * d) / g.K };
+      const u = Math.min(d, g.len);
+      const x = u / g.len;
+      const over = d - u; // последний импульс держит скорость до самой встречи
+      if (g.kind === 0) return { v: g.v0 + (g.v1 - g.v0) * Math.pow(x, 1.35), s: g.v0 * u + ((g.v1 - g.v0) * g.len * Math.pow(x, 2.35)) / 2.35 };
+      return { v: g.v0 + (g.v1 - g.v0) * x, s: g.s0 + u * (g.v0 + ((g.v1 - g.v0) * x) / 2) + over * g.v1 };
+    }
+
     // Точный расчёт (dt, P_hit) САМОГО РАННЕГО встречного перехвата с учётом реального замедления Шахаб-3/Гадр в апогее и атмосфере!
     _solveExactIntercept(icPos, icElapsed, icBoost, icMaxKmS, threat) {
-      const fIcNow = this._effectiveBoostTime(icElapsed, icBoost);
+      // 'stunner' — до пуска: импульсы ещё не назначены и подбираются под каждое пробное время встречи
+      const planning = icBoost === 'stunner';
+      const planFor = (dt, p) => {
+        const alt = p.y / window.KM_TO_UNITS;
+        return this._makeStunnerPlan(dt, icMaxKmS, alt, (p.y - icPos.y) / Math.max(1e-6, icPos.distanceTo(p)), icPos.distanceTo(p) / window.KM_TO_UNITS);
+      };
+      const fIcNow = planning ? 0 : this._effectiveBoostTime(icElapsed, icBoost);
+      const covered = (dt, p) => (planning ? this._planAt(planFor(dt, p), dt).s : this._effectiveBoostTime(icElapsed + dt, icBoost) - fIcNow);
       const icMaxUnits = icMaxKmS * window.KM_TO_UNITS;
       const isBallistic = threat.modelType === 'ballistic' || threat.modelType === 'ghadr';
       // Для БР реальное время полёта длиннее примерно на ~42% из-за гравитационного и атмосферного замедления
@@ -7865,7 +7935,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
         const nextT = Math.min(0.995, simT + (dtStep / threat.durationSec) * accel * mod);
         const curDt = s * dtStep;
         const pTh = this._threatPosAt(threat, nextT);
-        const icDistPossible = (this._effectiveBoostTime(icElapsed + curDt, icBoost) - fIcNow) * icMaxUnits;
+        const icDistPossible = covered(curDt, pTh) * icMaxUnits;
 
         if (icDistPossible >= icPos.distanceTo(pTh)) {
           found = true;
@@ -7898,7 +7968,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
           const mDt = hitLoDt + (hitHiDt - hitLoDt) * mid;
           const mT = hitLoT + (hitHiT - hitLoT) * mid;
           const pTh = this._threatPosAt(threat, mT);
-          const icDistPossible = (this._effectiveBoostTime(icElapsed + mDt, icBoost) - fIcNow) * icMaxUnits;
+          const icDistPossible = covered(mDt, pTh) * icMaxUnits;
           if (icDistPossible >= icPos.distanceTo(pTh)) hi = mid;
           else lo = mid;
         }
@@ -7906,10 +7976,12 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
         bestT = hitLoT + (hitHiT - hitLoT) * hi;
       }
 
+      const point = this._threatPosAt(threat, bestT);
       return {
         dt: bestDt,
         hitT: bestT,
-        point: this._threatPosAt(threat, bestT)
+        point,
+        plan: planning ? planFor(bestDt, point) : null
       };
     }
 
@@ -7955,7 +8027,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
         const closing = Math.max(0.25, (ic.currentSpeedKmS || ic.maxSpeedKmS) + (ic.threat.currentSpeedKmS || ic.threat.maxSpeedKmS));
         return distKm / closing;
       }
-      const solved = this._solveExactIntercept(ic.pos, ic.elapsedSim, ic.boostSec, ic.maxSpeedKmS, ic.threat);
+      const solved = this._solveExactIntercept(ic.pos, ic.elapsedSim, ic.burnPlan || ic.boostSec, ic.maxSpeedKmS, ic.threat);
       return solved ? solved.dt : null;
     }
 
@@ -9568,7 +9640,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
         return { sys, rule, solved: null, readyToFire: false, scoreT: 1 };
       }
 
-      const solved = this._solveExactIntercept(batPos, 0, boostSec, icSpeedKmS, threat);
+      const solved = this._solveExactIntercept(batPos, 0, sid === 'davids-sling' ? 'stunner' : boostSec, icSpeedKmS, threat);
       const hitPt = solved.point;
       const hitAltKm = hitPt.y / window.KM_TO_UNITS;
       const hitDistKm = Math.hypot(hitPt.x - batPos.x, hitPt.z - batPos.z) / window.KM_TO_UNITS;
@@ -10880,7 +10952,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
 
       // Реальные времена выгорания топлива и ситуативная скорость из единого профиля BMC
       const { boostSec, icSpeedKmS } = this._getInterceptorProfile(sys, threat, true);
-      const solved = this._solveExactIntercept(launchOrigin, 0, boostSec, icSpeedKmS, threat);
+      const solved = this._solveExactIntercept(launchOrigin, 0, sid === 'davids-sling' ? 'stunner' : boostSec, icSpeedKmS, threat);
       interceptPos = solved.point;
       const hitDistKm = Math.hypot(interceptPos.x - launchOrigin.x, interceptPos.z - launchOrigin.z) / window.KM_TO_UNITS;
       const liveNowPos = threat.currentPos || this._threatPosAt(threat, Math.min(1, threat.t));
@@ -10930,6 +11002,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
         launchDir: dir,
         launchPos: launchOrigin.clone(),
         fixedScale,
+        burnPlan: solved.plan, // «Станнер»: расписание импульсов
         targetPos: interceptPos,
         pipMarker: null,
         t: 0,
@@ -11349,7 +11422,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
           ic.elapsed += (dt / subSteps) * Math.max(1, Math.min(3, this.timeScale));
           ic.elapsedSim += stepDt;
 
-          const icAccel = this._accelFactor(ic.elapsedSim, ic.boostSec);
+          const icAccel = this._accelFactor(ic.elapsedSim, ic.burnPlan || ic.boostSec);
           const speedKmS = ic.maxSpeedKmS * icAccel;
           const stepUnits = speedKmS * window.KM_TO_UNITS * stepDt;
 
@@ -11390,7 +11463,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
             const solvedNow = this._solveExactIntercept(
               ic.pos,
               ic.elapsedSim,
-              ic.boostSec,
+              ic.burnPlan || ic.boostSec,
               ic.maxSpeedKmS,
               ic.threat
             );

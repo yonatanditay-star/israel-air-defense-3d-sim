@@ -185,14 +185,15 @@
   const preset = (name) => () => document.querySelector(`[data-preset="${name}"]`).click();
   railBtn('home', 'Обзор', preset('iso'));
   railBtn('top', 'Вид сверху', preset('top'));
-  railBtn('pan', 'Один палец: двигает карту', (b) => {
+  const touchModeBtn = railBtn(engine.touchMode === 'pan' ? 'pan' : 'orbit', engine.touchMode === 'pan' ? 'Один палец: двигает карту' : 'Один палец: осмотр с места', (b) => {
     engine.touchMode = engine.touchMode === 'pan' ? 'orbit' : 'pan';
     const pan = engine.touchMode === 'pan';
     b.innerHTML = svg(pan ? 'pan' : 'orbit');
     b.classList.toggle('active', !pan);
-    b.setAttribute('aria-label', pan ? 'Один палец: двигает карту' : 'Один палец: вращает камеру');
-    hint(pan ? 'Один палец двигает карту' : 'Один палец вращает камеру');
+    b.setAttribute('aria-label', pan ? 'Один палец: двигает карту' : 'Один палец: осмотр с места');
+    hint(pan ? 'Один палец двигает карту' : 'Один палец: осмотр с места, два — зум и сдвиг');
   });
+  touchModeBtn.classList.toggle('active', engine.touchMode !== 'pan');
   railBtn('hide', 'Скрыть интерфейс', () => $('btnToggleHud').click());
   viewport.appendChild(rail);
 

@@ -19,6 +19,9 @@
   // экранная позиция не меняется, меняется только глубина), устаревший тайл — ещё на полшага дальше. Самый точный слой
   // остаётся на истинной глубине, поэтому границы, круги и метки над рельефом не уходят под карту.
   const TILE_PULL_STEP = 0.0025;
+  // Осмотр с места (ЛКМ / 1 палец): камера стоит, крутится только взгляд. 1 — «тащу панораму» (как Street View),
+  // −1 — как в шутере (мышь вправо — взгляд вправо)
+  const CAMERA_LOOK_DRAG_SIGN = 1;
 
   // У EOX море на Z11+ почти чёрное (сырой Sentinel-2), а на Z10 и ниже — синее с рельефом дна: без поправки
   // при приближении и движении по воде темнеют квадраты. Шейдер выбрасывает тёмно-синие пиксели моря на Z11+,
@@ -824,7 +827,9 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
     _initThree() {
       // Телефон/планшет (класс ставит скрипт в <head> index.html). На ПК все ветки touchUi выключены.
       this.touchUi = document.documentElement.classList.contains('is-mobile');
-      this.touchMode = 'pan'; // один палец: 'pan' двигает карту, 'orbit' вращает камеру
+      this.touchMode = 'orbit'; // один палец: 'orbit' — осмотр с места (по умолчанию), 'pan' двигает карту
+      this._lookOn = false; // осмотр с места активен: позиция камеры прибита к _lookP
+      this._lookP = new THREE.Vector3();
       this.renderer = new THREE.WebGLRenderer({
         canvas: this.canvas,
         antialias: true,
@@ -8620,6 +8625,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
     }
 
     _focusOnLauncher(launcher, snapNow = false) {
+      this._lookOn = false;
       if (!launcher) return;
       this.unfollowThreat();
       if (launcher.root) launcher.root.updateMatrixWorld(true);
@@ -8720,6 +8726,47 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       );
     }
 
+    // Осмотр с места доступен в свободном полёте; при слежении за ракетой и в кинокадре перехвата — орбита вокруг цели
+    _canLookInPlace() {
+      return !this.focusedThreatId && !this.savedCamBeforeSlowMo && !this.trailerRunning;
+    }
+
+    // Поворот взгляда без смещения камеры: меняются только yaw/pitch; точка, на которую смотрим, пересчитывается
+    // в _applyLookAnchor из прибитой позиции камеры. Скорость — угол обзора на высоту окна: сцена идёт ровно за курсором
+    _lookDrag(dx, dy) {
+      if (!this._lookOn) {
+        this._lookOn = true;
+        this._lookP.copy(this.camera.position);
+        this._lookTC = this.targetCam;
+        this.targetCam.yaw = this.camState.yaw;
+        this.targetCam.pitch = this.camState.pitch;
+      }
+      const k = (this.camera.fov * Math.PI) / 180 / Math.max(1, this.canvas.clientHeight);
+      this.targetCam.yaw += CAMERA_LOOK_DRAG_SIGN * dx * k;
+      this.targetCam.pitch = Math.max(-1.5, Math.min(1.5, this.targetCam.pitch - CAMERA_LOOK_DRAG_SIGN * dy * k));
+    }
+
+    // s — camState или targetCam: точка взгляда = позиция камеры − направление·дистанция. Смотрим вниз — точка
+    // на рельефе (зум и вращение потом идут вокруг неё без скачка), смотрим к горизонту/вверх — дистанция прежняя
+    _applyLookAnchor(s) {
+      const P = this._lookP;
+      const cp = Math.cos(s.pitch);
+      const sp = Math.sin(s.pitch);
+      const ox = Math.sin(s.yaw) * cp;
+      const oz = Math.cos(s.yaw) * cp;
+      let d = s.distance;
+      if (sp > 0.02) {
+        for (let i = 0; i < 4; i++) {
+          const gy = this.getTerrainY(P.x - ox * d, P.z - oz * d);
+          d = Math.max(0.0012, Math.min(620, (P.y - gy) / sp));
+        }
+      }
+      s.distance = d;
+      s.targetX = P.x - ox * d;
+      s.targetY = P.y - sp * d;
+      s.targetZ = P.z - oz * d;
+    }
+
     _bindEvents() {
       window.addEventListener('resize', () => this._resize());
       this.canvas.addEventListener('contextmenu', (e) => e.preventDefault());
@@ -8754,6 +8801,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
           this.activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
         }
         if (this.activePointers.size === 2 && this.dragMode === 'pinch') {
+          this._lookOn = false;
           const pts = Array.from(this.activePointers.values());
           const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
           const mid = { x: (pts[0].x + pts[1].x) * 0.5, y: (pts[0].y + pts[1].y) * 0.5 };
@@ -8795,7 +8843,9 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
         const dy = e.clientY - this.lastMouse.y;
         this.lastMouse = { x: e.clientX, y: e.clientY };
 
-        if (this.dragMode === 'orbit') {
+        if (this.dragMode === 'orbit' && this._canLookInPlace()) {
+          this._lookDrag(dx, dy);
+        } else if (this.dragMode === 'orbit') {
           this.targetCam.yaw -= dx * 0.0065;
           // Свободный наклон камеры: от -1.42 рад (взгляд почти вертикально вверх в небо!) до +1.54 рад (сверху вниз)
           this.targetCam.pitch = Math.max(
@@ -8803,6 +8853,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
             Math.min(1.54, this.targetCam.pitch - dy * 0.0058)
           );
         } else if (this.dragMode === 'pan') {
+          this._lookOn = false;
           this.unfollowThreat();
           // На телефоне карта идёт ровно за пальцем: мировых единиц на CSS-пиксель при угле обзора 48°
           const panSpeed = this.touchUi
@@ -8907,6 +8958,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
         (e) => {
           if (this.menuLocked) return;
           e.preventDefault();
+          this._lookOn = false; // зум — от текущей точки взгляда (она уже согласована с позицией камеры)
           const factor = e.deltaY > 0 ? 1.12 : 0.88;
           // От 0.0012 единиц (вплотную к реальным 3–16 м ракетам и дулам ПВО) до 620 (весь Ближний Восток без краёв карты)
           this.targetCam.distance = Math.max(0.0012, Math.min(620, this.targetCam.distance * factor));
@@ -8955,6 +9007,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
     }
 
     setCameraPreset(preset) {
+      this._lookOn = false;
       this.unfollowThreat();
       if (preset === 'batteries') {
         // Крупный план всех 4 реальных 3D-установок ПВО и РЛС в центре Тель-Авива (масштаб 1:10)
@@ -9159,6 +9212,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
     }
 
     followThreat(id, smooth = false) {
+      this._lookOn = false;
       if (this.spentStages.find(id)) {
         this.followStage(id);
         return;
@@ -12648,6 +12702,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
     _update(dt) {
       // Плавное движение камеры с клавиатуры (пропорционально текущему зуму вплоть до уровня земли!)
       if (this.keys.size > 0 && !this.menuLocked) {
+        this._lookOn = false;
         const boost = this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') ? 2.6 : 1.0;
         const moveSpeed = Math.max(0.22, this.camState.distance * 1.15) * boost * dt;
         const vertSpeed = Math.max(0.12, this.camState.distance * 0.65) * boost * dt;
@@ -13589,6 +13644,18 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
         this.camState.targetZ += (this.targetCam.targetZ - this.camState.targetZ) * damp;
       }
 
+      if (this._lookOn) {
+        if (activeCamFocus || this.targetCam !== this._lookTC || !this._canLookInPlace()) {
+          this._lookOn = false;
+        } else {
+          this._applyLookAnchor(this.targetCam);
+          this._applyLookAnchor(this.camState);
+          // Поворот докрутился и кнопка отпущена — дальше обычный режим от уже согласованной точки взгляда
+          if (!this.dragMode && Math.abs(this.targetCam.yaw - this.camState.yaw) < 1e-4 && Math.abs(this.targetCam.pitch - this.camState.pitch) < 1e-4) {
+            this._lookOn = false;
+          }
+        }
+      }
       const { yaw, pitch, distance: curDist, targetX, targetY, targetZ } = this.camState;
       const horiz = curDist * Math.cos(pitch);
       const camX = targetX + Math.sin(yaw) * horiz;

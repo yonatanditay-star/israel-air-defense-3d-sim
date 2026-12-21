@@ -470,6 +470,82 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
     poolSize: 12
   };
 
+  // ── Стартовые облака (LAUNCH_PLUME_VFX_CONFIG): рисует solid-plume.js в своём пуле, все размеры в км ──
+  // roll — вал газа по земле (radiusKm — докуда растекается, puffKm — радиус клуба); engulf — клубы вокруг самой
+  // установки (spreadKm — по площади, heightKm — по высоте, riseKm/swirlKm — подъём и закрутка за ~1,6 с);
+  // column — столб над площадкой вдоль оси пуска (heightKm за sec, связывает облако со следом);
+  // dust — кольцо пыли по краю вала; glow — тёплое пятно на земле (sec — постоянная затухания); far — пятно для
+  // дальнего вида; backBias — доля струи, уходящей назад при наклонном пуске; dustShare — доля пыльных клубов.
+  // Установки в сцене (вместе с кабиной и антеннами): Iron Dome ~21×32 м, «Праща» ~22×30 м, Arrow ~24×35 м, тягач «Шахаб» ~16 м
+  const LAUNCH_PLUME_VFX_CONFIG = {
+    poolSize: 1500, // клубов на все стартовые облака; при залпе переиспользуются самые старые
+    poolSizeMobile: 600,
+    glowPoolSize: 16,
+    groundLiftKm: 0.002, // над картой, чтобы не мерцать с текстурой земли
+    profiles: {
+      tamir: {
+        backBias: 0.65, dustShare: 0.25,
+        roll: { count: 20, radiusKm: [0.03, 0.05], puffKm: [0.012, 0.022], lifeSec: [5, 8], alpha: 0.72 },
+        engulf: { count: 21, spreadKm: 0.012, heightKm: 0.014, riseKm: 0.01, swirlKm: 0.005, puffKm: [0.014, 0.023], lifeSec: [3, 4.5], alpha: 0.84 },
+        column: { count: 10, heightKm: 0.12, sec: 0.5, puffKm: [0.006, 0.012], lifeSec: [4, 6], alpha: 0.55 },
+        dust: { count: 12, radiusKm: 0.06, puffKm: [0.004, 0.008], lifeSec: [1.6, 2.6], alpha: 0.4 },
+        glow: { radiusKm: 0.03, sec: 0.35, intensity: 0.55 },
+        far: { radiusKm: 0.03, lifeSec: 8, alpha: 0.35 }
+      },
+      stunner: {
+        backBias: 0.3, dustShare: 0.2,
+        roll: { count: 26, radiusKm: [0.05, 0.08], puffKm: [0.018, 0.03], lifeSec: [7, 11], alpha: 0.78 },
+        engulf: { count: 30, spreadKm: 0.016, heightKm: 0.018, riseKm: 0.013, swirlKm: 0.006, puffKm: [0.019, 0.033], lifeSec: [3.5, 5.5], alpha: 0.9 },
+        column: { count: 12, heightKm: 0.16, sec: 0.6, puffKm: [0.009, 0.018], lifeSec: [5, 7], alpha: 0.6 },
+        dust: { count: 16, radiusKm: 0.1, puffKm: [0.006, 0.011], lifeSec: [1.8, 2.8], alpha: 0.42 },
+        glow: { radiusKm: 0.04, sec: 0.45, intensity: 0.65 },
+        far: { radiusKm: 0.05, lifeSec: 10, alpha: 0.4 }
+      },
+      arrow2: {
+        backBias: 0, dustShare: 0.2,
+        roll: { count: 36, radiusKm: [0.08, 0.13], puffKm: [0.026, 0.045], lifeSec: [9, 14], alpha: 0.82 },
+        engulf: { count: 39, spreadKm: 0.02, heightKm: 0.026, riseKm: 0.02, swirlKm: 0.009, puffKm: [0.029, 0.047], lifeSec: [4, 6], alpha: 0.92 },
+        column: { count: 16, heightKm: 0.25, sec: 0.9, puffKm: [0.016, 0.03], lifeSec: [6, 9], alpha: 0.65 },
+        dust: { count: 20, radiusKm: 0.13, puffKm: [0.009, 0.016], lifeSec: [2, 3.2], alpha: 0.42 },
+        glow: { radiusKm: 0.05, sec: 0.6, intensity: 0.8 },
+        far: { radiusKm: 0.09, lifeSec: 12, alpha: 0.45 }
+      },
+      arrow3: null, // как arrow2, заполняется ниже
+      rocket: {
+        backBias: 0.8, dustShare: 0.6,
+        roll: { count: 10, radiusKm: [0.012, 0.022], puffKm: [0.006, 0.012], lifeSec: [3, 5], alpha: 0.65 },
+        engulf: { count: 9, spreadKm: 0.006, heightKm: 0.004, riseKm: 0.005, swirlKm: 0.003, puffKm: [0.007, 0.012], lifeSec: [2, 3], alpha: 0.64 },
+        column: { count: 6, heightKm: 0.08, sec: 0.3, puffKm: [0.004, 0.008], lifeSec: [2.5, 4], alpha: 0.5 },
+        dust: { count: 12, radiusKm: 0.03, puffKm: [0.004, 0.007], lifeSec: [1.2, 2], alpha: 0.45 },
+        glow: { radiusKm: 0.012, sec: 0.25, intensity: 0.5 },
+        far: { radiusKm: 0.02, lifeSec: 5, alpha: 0.3 }
+      },
+      ballistic: {
+        backBias: 0, dustShare: 0.45,
+        roll: { count: 40, radiusKm: [0.11, 0.15], puffKm: [0.035, 0.065], lifeSec: [12, 18], alpha: 0.82, lateSec: 3 },
+        engulf: { count: 36, spreadKm: 0.02, heightKm: 0.02, riseKm: 0.025, swirlKm: 0.01, puffKm: [0.033, 0.052], lifeSec: [4.5, 7], alpha: 0.9 },
+        column: { count: 20, heightKm: 0.4, sec: 3.2, puffKm: [0.025, 0.045], lifeSec: [8, 12], alpha: 0.66 },
+        dust: { count: 24, radiusKm: 0.18, puffKm: [0.012, 0.022], lifeSec: [2.4, 3.6], alpha: 0.45 },
+        glow: { radiusKm: 0.07, sec: 0.8, intensity: 1.0 },
+        far: { radiusKm: 0.12, lifeSec: 16, alpha: 0.5 }
+      },
+      // Пусковые крылатых ракет и дронов: маленький выброс ускорителя
+      pad: {
+        backBias: 0.7, dustShare: 0.4,
+        roll: { count: 10, radiusKm: [0.015, 0.025], puffKm: [0.006, 0.012], lifeSec: [4, 6], alpha: 0.65 },
+        engulf: { count: 9, spreadKm: 0.006, heightKm: 0.004, riseKm: 0.006, swirlKm: 0.003, puffKm: [0.008, 0.013], lifeSec: [2.5, 3.5], alpha: 0.69 },
+        column: { count: 5, heightKm: 0.05, sec: 0.5, puffKm: [0.004, 0.008], lifeSec: [2.5, 4], alpha: 0.45 },
+        dust: { count: 8, radiusKm: 0.03, puffKm: [0.004, 0.007], lifeSec: [1.4, 2.2], alpha: 0.4 },
+        glow: { radiusKm: 0.012, sec: 0.25, intensity: 0.45 },
+        far: { radiusKm: 0.02, lifeSec: 5, alpha: 0.3 }
+      }
+    },
+    // Тонкая линия траектории у площадки в первые секунды приглушена: из облака выходит дымный след, а не полоса
+    trailLine: { nearCamUnits: [0.4, 2.5], fadeInSec: [1, 7], minMul: 0.15 }
+  };
+  LAUNCH_PLUME_VFX_CONFIG.profiles.arrow3 = LAUNCH_PLUME_VFX_CONFIG.profiles.arrow2;
+  window.LAUNCH_PLUME_VFX_CONFIG = LAUNCH_PLUME_VFX_CONFIG;
+
   // ── VFX факела ЖРД для дальних БР (ballisticMid «Гадр», ballisticSpace «Шахаб-3») ──
   // Чисто визуальный эффект: не влияет на физику, траектории, скорость и высоту разделения.
   // Длины/радиусы в км (× KM_TO_UNITS), время в секундах СИМУЛЯЦИИ (simDt).
@@ -3202,31 +3278,9 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
         );
       }
 
-      if (solidKind) {
-        this.solidPlume.launch(solidKind, origin, dir); // у твердотопливных свой, долгий дым
-        return;
-      }
-
-      // 3. Объёмные клубы светло-серого дыма, выходящие из контейнера и рассеивающиеся
-      for (let i = 0; i < 12; i++) {
-        const backDir = dir.clone().multiplyScalar(-0.018 * k * Math.random());
-        const drift = new THREE.Vector3(
-          (Math.random() - 0.5) * 0.028 * k,
-          (0.008 + Math.random() * 0.022) * k,
-          (Math.random() - 0.5) * 0.028 * k
-        ).add(backDir);
-        const pOrigin = origin.clone().addScaledVector(dir, -0.012 * k * Math.random());
-        this._spawnParticle(
-          pOrigin,
-          drift,
-          0xdbe2ea,
-          (0.012 + Math.random() * 0.01) * k,
-          (0.065 + Math.random() * 0.045) * k,
-          1.3 + Math.random() * 1.1,
-          false,
-          0.42
-        );
-      }
+      // 3. Дым старта: вал по земле, облако вокруг установки, пыль и подсветка — пул в solid-plume.js
+      // (LAUNCH_PLUME_VFX_CONFIG); у твердотопливных там же и долгий дымный след
+      this.solidPlume.launch(solidKind || 'pad', origin, dir);
     }
 
     // Мощный старт баллистической ракеты «Шахаб-3» / «Гадр»: столб огня + клубы песчано-серого дыма в реальном масштабе
@@ -11978,6 +12032,17 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
     // Живое обновление шлейфа без разрыва (0 м от сопла ракеты) вблизи и на дальней дистанции
     _updateTrailLine(obj, pos, camDist, baseStep = 0.05) {
       if (!obj || !obj.line) return;
+      // Вблизи площадки в первые секунды тонкая линия почти прозрачна: из стартового облака выходит дымный след
+      // (solid-plume.js), без жёсткой полосы. У «Шахаба» и «Гадра» прозрачность линии ведёт свой код
+      if (obj._solid && obj.modelType !== 'ballistic' && obj.modelType !== 'ghadr') {
+        const L = LAUNCH_PLUME_VFX_CONFIG.trailLine;
+        const m = obj.line.material;
+        if (obj._lineOp0 === undefined) obj._lineOp0 = m.opacity;
+        const ss = (a, b, x) => { const k = Math.min(1, Math.max(0, (x - a) / (b - a))); return k * k * (3 - 2 * k); };
+        const near = 1 - ss(L.nearCamUnits[0], L.nearCamUnits[1], camDist);
+        const young = 1 - ss(L.fadeInSec[0], L.fadeInSec[1], obj.elapsedSim || 0);
+        m.opacity = obj._lineOp0 * (1 - (1 - L.minMul) * near * young);
+      }
       const minStep = camDist < 1.5 ? 0.004 : baseStep;
       if (obj.pts.length === 0) {
         obj.pts.push(pos.clone(), pos.clone());

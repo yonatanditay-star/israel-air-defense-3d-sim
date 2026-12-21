@@ -78,6 +78,9 @@
       const small = !!engine.touchUi;
       this.maxSegs = small ? 3500 : 9000;
       this.maxPuffs = small ? 2500 : 8000;
+      const L = window.LAUNCH_PLUME_VFX_CONFIG || {};
+      this.maxLaunchPuffs = small ? L.poolSizeMobile || 600 : L.poolSize || 1500; // стартовые облака: свой пул, следы в полёте не вытесняют
+      this.maxGlows = L.glowPoolSize || 16;
       this.maxFlames = 64;
       this.u = {
         uClock: { value: 0 },
@@ -92,6 +95,7 @@
       this._t = new THREE.Vector3();
       this._buildRibbon();
       this._buildPuffs();
+      this._buildGlows();
       this._buildFlames();
       this.warm = 3; // первые кадры собирают шейдеры заранее, а не в миг пуска
     }
@@ -233,28 +237,38 @@
     }
     _buildPuffs() {
       this.puf = this._ring(this.maxPuffs, ['iA', 'iV', 'iP']);
-      const g = this.puf.g;
+      this.pufMeshes = this._puffMeshes(this.puf.g);
+      // Стартовые облака: те же клубы в отдельном кольце, при залпе переиспользуются самые старые
+      this.lpuf = this._ring(this.maxLaunchPuffs, ['iA', 'iV', 'iP']);
+      this.lpufMeshes = this._puffMeshes(this.lpuf.g);
+    }
+    _puffMeshes(g) {
       g.setAttribute('position', new THREE.Float32BufferAttribute([-1, -1, 0, 1, -1, 0, 1, 1, 0, -1, 1, 0], 3));
       g.setIndex([0, 1, 2, 0, 2, 3]);
-      this.pufMeshes = this._meshes(
+      return this._meshes(
         g,
         `${this.haze.GLSL}
         ${COMMON}
         attribute vec4 iA; // место, время рождения
         attribute vec4 iV; // скорость, срок жизни
-        attribute vec4 iP; // r0, r1 (м), плотность, вид: дробь — случайное число, 1 — пыль
+        attribute vec4 iP; // r0, r1 (м), плотность, вид: дробь — случайное число, целая часть — флаги
+        // Флаги: 1 — пыль, 2 — приплюснутый вал у земли, 4 — подсвечен факелом снизу, 8 — дальнее пятно старта
         uniform float uH;
-        varying vec2 vQ; varying vec4 vR; varying vec3 vX, vY, vZ; varying float vGlow, vDust;
+        varying vec2 vQ; varying vec4 vR; varying vec3 vX, vY, vZ; varying float vGlow, vDust, vHot;
         void main() {
           float age = uClock - iA.w, t = age / iV.w;
           if (t < 0.0 || t >= 1.0) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }
+          float fl = floor(iP.w);
+          float dust = mod(fl, 2.0), squash = mod(floor(fl / 2.0), 2.0), hot = mod(floor(fl / 4.0), 2.0), far = step(8.0, fl);
           vec3 c = iA.xyz + iV.xyz * 1.6 * (1.0 - exp(-age / 1.6)) + drift(iA.xyz, age);
           vec3 to = cameraPosition - c;
           float dist = length(to), seed = fract(iP.w), km = c.y * 4.0;
           float r = mix(iP.x, iP.y, 1.0 - exp(-age / 5.0)) * (1.0 + 0.3 * t) * ${M};
+          // Издалека старт читается одним мягким пятном: не меньше ~5 пикселей и не больше 0,6% дистанции камеры
+          r = mix(r, min(max(r, dist * 0.0035), dist * 0.006), far);
           float px = r * uPx / max(dist, 1e-6);
           float a = iP.z * smoothstep(0.0, 0.04, age) * (1.0 - smoothstep(0.35, 1.0, t)) * passWeight(c.y) * airFade(c);
-          a *= smoothstep(1.0, 4.0, px) * (1.0 - smoothstep(0.3, 0.9, px / uH)) * (1.0 - smoothstep(20.0, 40.0, km));
+          a *= mix(smoothstep(1.0, 4.0, px), smoothstep(1.2, 6.0, dist), far) * (1.0 - smoothstep(0.3, 0.9, px / uH)) * (1.0 - smoothstep(20.0, 40.0, km));
           if (a < 0.006) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }
           float an = seed * 40.0 + (seed - 0.5) * age * 0.12;
           vQ = mat2(cos(an), sin(an), -sin(an), cos(an)) * position.xy;
@@ -262,15 +276,18 @@
           vY = vec3(viewMatrix[0][1], viewMatrix[1][1], viewMatrix[2][1]);
           vZ = to / dist;
           vR = vec4(position.xy, seed, a);
-          vDust = step(1.0, iP.w);
+          vDust = dust;
           vGlow = 0.5 * exp(-age / 0.1) * (1.0 - vDust);
-          vec4 mvPosition = viewMatrix * vec4(c + (vX * position.x + vY * position.y) * r, 1.0);
+          vHot = hot * exp(-age / 0.45); // подсветка факелом снизу гаснет за ~0,4–1,4 с
+          vec3 off = (vX * position.x + vY * position.y) * r;
+          off.y *= 1.0 - 0.6 * squash; // вал у земли приплюснут: сверху круглый, сбоку низкий
+          vec4 mvPosition = viewMatrix * vec4(c + off, 1.0);
           gl_Position = projectionMatrix * mvPosition;
           #include <logdepthbuf_vertex>
         }`,
         `${this.haze.GLSL}
         ${FRAG}
-        varying vec2 vQ; varying vec4 vR; varying vec3 vX, vY, vZ; varying float vGlow, vDust;
+        varying vec2 vQ; varying vec4 vR; varying vec3 vX, vY, vZ; varying float vGlow, vDust, vHot;
         void main() {
           #include <logdepthbuf_fragment>
           float d = length(vR.xy);
@@ -279,7 +296,8 @@
           float a = vR.w * smoothstep(0.0, 0.5, 1.0 - d - 0.55 * (1.0 - n));
           if (a < 0.01) discard;
           vec3 nrm = normalize(vX * vR.x + vY * vR.y + vZ * sqrt(1.0 - d * d) + (n - 0.5) * vec3(0.5, 1.1, 0.4));
-          gl_FragColor = vec4(smokeColor(nrm, n, vGlow, vDust) * a, a);
+          float glow = vGlow + vHot * (0.55 - 0.45 * vR.y) * (0.7 + 0.6 * n); // снизу теплее
+          gl_FragColor = vec4(smokeColor(nrm, n, glow, vDust) * a, a);
         }`,
         [13.95, 23.1]
       );
@@ -436,12 +454,63 @@
       ring.used = Math.max(ring.used, i + 1);
       return i;
     }
-    _puff(p, v, birth, life, r0, r1, alpha, dust) {
-      const i = this._next(this.puf);
-      this._put(this.puf, i, 'iA', p.x, p.y, p.z, birth);
-      this._put(this.puf, i, 'iV', v.x, v.y, v.z, life);
-      this._put(this.puf, i, 'iP', r0, r1, alpha, (dust ? 1 : 0) + rnd(0.01, 0.98));
+    // flags: 1 — пыль, 2 — вал у земли, 4 — подсвечен факелом, 8 — дальнее пятно (см. шейдер клубов)
+    _puff(p, v, birth, life, r0, r1, alpha, flags, ring = this.puf) {
+      const i = this._next(ring);
+      this._put(ring, i, 'iA', p.x, p.y, p.z, birth);
+      this._put(ring, i, 'iV', v.x, v.y, v.z, life);
+      this._put(ring, i, 'iP', r0, r1, alpha, (+flags || 0) + rnd(0.01, 0.98));
       this.lastDeath = Math.max(this.lastDeath, birth + life);
+    }
+    // Тёплое пятно света от факела на земле под точкой пуска: плоский квад, без источников света
+    _buildGlows() {
+      this.glw = this._ring(this.maxGlows, ['iA', 'iP']);
+      const g = this.glw.g;
+      g.setAttribute('position', new THREE.Float32BufferAttribute([-1, -1, 0, 1, -1, 0, 1, 1, 0, -1, 1, 0], 3));
+      g.setIndex([0, 1, 2, 0, 2, 3]);
+      const mat = new THREE.ShaderMaterial({
+        uniforms: { uClock: this.u.uClock },
+        vertexShader: `
+          #include <common>
+          #include <logdepthbuf_pars_vertex>
+          uniform float uClock;
+          attribute vec4 iA; // место, время рождения
+          attribute vec4 iP; // радиус (м), время свечения (с), яркость
+          varying vec2 vQ; varying float vK;
+          void main() {
+            float age = uClock - iA.w;
+            vK = iP.z * smoothstep(0.0, 0.05, age) * exp(-max(age, 0.0) / iP.y) * step(age, iP.y * 5.0);
+            if (vK < 0.004) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }
+            float r = iP.x * (1.0 + 0.35 * (1.0 - exp(-age / 0.6))) * ${M};
+            vQ = position.xy;
+            vec4 mvPosition = viewMatrix * vec4(iA.xyz + vec3(position.x, 0.0, position.y) * r, 1.0);
+            gl_Position = projectionMatrix * mvPosition;
+            #include <logdepthbuf_vertex>
+          }`,
+        fragmentShader: `
+          #include <common>
+          #include <logdepthbuf_pars_fragment>
+          varying vec2 vQ; varying float vK;
+          void main() {
+            #include <logdepthbuf_fragment>
+            float d = dot(vQ, vQ);
+            float k = vK * exp(-d * 3.2) * (1.0 - smoothstep(0.7, 1.0, d));
+            if (k < 0.002) discard;
+            gl_FragColor = vec4(mix(vec3(1.0, 0.42, 0.10), vec3(1.0, 0.82, 0.52), exp(-d * 9.0)) * k, 0.0);
+          }`,
+        transparent: true,
+        depthWrite: false,
+        blending: THREE.CustomBlending,
+        blendSrc: THREE.OneFactor,
+        blendDst: THREE.OneFactor
+      });
+      const mesh = new THREE.Mesh(g, mat);
+      mesh.frustumCulled = false;
+      mesh.renderOrder = 13.9;
+      mesh.visible = false;
+      mesh.raycast = () => {};
+      this.e.scene.add(mesh);
+      this.glwMesh = mesh;
     }
     _segment(i, a, b, st) {
       const K = st.K;
@@ -453,28 +522,88 @@
       this.lastDeath = Math.max(this.lastDeath, b.t + st.life);
     }
 
-    // Клубы у пусковой: у РСЗО с пылью, у тяжёлых ракет большое белое облако на 10–15 секунд
+    // Старт по слоям LAUNCH_PLUME_VFX_CONFIG (engine3d.js): вал газа по земле, клубы вокруг установки,
+    // кольцо пыли, тёплое пятно на земле и одно мягкое пятно для дальнего вида. Размеры в км, всё в своём пуле
     launch(kind, origin, dir) {
-      if (!KINDS[kind]) return;
-      const mlrs = kind === 'rocket';
-      const liquid = KINDS[kind].liquid;
-      const big = !mlrs && kind !== 'tamir';
-      const n = liquid ? 110 : big ? 30 : mlrs ? 22 : 12;
-      const size = liquid ? 2.5 : big ? 1 : mlrs ? 0.72 : 0.45;
+      const C = window.LAUNCH_PLUME_VFX_CONFIG;
+      const P = C && C.profiles[kind];
+      if (!P) return;
+      const U = window.KM_TO_UNITS; // единиц сцены на километр
+      const R = this.lpuf;
+      const now = this.clock;
+      const ground = this.e.getTerrainY(origin.x, origin.z);
+      const lift = C.groundLiftKm * U;
+      // Куда бьёт струя у земли: назад-вниз от направления пуска, по горизонтали
+      const back = this._t.set(-dir.x, 0, -dir.z);
+      const tilt = back.length();
+      if (tilt > 1e-4) back.multiplyScalar(1 / tilt);
       const v = new THREE.Vector3();
       const p = new THREE.Vector3();
-      for (let i = 0; i < n; i++) {
-        const an = Math.random() * Math.PI * 2;
-        const out = rnd(3, 15) * size;
-        v.set(Math.cos(an) * out, rnd(0.6, 5) * size, Math.sin(an) * out).multiplyScalar(M);
-        v.addScaledVector(dir, -rnd(0, 9) * size * M);
-        v.y = Math.max(v.y, 0.3 * M);
-        p.copy(origin).addScaledVector(dir, -rnd(0, 4) * M);
-        p.y = Math.max(p.y, this.e.getTerrainY(p.x, p.z) + 1.5 * M);
-        const dust = mlrs || liquid ? i % 2 === 0 : i % 5 === 0;
-        const late = liquid ? rnd(0, 3.5) : rnd(0, 0.5); // тяжёлая ракета уходит медленно, облако растёт несколько секунд
-        this._puff(p, v, this.clock + late, big ? rnd(10, 15) : rnd(6, 11), rnd(1.5, 3) * size, rnd(12, 24) * size, dust ? 0.5 : 0.7, dust);
+      const rr = (a) => rnd(a[0], a[1]);
+      const flow = (an, dist, k) => {
+        // По кругу, но при наклонном пуске (Iron Dome, РСЗО) большая часть струи уходит назад
+        let x = Math.cos(an);
+        let z = Math.sin(an);
+        if (P.backBias && tilt > 0.05 && Math.random() < P.backBias) {
+          const sp = rnd(-0.7, 0.7);
+          x = back.x * Math.cos(sp) - back.z * Math.sin(sp);
+          z = back.x * Math.sin(sp) + back.z * Math.cos(sp);
+          dist *= 1.35;
+        }
+        return v.set(x * dist, 0, z * dist).multiplyScalar(k);
+      };
+      // 1. Вал газа по земле: быстро растекается, тормозит (за 1,6 с проходит путь), сносится ветром
+      for (let i = 0; i < P.roll.count; i++) {
+        const an = (i / P.roll.count) * Math.PI * 2 + rnd(-0.3, 0.3);
+        const r1 = rr(P.roll.puffKm) * 1000;
+        flow(an, rr(P.roll.radiusKm) * Math.sqrt(rnd(0.12, 1)) * U, 1 / 1.6); // по всей площади, а не только по краю
+        v.y = rnd(0, 0.15) * P.roll.puffKm[0] * U;
+        p.set(origin.x + rnd(-0.3, 0.3) * r1 * 0.2 * U * 0.001, 0, origin.z + rnd(-0.3, 0.3) * r1 * 0.2 * U * 0.001);
+        p.y = Math.max(ground, this.e.getTerrainY(p.x, p.z)) + lift + r1 * 0.12 * U * 0.001;
+        const late = rnd(0, P.roll.lateSec || 0.25);
+        const flags = 2 | (Math.random() < P.dustShare ? 1 : 0) | (Math.random() < 0.6 ? 4 : 0);
+        this._puff(p, v, now + late, rr(P.roll.lifeSec), r1 * 0.6, r1, P.roll.alpha, flags, R);
       }
+      // 2. Облако вокруг самой установки: крупные клубы поднимаются с закруткой; установка тонет в них и проступает
+      for (let i = 0; i < P.engulf.count; i++) {
+        const an = Math.random() * Math.PI * 2;
+        const rad = rnd(0.1, 1) * P.engulf.spreadKm * U;
+        p.set(origin.x + Math.cos(an) * rad, 0, origin.z + Math.sin(an) * rad);
+        p.y = Math.max(ground, this.e.getTerrainY(p.x, p.z)) + lift + rnd(0, P.engulf.heightKm) * U;
+        const sw = rnd(0.4, 1) * P.engulf.swirlKm * U;
+        v.set(-Math.sin(an) * sw + Math.cos(an) * sw * 0.5, rnd(0.4, 1) * P.engulf.riseKm * U, Math.cos(an) * sw + Math.sin(an) * sw * 0.5).multiplyScalar(1 / 1.6);
+        const r1 = rr(P.engulf.puffKm) * 1000;
+        this._puff(p, v, now + rnd(0, 0.15), rr(P.engulf.lifeSec), r1 * 0.45, r1, P.engulf.alpha, 4 | (Math.random() < P.dustShare * 0.5 ? 1 : 0), R);
+      }
+      // Столб над площадкой: клубы встают вдоль оси пуска по мере подъёма ракеты и связывают облако со следом
+      const col = P.column;
+      for (let i = 0; i < col.count; i++) {
+        const k = (i + rnd(0, 1)) / col.count;
+        const h = k * col.heightKm * U;
+        p.copy(origin).addScaledVector(dir, h);
+        p.y = Math.max(p.y, ground + lift);
+        const r1 = (col.puffKm[0] + (col.puffKm[1] - col.puffKm[0]) * k) * 1000 * rnd(0.85, 1.15);
+        v.set(rnd(-1, 1), rnd(-0.2, 0.4), rnd(-1, 1)).multiplyScalar(r1 * 0.25 * U * 0.001);
+        this._puff(p, v, now + Math.sqrt(k) * col.sec, rr(col.lifeSec), r1 * 0.5, r1, col.alpha * (1 - 0.35 * k), k < 0.35 ? 4 : 0, R);
+      }
+      // 3. Кольцо пыли: тонкий быстрый песчаный обод по краю вала
+      for (let i = 0; i < P.dust.count; i++) {
+        const an = (i / P.dust.count) * Math.PI * 2 + rnd(-0.15, 0.15);
+        flow(an, P.dust.radiusKm * rnd(0.85, 1.1) * U, 1 / 1.6);
+        v.y = 0;
+        const r1 = rr(P.dust.puffKm) * 1000;
+        p.set(origin.x, 0, origin.z);
+        p.y = ground + lift + r1 * 0.1 * U * 0.001;
+        this._puff(p, v, now + rnd(0.05, 0.2), rr(P.dust.lifeSec), r1 * 0.3, r1, P.dust.alpha, 1 | 2, R);
+      }
+      // 4. Дальний вид: одно мягкое пятно, проявляется только издалека
+      p.set(origin.x, ground + lift, origin.z);
+      this._puff(p, v.set(0, 0, 0), now, P.far.lifeSec, P.far.radiusKm * 300, P.far.radiusKm * 1000, P.far.alpha, 8 | 2, R);
+      // 5. Тёплое пятно света на земле
+      const gi = this._next(this.glw);
+      this._put(this.glw, gi, 'iA', origin.x, ground + lift * 0.5, origin.z, now);
+      this._put(this.glw, gi, 'iP', P.glow.radiusKm * 1000, P.glow.sec, P.glow.intensity, 0);
+      this.lastDeath = Math.max(this.lastDeath, now + P.glow.sec * 5);
     }
 
     _state(o, kind, isThreat) {
@@ -495,8 +624,8 @@
       if (!st.isThreat) return this._d.copy(o.velDir).normalize();
       return this._d.copy(this.e._threatPosAt(o, Math.min(1, o.t + 0.002))).sub(pos).normalize();
     }
-    // Двигатель «Станнера»: разгон, пауза и финальный импульс до самой встречи, без среднего импульса
-    // перед встречей. Расписание общее со скоростью ракеты (_makeStunnerPlan в engine3d.js)
+    // Двигатель «Станнера»: разгон, пауза и финальный импульс до самой встречи, без среднего импульса.
+    // Расписание общее со скоростью ракеты (_makeStunnerPlan в engine3d.js)
     _pulse(st, el) {
       st.pulses = st.o.burnPlan.pulses;
       return st.pulses.find((p) => el >= p.from && el < p.to) || null;
@@ -518,7 +647,9 @@
         if (!p || !plume.visible) return null; // пауза между импульсами или между ускорителем и верхней ступенью
         if (second && !st.ignT) st.ignT = o.elapsedSim;
         const m = motors.find((x) => x.o.parent === plume);
-        return { m, k: clamp01(m.o.material.opacity / m.op), flash: second ? Math.exp(-(o.elapsedSim - (p.n ? p.from : st.ignT)) / 0.22) : 0 };
+        // Финальный участок разгорается плавно за 1,5 с, без вспышки повторного зажигания посреди полёта
+        const soft = p.n ? clamp01((o.elapsedSim - p.from) / 1.5) : 1;
+        return { m, k: clamp01(m.o.material.opacity / m.op) * soft * soft, flash: second && !p.n ? Math.exp(-(o.elapsedSim - st.ignT) / 0.22) : 0 };
       }
       if (!stages) return o.elapsedSim < o.boostSec ? { m: motors[0], k: 1 } : null;
       const second = !!o.stage1Sep && stages.stage2Plume.visible;
@@ -640,7 +771,7 @@
         v.x -= c.dx * 9 * M;
         v.y -= c.dy * 9 * M;
         v.z -= c.dz * 9 * M;
-        this._puff(this._p.set(c.x, c.y, c.z), v, c.t, st.life * rnd(0.55, 0.9), K.r0 * rnd(0.8, 1.2), K.r1 * rnd(0.8, 1.25), 0.62 * K.alpha, false);
+        this._puff(this._p.set(c.x, c.y, c.z), v, c.t, st.life * rnd(0.55, 0.9), K.r0 * rnd(0.8, 1.2), K.r1 * rnd(0.8, 1.25), 0.62 * K.alpha, 0);
       }
     }
 
@@ -707,13 +838,17 @@
       this._upload(F);
       this._upload(this.rib);
       this._upload(this.puf);
+      this._upload(this.lpuf);
+      this._upload(this.glw);
       const warm = this.warm > 0;
       if (warm) this.warm--;
       this.flmMeshes[0].visible = n > 0 || warm;
       const alive = this.clock < this.lastDeath;
       const camKm = cam.position.y / 0.25;
       const early = camKm > 6 || camKm < 3;
-      for (const [ring, list] of [[this.rib, this.ribMeshes], [this.puf, this.pufMeshes]]) {
+      this.glw.g.instanceCount = this.glw.used;
+      this.glwMesh.visible = (alive && this.glw.used > 0) || warm;
+      for (const [ring, list] of [[this.rib, this.ribMeshes], [this.puf, this.pufMeshes], [this.lpuf, this.lpufMeshes]]) {
         ring.g.instanceCount = ring.used;
         const on = alive && ring.used > 0;
         list[0].visible = (on && early) || warm;
@@ -725,13 +860,13 @@
       this.tracked = [];
       this.clock = 0;
       this.lastDeath = 0;
-      for (const r of [this.rib, this.puf, this.flm]) {
+      for (const r of [this.rib, this.puf, this.lpuf, this.glw, this.flm]) {
         r.head = r.used = 0;
         r.lo = Infinity;
         r.hi = -1;
         r.g.instanceCount = 0;
       }
-      [...this.ribMeshes, ...this.pufMeshes, ...this.flmMeshes].forEach((m) => (m.visible = false));
+      [...this.ribMeshes, ...this.pufMeshes, ...this.lpufMeshes, ...this.flmMeshes, this.glwMesh].forEach((m) => (m.visible = false));
     }
   }
 

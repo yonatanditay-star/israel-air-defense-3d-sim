@@ -6,6 +6,8 @@
     maxBoosters: 24,
     maxDebris: 96,
     maxParticles: 3000,
+    maxStreaks: 40,          // сплошных огненных лент одновременно
+    streakSec: 0.34,         // за сколько секунд полёта тянется лента
     stepSec: 0.1,            // наибольший подшаг физики
     kickBackMs: [2, 6],      // толчок назад вдоль оси, м/с
     kickSideMs: [0.2, 0.8],  // боковой толчок, м/с
@@ -44,6 +46,8 @@
       this._c = new THREE.Color();
       this._buildDebris();
       this._buildParticles();
+      this.streaks = [];
+      this.streaksUsed = 0;
       this.warm = 3; // первые кадры рисуем пустые буферы: шейдеры собираются заранее, а не в миг отделения
     }
 
@@ -323,22 +327,16 @@
     }
     // Рваный след: искры и плазма, за ними дым. Точки ложатся вдоль всего пройденного за шаг пути
     _trail(o, from, dt, heat, wide, left) {
+      const h = o.hist || (o.hist = [{ x: from.x, y: from.y, z: from.z, age: 0 }]);
+      for (const p of h) p.age += dt;
+      h.push({ x: o.pos.x, y: o.pos.y, z: o.pos.z, age: 0 });
+      while (h.length > 2 && (h[1].age > CFG.streakSec || h.length > 60)) h.shift();
       if (heat < 0.06) return;
       o.emit += dt * (14 + 46 * heat);
       const n = Math.min(12, Math.floor(o.emit));
       o.emit -= Math.floor(o.emit);
       const c = this._c;
-      // Плазма у самого корпуса летит почти с ним и медленно отстаёт: сплошной дрожащий хвост в сотню-другую метров
-      const near = Math.min(10, Math.ceil(dt * 160 * heat));
-      for (let i = 0; i < near; i++) {
-        const lag = Math.random();
-        const v = this._b.copy(o.vel).multiplyScalar(1 - 0.02 - 0.07 * lag);
-        v.x += rnd(-0.0012, 0.0012) * wide;
-        v.y += rnd(-0.0012, 0.0012) * wide;
-        v.z += rnd(-0.0012, 0.0012) * wide;
-        this._heatColor(clamp01(heat * rnd(0.7, 1.2)), c);
-        this._emit(o.pos, v, rnd(0.2, 0.55), 0.0032 * wide, 0.0012, c.r, c.g, c.b, 0.5 * heat * rnd(0.5, 1), 0, 1.5, left);
-      }
+      // Сплошной огненный хвост рисует лента (_drawStreaks), здесь только редкие мелкие искры и дым позади неё
       for (let i = 0; i < n; i++) {
         const k = Math.random();
         const p = this._a.copy(o.pos).lerp(from, k);
@@ -362,6 +360,8 @@
     update(simDt) {
       if (simDt > 0) {
         this.clock += simDt;
+        // Не больше ~50° за кадр: на большом ускорении видно быстрое вращение, а не хаотичные скачки
+        this.spinView = Math.min(1, 0.9 / (CFG.spinMaxRad * simDt));
         const steps = Math.min(120, Math.max(1, Math.ceil(simDt / CFG.stepSec)));
         const dt = simDt / steps;
         for (let s = 0; s < steps; s++) {
@@ -370,7 +370,6 @@
           if (this.debris.length) this._stepDebris(dt, left);
         }
         for (const b of this.boosters) b.fresh = false;
-        this._warheadGlow(simDt);
         for (const n of this.noses) {
           n.age += simDt;
           const k = clamp01(n.age / 3);
@@ -378,7 +377,6 @@
         }
         this.noses = this.noses.filter((n) => n.age < 3);
       }
-      this._draw();
     }
 
     _stepBoosters(dt, left) {
@@ -438,7 +436,7 @@
         b.axis.z += Math.sin(b.wob * 1.1 + 2) * 0.5 * k * dt;
         b.axis.normalize();
       }
-      b.m.mesh.quaternion.premultiply(this._q.setFromAxisAngle(b.axis, b.spin * dt));
+      b.m.mesh.quaternion.premultiply(this._q.setFromAxisAngle(b.axis, b.spin * dt * this.spinView));
     }
 
     _stepDebris(dt, left) {
@@ -460,25 +458,103 @@
       if (dead) this.debris = this.debris.filter((d) => !d.dead);
     }
 
-    // Тонкое свечение на носу и короткий ионный хвост боевой части выше 30 км; ниже работает прежний плазменный след
-    _warheadGlow(simDt) {
-      for (const t of this.e.threats) {
-        if (!t.alive || !t.stageSeparated || t.t < 0.5 || !t.currentPos) continue;
-        const alt = t.currentPos.y / this.km;
-        if (alt < 28 || alt > 70) continue;
-        const k = clamp01((70 - alt) / 25) * clamp01((alt - 28) / 6) * clamp01((t.currentSpeedKmS - 0.8) / 1.5);
-        if (k < 0.03) continue;
-        t._rvEmit = (t._rvEmit || 0) + Math.min(simDt, 0.5) * 40;
-        const n = Math.min(10, Math.floor(t._rvEmit));
-        t._rvEmit -= Math.floor(t._rvEmit);
-        const v = this._pathVel(t, t.currentPos, this._b);
-        const span = Math.min(simDt, 0.5);
-        for (let i = 0; i < n; i++) {
-          const back = Math.random() * span;
-          this._a.copy(t.currentPos).addScaledVector(v, -back);
-          this._emit(this._a, { x: v.x * 0.55, y: v.y * 0.55, z: v.z * 0.55 }, 0.35, 0.0016, 0.0004, 1, 0.72, 0.5, 0.5 * k, 0, 1.6, back);
+    // ---------- Огненные ленты: сплошной хвост, повёрнутый к камере, без отдельных искр ----------
+    _streak() {
+      if (this.streaksUsed >= CFG.maxStreaks) return null;
+      const i = this.streaksUsed++;
+      return this.streaks[i] || (this.streaks[i] = this.e._makeRibbonLayer(24, this.e.reentryRibbonTex, THREE.AdditiveBlending, 21));
+    }
+    // Издалека лента не тоньше 1,3 пикселя, но во столько же раз бледнее: не мерцает и не слепит
+    _fitWidth(half, pos) {
+      const cam = this.e.camera;
+      const perPx = (2 * Math.tan((cam.fov * Math.PI) / 360) * cam.position.distanceTo(pos)) / this.e.renderer.domElement.height;
+      const w = Math.max(half, perPx * 0.65);
+      return { w, dim: Math.pow(half / w, 0.6) };
+    }
+    // Точка на записанном пути тела: f = 0 хвост, 1 само тело
+    _histAt(h, f) {
+      const oldest = Math.min(CFG.streakSec, h[0].age);
+      const age = oldest * (1 - f);
+      let i = h.length - 1;
+      while (i > 0 && h[i - 1].age < age) i--;
+      if (i === 0) return new THREE.Vector3(h[0].x, h[0].y, h[0].z);
+      const a = h[i - 1];
+      const b = h[i];
+      const k = clamp01((a.age - age) / Math.max(1e-6, a.age - b.age));
+      return new THREE.Vector3(a.x + (b.x - a.x) * k, a.y + (b.y - a.y) * k, a.z + (b.z - a.z) * k);
+    }
+    _bodyStreak(o, heat, half) {
+      if (heat < 0.08 || !o.hist || o.hist.length < 2) return;
+      const s = this._streak();
+      if (!s) return;
+      const pts = [];
+      for (let i = 0; i < 24; i++) pts.push(this._histAt(o.hist, 1 - Math.pow(1 - i / 23, 2.1)));
+      const { w, dim } = this._fitWidth(half * (0.6 + 0.5 * heat), o.pos);
+      const c = this._c;
+      this.e._fillSmoothRibbon(
+        s,
+        pts,
+        this.e.camera.position,
+        (u) => w * (0.25 + 1.3 * Math.pow(Math.sin(Math.min(1, u * 0.96) * Math.PI * 0.86), 0.8)),
+        (u) => {
+          this._heatColor(clamp01(heat * (0.35 + 0.85 * u)), c);
+          return [c.r, c.g, c.b];
         }
+      );
+      s.mat.opacity = Math.min(0.95, 1.25 * heat) * dim;
+      s.mesh.visible = true;
+    }
+
+    // Боевая часть на 70–30 км: разгорающаяся плазма, которая ниже 30 км без шва переходит в прежний плазменный след.
+    // Прежний след не тронут: здесь лишь добавка, и к 20 км она сходит на нет
+    _warheadStreak(t) {
+      if (!t.alive || !t.stageSeparated || t.t < 0.5 || !t.currentPos) return;
+      const alt = t.currentPos.y / this.km;
+      if (alt > 70 || alt < 20) return;
+      const ease = (x) => x * x * (3 - 2 * x);
+      const k = ease(clamp01((70 - alt) / 38)) * ease(clamp01((alt - 20) / 10)) * clamp01((t.currentSpeedKmS - 0.8) / 1.2);
+      const camKm = this.e.camera.position.distanceTo(t.currentPos) / this.km;
+      const vis = k * Math.pow(clamp01((150 - camKm) / 100), 1.45);
+      if (vis < 0.004) return;
+      const shahab = t.modelType === 'ballistic';
+
+      // Обтекание носа — та же коническая оболочка, что и у прежнего эффекта
+      const fx = t.mesh && t.mesh.userData ? t.mesh.userData.reentryFX : null;
+      if (fx) {
+        fx.bowMat.opacity = (fx.group.visible ? fx.bowMat.opacity : 0) + 0.55 * vis;
+        fx.group.visible = true;
       }
+      const s = this._streak();
+      if (!s) return;
+      const e = this.e;
+      const speed = Math.max(1e-5, this._pathVel(t, t.currentPos, this._b).length());
+      const fwd = this._a.copy(this._b).normalize();
+      const tPerUnit = this._pathRate(t, t.currentPos) / speed;
+      const len = (shahab ? 0.3 : 0.2) * (0.25 + 0.75 * k);
+      const pts = [];
+      for (let i = 0; i < 23; i++) {
+        const back = len * Math.pow(1 - i / 23, 2.1); // к корпусу точки гуще: свечение начинается у самого носа
+        pts.push(e._threatPosAt(t, Math.max(0.5, t.t - back * tPerUnit)));
+      }
+      pts.push(t.currentPos.clone().addScaledVector(fwd, shahab ? 0.00078 : 0.00115));
+      const { w, dim } = this._fitWidth(shahab ? 0.0004 : 0.00033, t.currentPos);
+      e._fillSmoothRibbon(
+        s,
+        pts,
+        e.camera.position,
+        (u) => w * (0.3 + 1.3 * Math.pow(Math.sin(u * Math.PI * 0.82), 0.75)),
+        // Разреженный воздух светится розовато-оранжевым, у носа светлее
+        (u) => [0.8 + 0.2 * u, 0.2 + 0.52 * Math.pow(u, 1.4), 0.12 + 0.36 * Math.pow(u, 1.8)]
+      );
+      s.mat.opacity = 0.5 * vis * dim;
+      s.mesh.visible = true;
+    }
+    _drawStreaks() {
+      this.streaksUsed = 0;
+      for (const b of this.boosters) this._bodyStreak(b, b.heat, 0.00075);
+      for (const d of this.debris) this._bodyStreak(d, d.glow || 0, 0.0003 + d.size * 0.6);
+      for (const t of this.e.threats) this._warheadStreak(t);
+      for (let i = this.streaksUsed; i < this.streaks.length; i++) this.streaks[i].mesh.visible = false;
     }
 
     // ---------- Для камеры слежения ----------
@@ -502,8 +578,10 @@
     }
 
     // ---------- Кадр ----------
-    _draw() {
+    // Вызывается, когда камера уже стоит на месте этого кадра: на ×50–×100 за кадр пролетаются километры
+    draw() {
       const cam = this.e.camera;
+      this._drawStreaks();
       if (this.warm > 0) {
         this.warm--;
         this.points.visible = this.debrisMesh.visible = true;
@@ -565,6 +643,7 @@
       this._resetParticles();
       this.debrisMesh.count = 0;
       this.debrisMesh.visible = false;
+      this.streaks.forEach((s) => (s.mesh.visible = false));
     }
   }
 

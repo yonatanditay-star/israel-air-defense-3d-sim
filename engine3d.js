@@ -12093,6 +12093,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
 
       this.camera.position.set(camX, camY, camZ);
       this.camera.lookAt(targetX, lookY, targetZ);
+      this.spentStages.draw();
 
       // Обновляем центр сферической оболочки атмосферы 1:1 под текущую область обзора камеры
       if (this.atmosphereMesh && this.atmosphereUniforms && this.showAtmosphere) {

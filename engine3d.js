@@ -112,6 +112,8 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
         .replace('#include <common>', '#include <common>' + HAZE_FRAGMENT_PARS)
         .replace('#include <fog_fragment>', `#include <fog_fragment>
   gl_FragColor.a *= hazeEdge(uHazeCamAltKm, (uHazeCamPos.y - vHazeWorld.y) / max(distance(vHazeWorld, uHazeCamPos), 1e-4));
+  // Линии лежат чуть выше земли: с уровня земли они висели бы в небе над горизонтом
+  gl_FragColor.a *= mix(smoothstep(-0.0005, 0.002, (uHazeCamPos.y - vHazeWorld.y) / max(distance(vHazeWorld, uHazeCamPos), 1e-4)), 1.0, smoothstep(0.1, 0.6, uHazeCamAltKm));
   if (uHazeOn > 0.5) {
     vec3 hzRay = vHazeWorld - uHazeCamPos;
     gl_FragColor.a *= 1.0 - hazeAmount(hzRay, max(vHazeWorld.y, 0.0) * 2.7586, length(hzRay) * 4.0);
@@ -119,6 +121,25 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
   }`);
     };
     mat.customProgramCacheKey = () => 'line_haze';
+    return mat;
+  }
+  // Каркас и оболочка купола у самого горизонта видны с ребра и сжимались в цветную мерцающую черту поперёк неба.
+  // Гасим их у линии горизонта; с большой высоты купол виден целиком
+  function fadeDomeAtHorizon(mat) {
+    mat.onBeforeCompile = (shader) => {
+      Object.assign(shader.uniforms, HAZE_UNIFORMS);
+      shader.vertexShader = shader.vertexShader
+        .replace('#include <common>', '#include <common>' + HAZE_VERTEX_PARS)
+        .replace('#include <project_vertex>', '#include <project_vertex>' + HAZE_VERTEX);
+      shader.fragmentShader = shader.fragmentShader
+        .replace('#include <common>', '#include <common>' + HAZE_FRAGMENT_PARS)
+        .replace('#include <fog_fragment>', `#include <fog_fragment>
+  vec3 hzRay = vHazeWorld - uHazeCamPos;
+  float hzLen = max(length(hzRay), 1e-4);
+  float hzFar = smoothstep(6.0, 20.0, hzLen) * (1.0 - smoothstep(60.0, 150.0, uHazeCamAltKm));
+  gl_FragColor.a *= 1.0 - hzFar * (1.0 - smoothstep(0.03, 0.20, abs(hzRay.y) / hzLen));`);
+    };
+    mat.customProgramCacheKey = () => 'dome_haze';
     return mat;
   }
   const HAZE_FRAGMENT = `
@@ -3668,7 +3689,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
         side: THREE.DoubleSide,
         depthWrite: false
       });
-      const shell = new THREE.Mesh(shellGeo, shellMat);
+      const shell = new THREE.Mesh(shellGeo, fadeDomeAtHorizon(shellMat));
       shell.scale.set(R, H, R);
       group.add(shell);
 
@@ -3681,7 +3702,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
         opacity: 0.28,
         depthWrite: false
       });
-      const wire = new THREE.Mesh(wireGeo, wireMat);
+      const wire = new THREE.Mesh(wireGeo, fadeDomeAtHorizon(wireMat));
       wire.scale.set(R, H, R);
       group.add(wire);
 
@@ -3701,7 +3722,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
         transparent: true,
         opacity: 0.85
       });
-      const baseRing = new THREE.Line(ringGeo, ringMat);
+      const baseRing = new THREE.Line(ringGeo, fadeLineInHaze(ringMat));
       group.add(baseRing);
 
       // 4. Компактная подпись над вершиной купола (максимальная высота)
@@ -4503,14 +4524,14 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       const discGeo = new THREE.RingGeometry(Math.max(0.01, minR), maxR, 96, this.showTerrain3D ? 10 : 1);
       discGeo.rotateX(-Math.PI / 2);
       drapeGeo(discGeo, 0);
-      const discMat = new THREE.MeshBasicMaterial({
+      const discMat = fadeLineInHaze(new THREE.MeshBasicMaterial({
         color: colorHex,
         transparent: true,
         opacity: 0.12,
         side: THREE.DoubleSide,
         depthWrite: false,
         depthTest: !!this.showTerrain3D
-      });
+      }));
       const disc = new THREE.Mesh(discGeo, discMat);
       disc.renderOrder = 17;
       group.add(disc);
@@ -4526,7 +4547,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       }
       const outerLine = new THREE.Line(
         new THREE.BufferGeometry().setFromPoints(outerPts),
-        new THREE.LineBasicMaterial({ color: colorHex, transparent: true, opacity: 0.9, depthTest: !!this.showTerrain3D })
+        fadeLineInHaze(new THREE.LineBasicMaterial({ color: colorHex, transparent: true, opacity: 0.9, depthTest: !!this.showTerrain3D }))
       );
       outerLine.frustumCulled = false;
       outerLine.renderOrder = 18;
@@ -4539,14 +4560,14 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
         drapeGeo(deadGeo, 0.002);
         const deadDisc = new THREE.Mesh(
           deadGeo,
-          new THREE.MeshBasicMaterial({
+          fadeLineInHaze(new THREE.MeshBasicMaterial({
             color: 0xef4444,
             transparent: true,
             opacity: 0.14,
             side: THREE.DoubleSide,
             depthWrite: false,
             depthTest: !!this.showTerrain3D
-          })
+          }))
         );
         deadDisc.renderOrder = 17;
         group.add(deadDisc);
@@ -4561,7 +4582,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
         }
         const innerLine = new THREE.Line(
           new THREE.BufferGeometry().setFromPoints(innerPts),
-          new THREE.LineBasicMaterial({ color: 0xf87171, transparent: true, opacity: 0.85, depthTest: !!this.showTerrain3D })
+          fadeLineInHaze(new THREE.LineBasicMaterial({ color: 0xf87171, transparent: true, opacity: 0.85, depthTest: !!this.showTerrain3D }))
         );
         innerLine.frustumCulled = false;
         innerLine.renderOrder = 18;

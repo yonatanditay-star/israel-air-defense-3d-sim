@@ -438,6 +438,25 @@
       if (!st.isThreat) return this._d.copy(o.velDir).normalize();
       return this._d.copy(this.e._threatPosAt(o, Math.min(1, o.t + 0.002))).sub(pos).normalize();
     }
+    // Трёхимпульсный двигатель «Станнера»: разгон, пауза, короткий импульс в середине пути, пауза и последний импульс
+    // перед встречей. Только вид: расчётное время встречи берётся из уже готового решения, полёт не меняется
+    _pulse(st, el) {
+      const o = st.o;
+      if (!st.pulses) {
+        const D = o.duration;
+        const end1 = Math.min(o.boostSec, D * 0.45);
+        const from3 = D - Math.max(1.5, Math.min(4, D * 0.14));
+        const gap = from3 - end1;
+        st.pulses = [{ n: 0, from: 0, to: end1 }];
+        if (gap > 7) {
+          const len = Math.min(5, gap * 0.3);
+          const from = end1 + (gap - len) / 2;
+          st.pulses.push({ n: 1, from, to: from + len });
+        }
+        st.pulses.push({ n: 2, from: from3, to: Infinity });
+      }
+      return st.pulses.find((p) => el >= p.from && el < p.to) || null;
+    }
     // Горит ли двигатель и какой: { m — его конус, k — яркость } или null
     _motor(st) {
       const { o, K } = st;
@@ -446,6 +465,10 @@
       if (!motors || !motors.length) return null;
       if (st.kind === 'rocket') return o.elapsedSim < K.burn ? { m: motors[0], k: 1 } : null;
       const stages = ud.arrow2Stages || ud.arrow3Stages;
+      if (st.kind === 'stunner') {
+        const p = this._pulse(st, o.elapsedSim);
+        return p ? { m: motors[0], k: 1, flash: p.n ? Math.exp(-(o.elapsedSim - p.from) / 0.22) : 0 } : null;
+      }
       if (!stages) return o.elapsedSim < o.boostSec ? { m: motors[0], k: 1 } : null;
       const second = !!o.stage1Sep && stages.stage2Plume.visible;
       const plume = second ? stages.stage2Plume : stages.stage1Plume;
@@ -498,7 +521,8 @@
       // Двигатель погас внутри шага: дым только до этого мгновения
       let end = 1;
       if (!st.on && K.burn >= 0) {
-        const stop = st.kind === 'rocket' ? K.burn : o.boostSec;
+        const ended = st.pulses && st.pulses.find((p) => p.to > el - dt && p.to < el);
+        const stop = st.pulses ? (ended ? ended.to : -1) : st.kind === 'rocket' ? K.burn : o.boostSec;
         if (stop > el - dt && stop < el) end = (stop - (el - dt)) / dt;
       }
       if (L < 1e-9) return;
@@ -596,9 +620,10 @@
         const p = this._p.set(0, -mo.m.h / 2, 0).applyMatrix4(o.matrixWorld);
         const d = this._d.set(0, 1, 0).transformDirection(o.matrixWorld);
         const vac = clamp01((pos.y / 0.25 - 12) / 50);
-        this._put(F, n, 'iA', p.x, p.y, p.z, mo.k * (1 - 0.45 * vac));
+        const fl = mo.flash || 0; // вспышка повторного запуска
+        this._put(F, n, 'iA', p.x, p.y, p.z, mo.k * (1 - 0.45 * vac) * (1 + 0.6 * fl));
         this._put(F, n, 'iB', d.x, d.y, d.z, st.seed);
-        this._put(F, n, 'iP', mo.m.h * s * 1.35 * (1 + 0.5 * vac), mo.m.r * s * 1.5 * (1 + 2.2 * vac), vac, 0);
+        this._put(F, n, 'iP', mo.m.h * s * 1.35 * (1 + 0.5 * vac) * (1 + 0.3 * fl), mo.m.r * s * 1.5 * (1 + 2.2 * vac) * (1 + 1.6 * fl), vac, 0);
         n++;
       }
       F.g.instanceCount = n;

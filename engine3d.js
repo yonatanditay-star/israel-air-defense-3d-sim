@@ -555,6 +555,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
 
       this.simGroup = new THREE.Group();
       this.spentStages = new window.SpentStageManager(this);
+      this.solidPlume = new window.SolidPlumeManager(this, { U: HAZE_UNIFORMS, GLSL: HAZE_COLOR_GLSL }); // факел и дым твердотопливных ракет (solid-plume.js)
       this.scene.add(this.simGroup);
 
       // Отдельная группа для всех шлейфов (сохраняются на карте и после перехвата, управляются кнопкой «Шлейфы»)
@@ -2240,7 +2241,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
     }
 
     // Реалистичная объёмная вспышка старта, выхлоп и клубы дыма у пускового контейнера (масштаб 1:10 под реальные дула)
-    _spawnLaunchFX(origin, dir) {
+    _spawnLaunchFX(origin, dir, solidKind = null) {
       const k = 0.12;
       // 1. Яркое бело-горячее ядро вспышки (быстро вспыхивает и гаснет)
       this._spawnParticle(origin, dir.clone().multiplyScalar(0.015 * k), 0xffffff, 0.015 * k, 0.075 * k, 0.28, true, 1.0);
@@ -2264,6 +2265,11 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
           true,
           0.9
         );
+      }
+
+      if (solidKind) {
+        this.solidPlume.launch(solidKind, origin, dir); // у твердотопливных свой, долгий дым
+        return;
       }
 
       // 3. Объёмные клубы светло-серого дыма, выходящие из контейнера и рассеивающиеся
@@ -8972,6 +8978,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
         child.renderOrder = 20;
       });
       group.renderOrder = 20;
+      this.solidPlume.prepare(modelType, group);
 
       return group;
     }
@@ -9862,7 +9869,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       }
 
       if (mlrsLauncher) {
-        this._spawnLaunchFX(mlrsSpawn, mlrsLauncher.launchDir);
+        this._spawnLaunchFX(mlrsSpawn, mlrsLauncher.launchDir, 'rocket');
         if (focusOnLauncher && this.autoFlyToLauncher) {
           this._focusOnLauncher(mlrsLauncher, true);
         }
@@ -10642,6 +10649,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
         p.sprite.material.dispose();
       });
       this.spentStages.clear();
+      this.solidPlume.clear();
       this._clearGroup(this.trailsGroup);
       this.threats = [];
       this.interceptors = [];
@@ -10812,7 +10820,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       const dir = sys.launchDir ? sys.launchDir.clone() : new THREE.Vector3(0, 1, 0);
 
       // Объёмная реалистичная вспышка, искры и клубы дыма из конкретного пускового дула
-      this._spawnLaunchFX(launchOrigin, dir);
+      this._spawnLaunchFX(launchOrigin, dir, { 'iron-dome': 'tamir', 'davids-sling': 'stunner', 'arrow-2': 'arrow2', 'arrow-3': 'arrow3' }[sid]);
       if (sid === 'arrow-3' || sid === 'arrow-2') {
         this._playBallisticIgnitionSound(launchOrigin);
       } else if (sid === 'davids-sling') {
@@ -10846,6 +10854,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
         pos: launchOrigin.clone(),
         velDir: dir.clone(),
         launchDir: dir,
+        launchPos: launchOrigin.clone(),
         fixedScale,
         targetPos: interceptPos,
         pipMarker: null,
@@ -11794,6 +11803,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
         }
         this._updateTrailLine(ic, pos, icCamDist, 0.045);
       }
+      this.solidPlume.update(simDt);
       this.interceptors = this.interceptors.filter((i) => i.alive);
 
       // 2. Теперь ставим камеру строго по свежей позиции цели, перехватчика или кинематографичной смотровой точки сбоку!
@@ -11885,6 +11895,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       this.camera.position.set(camX, camY, camZ);
       this.camera.lookAt(targetX, lookY, targetZ);
       this.spentStages.draw();
+      this.solidPlume.draw();
 
       // Обновляем центр сферической оболочки атмосферы 1:1 под текущую область обзора камеры
       if (this.atmosphereMesh && this.atmosphereUniforms && this.showAtmosphere) {

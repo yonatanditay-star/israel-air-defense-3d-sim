@@ -1,0 +1,635 @@
+// Факел и дым твердотопливных двигателей: РСЗО, «Тамир», «Станнер», «Хец-2», «Хец-3».
+// Модуль только читает положение ракет и время работы двигателя, на полёт не влияет.
+// Дым хранится в двух кольцевых буферах (лента и клубы); его рост, ветер и растворение считает видеокарта.
+(function () {
+  const THREE = window.THREE;
+  const M = 0.00025; // метр в единицах сцены
+  const clamp01 = (x) => Math.max(0, Math.min(1, x));
+  const rnd = (a, b) => a + Math.random() * (b - a);
+
+  // r0/r1 — радиус следа у сопла и у старого дыма, м; seg — длина отрезка ленты, м; gap — шаг клубов, м;
+  // tail — где кончается сопло (в единицах модели); burn — время работы двигателя, с (0 — конец разгона из расчёта, -1 — до отделения)
+  const KINDS = {
+    rocket: { r0: 3.2, r1: 22, seg: 40, gap: 9, life: [34, 44], alpha: 0.82, rag: 1, small: 1, tail: 1.4, burn: 5 },
+    tamir: { r0: 1.6, r1: 10, seg: 30, gap: 8, life: [30, 40], alpha: 0.8, rag: 0.6, small: 1, tail: 1.9, burn: 0 },
+    stunner: { r0: 3, r1: 24, seg: 55, gap: 15, life: [42, 55], alpha: 0.85, rag: 0.85, small: 0, tail: 2, burn: 0 },
+    arrow2: { r0: 4, r1: 34, seg: 80, gap: 24, life: [48, 60], alpha: 0.88, rag: 0.9, small: 0, tail: 2.3, burn: 0 },
+    arrow3: { r0: 4.4, r1: 38, seg: 80, gap: 26, life: [48, 60], alpha: 0.9, rag: 0.9, small: 0, tail: 2.2, burn: -1 }
+  };
+  const SYS = { 'iron-dome': 'tamir', 'davids-sling': 'stunner', 'arrow-2': 'arrow2', 'arrow-3': 'arrow3' };
+
+  // Общая для ленты и клубов часть: ветер, дымка, облака
+  const COMMON = `
+    #include <common>
+    #include <logdepthbuf_pars_vertex>
+    uniform float uClock, uPx, uPass, uHazeOn;
+    varying float vHaze; varying vec3 vRay;
+    vec3 drift(vec3 p, float age) {
+      float a = max(age, 0.0), km = p.y * 4.0;
+      float w = (5.0 + min(km, 14.0) * 1.3) * ${M};
+      vec3 q = vec3(sin(p.y * 210.0 + p.x * 90.0), 0.35 * sin(p.x * 170.0 + p.z * 130.0), cos(p.y * 170.0 + p.z * 80.0));
+      return vec3(w, 0.0, w * 0.25) * a + q * (1.0 - exp(-a / 14.0)) * 22.0 * ${M};
+    }
+    // С высоты низкий дым рисуется до облаков (они его закрывают), остальной — после них; снизу наоборот
+    float passWeight(float y) {
+      float km = y * 4.0, cam = cameraPosition.y * 4.0;
+      float under = max((1.0 - smoothstep(4.5, 8.0, km)) * smoothstep(6.0, 10.0, cam), smoothstep(6.0, 9.0, km) * (1.0 - smoothstep(1.5, 3.0, cam)));
+      return mix(1.0 - under, under, uPass);
+    }
+    float airFade(vec3 c) {
+      vec3 to = cameraPosition - c;
+      vRay = -to;
+      float dist = length(to), d = dist * 4.0;
+      float h0 = max(c.y, 0.0) * 4.0, h1 = max(cameraPosition.y, 0.0) * 4.0, dh = h1 - h0;
+      float mie = abs(dh) < 0.05 ? exp(-h0 / 2.5) : 2.5 * (exp(-h0 / 2.5) - exp(-h1 / 2.5)) / dh;
+      float ray = abs(dh) < 0.05 ? exp(-h0 / 8.0) : 8.0 * (exp(-h0 / 8.0) - exp(-h1 / 8.0)) / dh;
+      float el = max(to.y, 0.0) / dist;
+      vHaze = (1.0 - exp(-d * (mie * 0.0147 + ray * 0.0041) * (1.0 - 0.65 * hazeOrbit(h1))) * (1.0 - hazeLimit(d * 0.7, h1, el))) * smoothstep(1.0, 8.0, d) * uHazeOn;
+      return 1.0 - smoothstep(0.8, 1.0, vHaze) * (1.0 - smoothstep(5.0, 20.0, h1));
+    }`;
+  const FRAG = `
+    #include <common>
+    #include <logdepthbuf_pars_fragment>
+    uniform sampler2D uNoise; uniform vec3 uHazeSunDir;
+    varying float vHaze; varying vec3 vRay;
+    // Дым белый с серо-голубой тенью, у самого сопла чуть подсвечен факелом
+    vec3 smokeColor(vec3 n, float tex, float glow, float dust) {
+      float lit = clamp(dot(n, uHazeSunDir) * 0.55 + 0.52, 0.0, 1.0) * (0.72 + 0.42 * tex);
+      vec3 c = mix(vec3(0.56, 0.61, 0.70), vec3(1.0, 0.99, 0.965), smoothstep(0.12, 0.82, lit));
+      c = mix(c, c * vec3(0.80, 0.68, 0.53), dust);
+      c += vec3(1.0, 0.52, 0.16) * glow * 0.3 * (0.6 + 0.6 * tex);
+      return mix(c, hazeAirColor(vRay, uHazeSunDir), vHaze);
+    }`;
+
+  class SolidPlumeManager {
+    constructor(engine, haze) {
+      this.e = engine;
+      this.haze = haze;
+      this.clock = 0;
+      this.lastDeath = 0;
+      this.tracked = [];
+      const small = !!engine.touchUi;
+      this.maxSegs = small ? 3500 : 9000;
+      this.maxPuffs = small ? 2500 : 8000;
+      this.maxFlames = 64;
+      this.u = {
+        uClock: { value: 0 },
+        uPx: { value: 1000 },
+        uH: { value: 1000 },
+        uNoise: { value: this._noise() },
+        uHazeOn: haze.U.uHazeOn,
+        uHazeSunDir: haze.U.uHazeSunDir
+      };
+      this._p = new THREE.Vector3();
+      this._d = new THREE.Vector3();
+      this._t = new THREE.Vector3();
+      this._buildRibbon();
+      this._buildPuffs();
+      this._buildFlames();
+      this.warm = 3; // первые кадры собирают шейдеры заранее, а не в миг пуска
+    }
+
+    // Бесшовная карта клубов: четыре слоя плавного шума
+    _noise() {
+      const N = 128;
+      const out = new Float32Array(N * N);
+      const s = (v) => v * v * (3 - 2 * v);
+      let amp = 1;
+      let sum = 0;
+      for (const cells of [4, 8, 16, 32]) {
+        const g = Array.from({ length: cells * cells }, () => Math.random());
+        for (let y = 0; y < N; y++) {
+          for (let x = 0; x < N; x++) {
+            const fx = (x / N) * cells;
+            const fy = (y / N) * cells;
+            const x0 = fx | 0;
+            const y0 = fy | 0;
+            const kx = s(fx - x0);
+            const ky = s(fy - y0);
+            const at = (i, j) => g[((j + y0) % cells) * cells + ((i + x0) % cells)];
+            out[y * N + x] += amp * ((at(0, 0) * (1 - kx) + at(1, 0) * kx) * (1 - ky) + (at(0, 1) * (1 - kx) + at(1, 1) * kx) * ky);
+          }
+        }
+        sum += amp;
+        amp *= 0.55;
+      }
+      const data = new Uint8Array(N * N * 4);
+      for (let i = 0; i < N * N; i++) {
+        const v = clamp01((out[i] / sum - 0.5) * 1.7 + 0.5) * 255;
+        data[i * 4] = data[i * 4 + 1] = data[i * 4 + 2] = v;
+        data[i * 4 + 3] = 255;
+      }
+      const t = new THREE.DataTexture(data, N, N, THREE.RGBAFormat);
+      t.wrapS = t.wrapT = THREE.RepeatWrapping;
+      t.magFilter = THREE.LinearFilter;
+      t.minFilter = THREE.LinearMipmapLinearFilter;
+      t.generateMipmaps = true;
+      t.needsUpdate = true;
+      return t;
+    }
+    _ring(max, names) {
+      const g = new THREE.InstancedBufferGeometry();
+      const a = {};
+      for (const n of names) {
+        a[n] = new THREE.InstancedBufferAttribute(new Float32Array(max * 4), 4);
+        a[n].setUsage(THREE.DynamicDrawUsage);
+        g.setAttribute(n, a[n]);
+      }
+      g.instanceCount = 0;
+      return { g, a, max, head: 0, used: 0, lo: Infinity, hi: -1 };
+    }
+    _meshes(geo, vertexShader, fragmentShader, orders) {
+      return orders.map((order, i) => {
+        const mat = new THREE.ShaderMaterial({
+          uniforms: { ...this.u, uPass: { value: orders.length > 1 && i === 0 ? 1 : 0 } },
+          vertexShader,
+          fragmentShader,
+          transparent: true,
+          depthWrite: false,
+          side: THREE.DoubleSide,
+          blending: THREE.CustomBlending,
+          blendSrc: THREE.OneFactor,
+          blendDst: THREE.OneMinusSrcAlphaFactor
+        });
+        const mesh = new THREE.Mesh(geo, mat);
+        mesh.frustumCulled = false;
+        mesh.renderOrder = order;
+        mesh.visible = false;
+        mesh.raycast = () => {};
+        this.e.scene.add(mesh);
+        return mesh;
+      });
+    }
+    _buildRibbon() {
+      this.rib = this._ring(this.maxSegs, ['iA', 'iB', 'iTA', 'iTB', 'iP']);
+      const g = this.rib.g;
+      g.setAttribute('position', new THREE.Float32BufferAttribute([0, -1, 0, 1, -1, 0, 1, 1, 0, 0, 1, 0], 3));
+      g.setIndex([0, 1, 2, 0, 2, 3]);
+      this.ribMeshes = this._meshes(
+        g,
+        `${this.haze.GLSL}
+        ${COMMON}
+        attribute vec4 iA, iB;   // концы отрезка и время рождения
+        attribute vec4 iTA, iTB; // направление пути, расстояние вдоль следа (м)
+        attribute vec4 iP;       // r0, r1 (м), срок жизни (со знаком минус — малая ракета), плотность + рваность
+        varying vec3 vSide, vView; varying vec4 vS; varying float vA, vRag;
+        void main() {
+          vec4 P = mix(iA, iB, position.x);
+          vec4 T = mix(iTA, iTB, position.x);
+          float life = abs(iP.z), age = uClock - P.w, t = clamp(age / life, 0.0, 1.0);
+          vec3 c = P.xyz + drift(P.xyz, age);
+          float km = P.y * 4.0;
+          vec3 to = cameraPosition - c;
+          float dist = length(to);
+          float a = floor(iP.w) * 0.01 * (1.0 - smoothstep(0.42, 1.0, t)) * passWeight(c.y);
+          // У самого сопла видно пламя, дым густеет за ним: считаем по расстоянию до ракеты, а не по времени
+          float behind = max(age, 0.0) * abs(iTB.w - iTA.w) / max(iB.w - iA.w, 1e-3);
+          a *= smoothstep(iP.x * 1.2, iP.x * 4.5, behind + age * 12.0);
+          a *= mix(1.0, 0.45, smoothstep(18.0, 32.0, km)) * (1.0 - smoothstep(32.0, 45.0, km));
+          if (iP.z < 0.0) a *= 1.0 - smoothstep(80.0, 125.0, dist);
+          float r = mix(iP.x, iP.y, 1.0 - exp(-max(age, 0.0) / 5.0)) * (1.0 + 1.4 * smoothstep(16.0, 45.0, km)) * (1.0 + 0.4 * t) * ${M};
+          r *= mix(0.22, 1.0, 1.0 - exp(-(behind + age * 12.0) / (iP.x * 7.0)));
+          vec3 side = cross(normalize(T.xyz), to / dist);
+          side /= max(length(side), 1e-4);
+          float px = uPx / max(dist, 1e-6);
+          float w = max(r, 0.75 / px);
+          a *= pow(r / w, 0.5) * airFade(c);
+          vS = vec4(T.w, position.y, max(iP.y, 4.0), exp(-max(age, 0.0) / 0.11));
+          vSide = side * position.y; vView = to / dist;
+          vA = a; vRag = fract(iP.w) * smoothstep(0.7, 3.0, r * px);
+          vec4 mvPosition = viewMatrix * vec4(c + side * position.y * w, 1.0);
+          gl_Position = projectionMatrix * mvPosition;
+          #include <logdepthbuf_vertex>
+          if (uClock - max(iA.w, iB.w) > life) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+        }`,
+        `${this.haze.GLSL}
+        ${FRAG}
+        varying vec3 vSide, vView; varying vec4 vS; varying float vA, vRag;
+        void main() {
+          #include <logdepthbuf_fragment>
+          float v = vS.y;
+          vec2 q = vec2(vS.x / (vS.z * 4.6), v * 0.2);
+          float n = texture2D(uNoise, q).r * 0.55 + texture2D(uNoise, q * 3.1 + 0.37).r * 0.45;
+          float edge = 1.0 - abs(v) - vRag * 1.05 * (1.0 - n);
+          float a = vA * smoothstep(0.0, 0.42, edge) * mix(1.0, 0.62 + 0.62 * n, min(1.0, vRag * 1.6));
+          if (a < 0.008) discard;
+          vec3 nrm = normalize(vSide + vView * sqrt(max(0.0, 1.0 - v * v)) + (n - 0.5) * vec3(0.8, 1.9, 0.6));
+          a = min(a, 0.96);
+          gl_FragColor = vec4(smokeColor(nrm, n, vS.w, 0.0) * a, a);
+        }`,
+        [13.9, 23]
+      );
+    }
+    _buildPuffs() {
+      this.puf = this._ring(this.maxPuffs, ['iA', 'iV', 'iP']);
+      const g = this.puf.g;
+      g.setAttribute('position', new THREE.Float32BufferAttribute([-1, -1, 0, 1, -1, 0, 1, 1, 0, -1, 1, 0], 3));
+      g.setIndex([0, 1, 2, 0, 2, 3]);
+      this.pufMeshes = this._meshes(
+        g,
+        `${this.haze.GLSL}
+        ${COMMON}
+        attribute vec4 iA; // место, время рождения
+        attribute vec4 iV; // скорость, срок жизни
+        attribute vec4 iP; // r0, r1 (м), плотность, вид: дробь — случайное число, 1 — пыль
+        uniform float uH;
+        varying vec2 vQ; varying vec4 vR; varying vec3 vX, vY, vZ; varying float vGlow, vDust;
+        void main() {
+          float age = uClock - iA.w, t = age / iV.w;
+          if (t < 0.0 || t >= 1.0) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }
+          vec3 c = iA.xyz + iV.xyz * 1.6 * (1.0 - exp(-age / 1.6)) + drift(iA.xyz, age);
+          vec3 to = cameraPosition - c;
+          float dist = length(to), seed = fract(iP.w), km = c.y * 4.0;
+          float r = mix(iP.x, iP.y, 1.0 - exp(-age / 5.0)) * (1.0 + 0.3 * t) * ${M};
+          float px = r * uPx / max(dist, 1e-6);
+          float a = iP.z * smoothstep(0.0, 0.04, age) * (1.0 - smoothstep(0.35, 1.0, t)) * passWeight(c.y) * airFade(c);
+          a *= smoothstep(1.0, 4.0, px) * (1.0 - smoothstep(0.3, 0.9, px / uH)) * (1.0 - smoothstep(20.0, 40.0, km));
+          if (a < 0.006) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }
+          float an = seed * 40.0 + (seed - 0.5) * age * 0.12;
+          vQ = mat2(cos(an), sin(an), -sin(an), cos(an)) * position.xy;
+          vX = vec3(viewMatrix[0][0], viewMatrix[1][0], viewMatrix[2][0]);
+          vY = vec3(viewMatrix[0][1], viewMatrix[1][1], viewMatrix[2][1]);
+          vZ = to / dist;
+          vR = vec4(position.xy, seed, a);
+          vDust = step(1.0, iP.w);
+          vGlow = 0.5 * exp(-age / 0.1) * (1.0 - vDust);
+          vec4 mvPosition = viewMatrix * vec4(c + (vX * position.x + vY * position.y) * r, 1.0);
+          gl_Position = projectionMatrix * mvPosition;
+          #include <logdepthbuf_vertex>
+        }`,
+        `${this.haze.GLSL}
+        ${FRAG}
+        varying vec2 vQ; varying vec4 vR; varying vec3 vX, vY, vZ; varying float vGlow, vDust;
+        void main() {
+          #include <logdepthbuf_fragment>
+          float d = length(vR.xy);
+          if (d > 1.0) discard;
+          float n = texture2D(uNoise, vQ * 0.17 + vR.z * 7.3).r * 0.65 + texture2D(uNoise, vQ * 0.42 + vR.z * 3.1).r * 0.35;
+          float a = vR.w * smoothstep(0.0, 0.5, 1.0 - d - 0.55 * (1.0 - n));
+          if (a < 0.01) discard;
+          vec3 nrm = normalize(vX * vR.x + vY * vR.y + vZ * sqrt(1.0 - d * d) + (n - 0.5) * vec3(0.5, 1.1, 0.4));
+          gl_FragColor = vec4(smokeColor(nrm, n, vGlow, vDust) * a, a);
+        }`,
+        [13.95, 23.1]
+      );
+    }
+    _buildFlames() {
+      this.flm = this._ring(this.maxFlames, ['iA', 'iB', 'iP']);
+      const g = this.flm.g;
+      // Первая грань вытянута вдоль струи, вторая — ослепительное пятно у сопла, всегда лицом к камере
+      g.setAttribute('position', new THREE.Float32BufferAttribute([0, -1, 0, 1, -1, 0, 1, 1, 0, 0, 1, 0, -1, -1, 1, 1, -1, 1, 1, 1, 1, -1, 1, 1], 3));
+      g.setIndex([0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7]);
+      this.flmMeshes = this._meshes(
+        g,
+        `#include <common>
+        #include <logdepthbuf_pars_vertex>
+        uniform float uPx;
+        attribute vec4 iA; // срез сопла, яркость
+        attribute vec4 iB; // куда бьёт струя, случайное число
+        attribute vec4 iP; // длина, радиус, разрежённость воздуха
+        varying vec3 vQ; varying vec4 vF;
+        void main() {
+          vec3 to = cameraPosition - iA.xyz;
+          float dist = length(to), px = uPx / max(dist, 1e-6);
+          to /= dist;
+          vec3 p;
+          float dim = 1.0;
+          if (position.z < 0.5) {
+            vec3 side = cross(iB.xyz, to);
+            side /= max(length(side), 1e-4);
+            p = iA.xyz + iB.xyz * position.x * iP.x + side * position.y * max(iP.y, 0.7 / px);
+          } else {
+            // Издалека факел остаётся яркой точкой, а за сотни километров плавно гаснет
+            float r = iP.y * 1.5, w = max(r, mix(2.6, 1.2, smoothstep(20.0, 110.0, dist)) / px);
+            dim = mix(1.0, 0.8, step(r, w)) * (1.0 - 0.75 * smoothstep(60.0, 160.0, dist));
+            vec3 X = vec3(viewMatrix[0][0], viewMatrix[1][0], viewMatrix[2][0]);
+            vec3 Y = vec3(viewMatrix[0][1], viewMatrix[1][1], viewMatrix[2][1]);
+            p = iA.xyz + iB.xyz * iP.y * 0.7 + (X * position.x + Y * position.y) * w + to * r;
+          }
+          vQ = position; vF = vec4(iA.w * dim, iB.w, iP.z, 0.0);
+          vec4 mvPosition = viewMatrix * vec4(p, 1.0);
+          gl_Position = projectionMatrix * mvPosition;
+          #include <logdepthbuf_vertex>
+        }`,
+        `#include <common>
+        #include <logdepthbuf_pars_fragment>
+        uniform sampler2D uNoise; uniform float uClock;
+        varying vec3 vQ; varying vec4 vF;
+        void main() {
+          #include <logdepthbuf_fragment>
+          vec3 c; float a;
+          if (vQ.z > 0.5) {
+            float d = length(vQ.xy);
+            if (d > 1.0) discard;
+            float k = pow(1.0 - d, 2.2);
+            c = mix(vec3(1.0, 0.62, 0.2), vec3(1.0, 0.97, 0.86), smoothstep(0.1, 0.55, k));
+            a = min(1.0, k * 1.9);
+          } else {
+            float u = vQ.x, v = abs(vQ.y);
+            float n = texture2D(uNoise, vec2(u * 0.55 - fract(uClock * 5.3) + vF.y, vQ.y * 0.22 + vF.y * 3.0)).r;
+            float n2 = texture2D(uNoise, vec2(u * 1.7 - fract(uClock * 9.1), vQ.y * 0.7 + vF.y)).r;
+            float body = mix(0.42, 0.95, smoothstep(0.0, 0.3, u)) * mix(1.0, 0.35, u * u);
+            float e = 1.0 - v / body - 0.55 * u * (1.0 - n);
+            float mantle = smoothstep(0.0, 0.5, e) * (1.0 - smoothstep(0.45, 1.0, u + 0.35 * (n - 0.5)));
+            float core = smoothstep(0.0, 0.5, 1.0 - v / (body * 0.5)) * exp(-u * 4.2) * (0.86 + 0.24 * cos(u * 46.0));
+            float spark = smoothstep(0.72, 0.9, n2) * mantle;
+            c = mix(vec3(1.0, 0.36, 0.06), vec3(1.0, 0.72, 0.28), clamp(1.0 - u * 1.4 + 0.5 * (n - 0.5), 0.0, 1.0));
+            c = mix(c, vec3(1.0, 0.98, 0.88), clamp(core * 1.5 + spark * 0.8, 0.0, 1.0));
+            a = clamp(mantle * (0.72 + 0.4 * n) + core, 0.0, 1.0);
+          }
+          a *= vF.x;
+          if (a < 0.006) discard;
+          gl_FragColor = vec4(c * a * 1.15, a * mix(0.8, 0.35, vF.z));
+        }`,
+        [23.5]
+      );
+    }
+
+    // Старые конусы факела остаются в модели (на них опирается логика ступеней), но камера их больше не рисует
+    prepare(modelType, mesh) {
+      if (!KINDS[modelType]) return;
+      const motors = [];
+      mesh.traverse((o) => {
+        if (!o.isMesh || !o.material.isMeshBasicMaterial || o.material.depthWrite || !o.material.transparent) return;
+        o.layers.set(31);
+        if (o.geometry.type !== 'ConeGeometry') return;
+        // У каждого двигателя берём внешний конус: он задаёт место сопла и размер струи
+        const p = o.geometry.parameters;
+        const c = { o, h: p.height, r: p.radius, op: o.material.opacity };
+        const i = motors.findIndex((x) => x.o.parent === o.parent);
+        if (i < 0) motors.push(c);
+        else if (c.h > motors[i].h) motors[i] = c;
+      });
+      mesh.userData.solidMotors = motors;
+    }
+
+    _put(ring, i, name, x, y, z, w) {
+      const a = ring.a[name].array;
+      const k = i * 4;
+      a[k] = x;
+      a[k + 1] = y;
+      a[k + 2] = z;
+      a[k + 3] = w;
+      if (i < ring.lo) ring.lo = i;
+      if (i > ring.hi) ring.hi = i;
+    }
+    _next(ring) {
+      const i = ring.head;
+      ring.head = (i + 1) % ring.max;
+      ring.used = Math.max(ring.used, i + 1);
+      return i;
+    }
+    _puff(p, v, birth, life, r0, r1, alpha, dust) {
+      const i = this._next(this.puf);
+      this._put(this.puf, i, 'iA', p.x, p.y, p.z, birth);
+      this._put(this.puf, i, 'iV', v.x, v.y, v.z, life);
+      this._put(this.puf, i, 'iP', r0, r1, alpha, (dust ? 1 : 0) + rnd(0.01, 0.98));
+      this.lastDeath = Math.max(this.lastDeath, birth + life);
+    }
+    _segment(i, a, b, st) {
+      const K = st.K;
+      this._put(this.rib, i, 'iA', a.x, a.y, a.z, a.t);
+      this._put(this.rib, i, 'iB', b.x, b.y, b.z, b.t);
+      this._put(this.rib, i, 'iTA', a.dx, a.dy, a.dz, a.s);
+      this._put(this.rib, i, 'iTB', b.dx, b.dy, b.dz, b.s);
+      this._put(this.rib, i, 'iP', K.r0, K.r1, st.life * (K.small ? -1 : 1), Math.round(K.alpha * 100) + K.rag * 0.95);
+      this.lastDeath = Math.max(this.lastDeath, b.t + st.life);
+    }
+
+    // Клубы у пусковой: у РСЗО с пылью, у тяжёлых ракет большое белое облако на 10–15 секунд
+    launch(kind, origin, dir) {
+      if (!KINDS[kind]) return;
+      const mlrs = kind === 'rocket';
+      const big = !mlrs && kind !== 'tamir';
+      const n = big ? 30 : mlrs ? 22 : 12;
+      const size = big ? 1 : mlrs ? 0.72 : 0.45;
+      const v = new THREE.Vector3();
+      const p = new THREE.Vector3();
+      for (let i = 0; i < n; i++) {
+        const an = Math.random() * Math.PI * 2;
+        const out = rnd(3, 15) * size;
+        v.set(Math.cos(an) * out, rnd(0.6, 5) * size, Math.sin(an) * out).multiplyScalar(M);
+        v.addScaledVector(dir, -rnd(0, 9) * size * M);
+        v.y = Math.max(v.y, 0.3 * M);
+        p.copy(origin).addScaledVector(dir, -rnd(0, 4) * M);
+        p.y = Math.max(p.y, this.e.getTerrainY(p.x, p.z) + 1.5 * M);
+        const dust = mlrs ? i % 2 === 0 : i % 5 === 0;
+        this._puff(p, v, this.clock + rnd(0, 0.5), big ? rnd(10, 15) : rnd(6, 11), rnd(1.5, 3) * size, rnd(12, 24) * size, dust ? 0.5 : 0.7, dust);
+      }
+    }
+
+    _state(o, kind, isThreat) {
+      const K = KINDS[kind];
+      return { o, kind, K, isThreat, life: rnd(...K.life), el: 0, on: false, open: -1, a: null, last: null, gap: 0, seed: Math.random() * 10, ignT: 0, motor: null, ...this._birth(o, isThreat) };
+    }
+    // След начинается у самой трубы, даже если первый кадр после пуска длился секунды
+    _birth(o, isThreat) {
+      const p = isThreat ? this.e._threatPosAt(o, 0) : o.launchPos;
+      const d = isThreat ? this.e._threatPosAt(o, 0.002).sub(p).normalize() : this._d.copy(o.launchDir).normalize();
+      return { on: true, last: { x: p.x, y: p.y, z: p.z, dx: d.x, dy: d.y, dz: d.z, t: this.clock - (o.elapsedSim || 0), s: 0 } };
+    }
+    _where(st) {
+      return st.isThreat ? st.o.currentPos : st.o.pos;
+    }
+    _heading(st, pos) {
+      const o = st.o;
+      if (!st.isThreat) return this._d.copy(o.velDir).normalize();
+      return this._d.copy(this.e._threatPosAt(o, Math.min(1, o.t + 0.002))).sub(pos).normalize();
+    }
+    // Горит ли двигатель и какой: { m — его конус, k — яркость } или null
+    _motor(st) {
+      const { o, K } = st;
+      const ud = o.mesh && o.mesh.userData;
+      const motors = ud && ud.solidMotors;
+      if (!motors || !motors.length) return null;
+      if (st.kind === 'rocket') return o.elapsedSim < K.burn ? { m: motors[0], k: 1 } : null;
+      const stages = ud.arrow2Stages || ud.arrow3Stages;
+      if (!stages) return o.elapsedSim < o.boostSec ? { m: motors[0], k: 1 } : null;
+      const second = !!o.stage1Sep && stages.stage2Plume.visible;
+      const plume = second ? stages.stage2Plume : stages.stage1Plume;
+      const m = motors.find((x) => x.o.parent === plume);
+      if (!m || !plume.visible || !plume.parent.visible) return null;
+      if (second) {
+        if (!st.ignT) st.ignT = o.elapsedSim;
+        if (K.burn === 0 && o.elapsedSim > Math.max(o.boostSec, st.ignT + 6)) return null;
+      }
+      return { m, k: clamp01(m.o.material.opacity / m.op) };
+    }
+
+    update(simDt) {
+      if (!(simDt > 0)) return;
+      this.clock += simDt;
+      const e = this.e;
+      for (const t of e.threats) if (t.modelType === 'rocket' && !t._solid) this.tracked.push((t._solid = this._state(t, 'rocket', true)));
+      for (const i of e.interceptors) {
+        const kind = i.system && SYS[i.system.typeId || i.system.id];
+        if (kind && !i._solid) this.tracked.push((i._solid = this._state(i, kind, false)));
+      }
+      this.tracked = this.tracked.filter((st) => {
+        this._step(st);
+        return st.o.alive;
+      });
+    }
+    _step(st) {
+      const { o, K } = st;
+      const pos = this._where(st);
+      if (!pos) return;
+      const el = o.elapsedSim || 0;
+      const motor = this._motor(st);
+      st.motor = o.alive ? motor : null;
+      const d = this._heading(st, pos);
+      const tail = K.tail * (o.mesh ? o.mesh.scale.x : 0.0002);
+      const now = { x: pos.x - d.x * tail, y: pos.y - d.y * tail, z: pos.z - d.z * tail, dx: d.x, dy: d.y, dz: d.z, t: this.clock, s: 0 };
+      const was = st.last;
+      const dt = el - st.el;
+      st.last = now;
+      st.el = el;
+      const wasOn = st.on;
+      st.on = !!motor && motor.k > 0.4;
+      if (!was || dt <= 0) return;
+      const L = Math.hypot(now.x - was.x, now.y - was.y, now.z - was.z);
+      now.s = was.s + L / M;
+      if (!wasOn && !st.on) {
+        st.open = -1;
+        return;
+      }
+      // Двигатель погас внутри шага: дым только до этого мгновения
+      let end = 1;
+      if (!st.on && K.burn >= 0) {
+        const stop = st.kind === 'rocket' ? K.burn : o.boostSec;
+        if (stop > el - dt && stop < el) end = (stop - (el - dt)) / dt;
+      }
+      if (L < 1e-9) return;
+      const thin = 1 + now.y / 0.25 / 9;
+      const seg = K.seg * thin * M;
+      const bend = Math.acos(Math.max(-1, Math.min(1, was.dx * now.dx + was.dy * now.dy + was.dz * now.dz)));
+      const n = Math.min(60, Math.max(1, Math.ceil(Math.max((L * end) / seg, bend / 0.07))));
+      let prev = was;
+      for (let i = 1; i <= n; i++) {
+        const cur = i === n && end === 1 ? now : this._curve(was, now, L, (i / n) * end, dt);
+        this._extend(st, prev, cur, seg);
+        prev = cur;
+      }
+      this._puffsAlong(st, was, now, L, end, dt, thin);
+      if (!st.on) st.open = -1;
+    }
+    // Плавная кривая между двумя кадрами: на ×100 след не превращается в ломаную
+    _curve(a, b, L, k, dt) {
+      const k2 = k * k;
+      const k3 = k2 * k;
+      const h0 = 2 * k3 - 3 * k2 + 1;
+      const h1 = k3 - 2 * k2 + k;
+      const h2 = -2 * k3 + 3 * k2;
+      const h3 = k3 - k2;
+      const f = (n, d) => h0 * a[n] + h1 * L * a[d] + h2 * b[n] + h3 * L * b[d];
+      const dx = a.dx + (b.dx - a.dx) * k;
+      const dy = a.dy + (b.dy - a.dy) * k;
+      const dz = a.dz + (b.dz - a.dz) * k;
+      const q = Math.hypot(dx, dy, dz) || 1;
+      return { x: f('x', 'dx'), y: f('y', 'dy'), z: f('z', 'dz'), dx: dx / q, dy: dy / q, dz: dz / q, t: b.t - dt * (1 - k), s: a.s + (b.s - a.s) * k };
+    }
+    // Последний отрезок тянется за соплом и закрывается, когда стал длинным или путь повернул
+    _extend(st, from, to, seg) {
+      if (st.open < 0) {
+        st.open = this._next(this.rib);
+        st.a = from;
+      }
+      const a = st.a;
+      this._segment(st.open, a, to, st);
+      if (to.s - a.s > seg / M || a.dx * to.dx + a.dy * to.dy + a.dz * to.dz < 0.9975) {
+        st.open = this._next(this.rib);
+        st.a = to;
+        this._segment(st.open, to, to, st);
+      }
+    }
+    _puffsAlong(st, was, now, L, end, dt, thin) {
+      if (this.e.camera.position.distanceTo(this._p.set(now.x, now.y, now.z)) > 8 || now.y > 9) return;
+      const K = st.K;
+      const gap = K.gap * thin * M;
+      st.gap += L * end;
+      let n = Math.floor(st.gap / gap);
+      st.gap -= n * gap;
+      n = Math.min(n, 60);
+      const v = this._t;
+      for (let i = 0; i < n; i++) {
+        const c = this._curve(was, now, L, ((i + Math.random()) / n) * end, dt);
+        v.set(rnd(-1, 1), rnd(-1, 1), rnd(-1, 1)).multiplyScalar(K.r0 * 1.1 * M);
+        v.x -= c.dx * 9 * M;
+        v.y -= c.dy * 9 * M;
+        v.z -= c.dz * 9 * M;
+        this._puff(this._p.set(c.x, c.y, c.z), v, c.t, st.life * rnd(0.55, 0.9), K.r0 * rnd(0.8, 1.2), K.r1 * rnd(0.8, 1.25), 0.62 * K.alpha, false);
+      }
+    }
+
+    _upload(ring) {
+      if (ring.hi < 0) return;
+      const count = (ring.hi - ring.lo + 1) * 4;
+      for (const a of Object.values(ring.a)) {
+        a.updateRange.offset = ring.lo * 4;
+        a.updateRange.count = count;
+        a.needsUpdate = true;
+      }
+      ring.lo = Infinity;
+      ring.hi = -1;
+    }
+    // Вызывается после установки камеры
+    draw() {
+      const e = this.e;
+      const cam = e.camera;
+      const h = e.renderer.domElement.height;
+      this.u.uClock.value = this.clock;
+      this.u.uH.value = h;
+      this.u.uPx.value = h / (2 * Math.tan((cam.fov * Math.PI) / 360));
+
+      const F = this.flm;
+      let n = 0;
+      for (const st of this.tracked) {
+        const mo = st.motor;
+        if (!mo || !st.o.alive || n >= this.maxFlames || mo.k < 0.02) continue;
+        const pos = this._where(st);
+        if (cam.position.distanceTo(pos) > 170) continue;
+        const o = mo.m.o;
+        o.updateWorldMatrix(true, false);
+        const s = st.o.mesh.scale.x;
+        const p = this._p.set(0, -mo.m.h / 2, 0).applyMatrix4(o.matrixWorld);
+        const d = this._d.set(0, 1, 0).transformDirection(o.matrixWorld);
+        const vac = clamp01((pos.y / 0.25 - 12) / 50);
+        this._put(F, n, 'iA', p.x, p.y, p.z, mo.k * (1 - 0.45 * vac));
+        this._put(F, n, 'iB', d.x, d.y, d.z, st.seed);
+        this._put(F, n, 'iP', mo.m.h * s * 1.35 * (1 + 0.5 * vac), mo.m.r * s * 1.5 * (1 + 2.2 * vac), vac, 0);
+        n++;
+      }
+      F.g.instanceCount = n;
+      this._upload(F);
+      this._upload(this.rib);
+      this._upload(this.puf);
+      const warm = this.warm > 0;
+      if (warm) this.warm--;
+      this.flmMeshes[0].visible = n > 0 || warm;
+      const alive = this.clock < this.lastDeath;
+      const camKm = cam.position.y / 0.25;
+      const early = camKm > 6 || camKm < 3;
+      for (const [ring, list] of [[this.rib, this.ribMeshes], [this.puf, this.pufMeshes]]) {
+        ring.g.instanceCount = ring.used;
+        const on = alive && ring.used > 0;
+        list[0].visible = (on && early) || warm;
+        list[1].visible = on || warm;
+      }
+      if (!alive && !this.tracked.length && this.clock > 300) this.clear(); // счётчик не растёт без конца: точности float хватает всегда
+    }
+    clear() {
+      this.tracked = [];
+      this.clock = 0;
+      this.lastDeath = 0;
+      for (const r of [this.rib, this.puf, this.flm]) {
+        r.head = r.used = 0;
+        r.lo = Infinity;
+        r.hi = -1;
+        r.g.instanceCount = 0;
+      }
+      [...this.ribMeshes, ...this.pufMeshes, ...this.flmMeshes].forEach((m) => (m.visible = false));
+    }
+  }
+
+  window.SolidPlumeManager = SolidPlumeManager;
+})();

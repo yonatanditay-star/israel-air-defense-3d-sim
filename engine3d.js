@@ -1319,7 +1319,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
             // Перистый слой (12–16 км) с близкой высоты виден почти с ребра: волокна сжимались в прямую светлую черту
             // во весь экран. Гасим по углу луча в каждой точке; далеко над слоем такой черты нет, там он виден до горизонта
             vGraze = vec4(wp - cameraPosition, cirrus);
-            vTop = vec4(aA.y, uWind, smoothstep(0.10, 0.40, toCam.y / dist) * (1.0 - cirrus), (dot(right, uHazeSunDir) * position.x * 1.1 + dot(up, uHazeSunDir) * position.y * 1.5) * (1.0 - cirrus));
+            vTop = vec4(aA.y, uWind, smoothstep(0.10, 0.40, toCam.y / dist) * smoothstep(0.25, 1.4, cameraPosition.y - aA.y) * (1.0 - cirrus), (dot(right, uHazeSunDir) * position.x * 1.1 + dot(up, uHazeSunDir) * position.y * 1.5) * (1.0 - cirrus));
             float flat1 = 1.0 - smoothstep(2.5, 9.0, abs(cameraPosition.y - 3.5));
             vGrazeLim = mix(vec2(0.012, 0.06), vec2(0.10, 0.32), flat1);
             gl_Position = projectionMatrix * viewMatrix * vec4(wp, 1.0);
@@ -1354,7 +1354,9 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
             // рваный массив с гребнями и просветами, а не в россыпь круглых комков. К камере рисунок не привязан
             float ta = tex.a;
             float ridge = 0.0;
-            if (vTop.z > 0.01) {
+            // На уровне облаков и ниже луч почти не пересекает слой, и рисунок растягивался бы в полосы: там остаются сами клубы
+            float topK = vTop.z * smoothstep(0.05, 0.25, -vGraze.y / length(vGraze.xyz));
+            if (topK > 0.01) {
               vec2 cp = cameraPosition.xz + vGraze.xz * ((vTop.x - cameraPosition.y) / min(vGraze.y, -1e-3)) - vec2(vTop.y, 0.0);
               vec4 n1 = texture2D(uNoise, (cp + 4.7) / 9.7);
               vec4 n2 = texture2D(uNoise, cp / 3.7 + 0.4);
@@ -1363,12 +1365,12 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
               float body = cloudBody(cp);
               float puffs = (n1.r - 0.5) * 0.30 + (n1.g - 0.42) * 0.20 + (n2.g - 0.42) * 0.20 + (n3.g - 0.42) * 0.13 + (n4.g - 0.42) * 0.07;
               body += puffs;
-              float s = smoothstep(-0.03, 0.15, body + (1.0 - vTop.z) * (1.0 - vTop.z) * 0.8 + (1.0 - vTop.z) * 0.12);
-              ta = mix(ta, smoothstep(0.02, 0.45, sqrt(tex.a)), vTop.z) * s * (0.55 + 0.45 * s);
+              float s = smoothstep(-0.03, 0.15, body + (1.0 - topK) * (1.0 - topK) * 0.8 + (1.0 - topK) * 0.12);
+              ta = mix(ta, smoothstep(0.02, 0.45, sqrt(tex.a)), topK) * s * (0.55 + 0.45 * s);
               // Объём: склоны клубов к солнцу светлые, обратные в тени, у тонких краёв тень слабее
-              ridge = ((n1.b - 0.5) * 1.5 + (n2.b - 0.5) * 1.5 + (n3.b - 0.5) * 1.05 + (n4.b - 0.5) * 0.7 + puffs * 0.8 - 0.10) * smoothstep(-0.02, 0.22, body) * vTop.z;
+              ridge = ((n1.b - 0.5) * 1.5 + (n2.b - 0.5) * 1.5 + (n3.b - 0.5) * 1.05 + (n4.b - 0.5) * 0.7 + puffs * 0.8 - 0.10) * smoothstep(-0.02, 0.22, body) * topK;
             }
-            float alpha = min(1.0, ta * vAlpha * (1.3 + 0.35 * vTop.z));
+            float alpha = min(1.0, ta * vAlpha * (1.3 + 0.35 * topK));
             if (vGraze.w > 0.5) alpha *= smoothstep(vGrazeLim.x, vGrazeLim.y, abs(vGraze.y) / length(vGraze.xyz));
             // Даль, растворённая в дымке: десятки слоёв с плотностью 1–3% складывались с ошибкой округления цвета, и над
             // горизонтом проступала мятная полоса. Рисуем реже, но плотнее: в среднем то же, а ошибка не копится
@@ -1382,7 +1384,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
             // Облака белые: тень в основании только лёгкая, для объёма, без серых масс
             L = 0.45 + 0.55 * mix(L, 1.0, vAbove * 0.6) * mix(0.9, 1.0, vTint);
             // Сторона к солнцу светлее, обратная — прохладная серо-голубая; сверху то же делают гребни массива
-            L += uSelfShade * (vTop.w * 0.42 * (1.0 - 0.7 * vTop.z) + ridge * 1.25 - 0.16 * vTop.z);
+            L += uSelfShade * (vTop.w * 0.42 * (1.0 - 0.7 * topK) + ridge * 1.25 - 0.16 * topK);
             vec3 col = mix(vec3(0.74, 0.80, 0.90), vec3(1.0, 0.99, 0.96), smoothstep(0.42, 0.98, L));
             col = mix(col, hazeAirColor(vRay, uHazeSunDir), vHaze);
             gl_FragColor = vec4(col * alpha, alpha);

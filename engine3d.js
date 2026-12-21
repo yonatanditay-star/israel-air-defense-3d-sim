@@ -3068,7 +3068,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
           a *= mix(1.0, uOverLitMul, overLit) * mix(1.0, uLimbMul, limb) * mix(1.0, uUnderMul, under);
           a = min(a, uCap);
           if (a < 0.002) discard;
-          gl_FragColor = vec4(col, a);
+          gl_FragColor = vec4(col * a, a); // премультипликация для экранного смешивания
         }`;
       const coreVert = `
         uniform float uCoreSize;
@@ -3194,7 +3194,9 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
         const veilU = gasU();
         veilU.uVeil.value = 1;
         veilU.uCap.value = cfg.alphaCap.veil;
-        const glow = { ...blend, blending: THREE.AdditiveBlending }; // свет газа складывается с фоном, не затемняя его
+        // Экранное смешивание (src + dst·(1 − src)): на тёмном космосе газ светится почти как при сложении,
+        // а над светлым лимбом и облаками добавка стремится к нулю — белого выжженного пятна быть не может
+        const glow = { ...blend, blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, blendDst: THREE.OneMinusSrcColorFactor };
         const veil = new THREE.Mesh(sphere, new THREE.ShaderMaterial({ uniforms: veilU, vertexShader: vert, fragmentShader: frag, side: THREE.FrontSide, ...glow }));
         const shell = new THREE.Mesh(sphere, new THREE.ShaderMaterial({ uniforms: shellU, vertexShader: vert, fragmentShader: frag, side: THREE.FrontSide, ...glow }));
         const coreU = { uOpacity: { value: 0 }, uCoreSize: { value: 0.001 } };

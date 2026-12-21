@@ -2320,30 +2320,8 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
         );
       }
 
-      // Облако песчано-коричневой пыли и дыма вокруг тягача
-      const dustColors = [0xa89176, 0xbfa98e, 0x8f7b65, 0xd4c7b4];
-      for (let i = 0; i < 24; i++) {
-        const ang = Math.random() * Math.PI * 2;
-        const rSpd = (0.025 + Math.random() * 0.065) * k;
-        const drift = new THREE.Vector3(
-          Math.cos(ang) * rSpd,
-          (0.014 + Math.random() * 0.038) * k,
-          Math.sin(ang) * rSpd
-        );
-        const pOrigin = origin.clone().add(
-          new THREE.Vector3((Math.random() - 0.5) * 0.04 * k, (0.008 + Math.random() * 0.015) * k, (Math.random() - 0.5) * 0.04 * k)
-        );
-        this._spawnParticle(
-          pOrigin,
-          drift,
-          dustColors[i % dustColors.length],
-          (0.03 + Math.random() * 0.025) * k,
-          (0.18 + Math.random() * 0.14) * k,
-          2.6 + Math.random() * 2.2,
-          false,
-          0.48
-        );
-      }
+      // Большое облако выхлопа, пара и пыли вокруг тягача
+      this.solidPlume.launch('ballistic', origin, new THREE.Vector3(0, 1, 0));
     }
 
     // Реалистичная вспышка перехвата в небе: вблизи компактна и соразмерна самим 3D-ракетам,

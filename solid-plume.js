@@ -14,7 +14,10 @@
     tamir: { r0: 1.6, r1: 10, seg: 30, gap: 8, life: [30, 40], alpha: 0.8, rag: 0.6, small: 1, tail: 1.9, burn: 0 },
     stunner: { r0: 3, r1: 24, seg: 55, gap: 15, life: [42, 55], alpha: 0.85, rag: 0.85, small: 0, tail: 2, burn: 0 },
     arrow2: { r0: 4, r1: 34, seg: 80, gap: 24, life: [48, 60], alpha: 0.88, rag: 0.9, small: 0, tail: 2.3, burn: 0 },
-    arrow3: { r0: 4.4, r1: 38, seg: 80, gap: 26, life: [48, 60], alpha: 0.9, rag: 0.9, small: 0, tail: 2.2, burn: -1 }
+    arrow3: { r0: 4.4, r1: 38, seg: 80, gap: 26, life: [48, 60], alpha: 0.9, rag: 0.9, small: 0, tail: 2.2, burn: -1 },
+    // Жидкостные: у земли густо, с высотой след быстро редеет и расходится, живёт меньше твердотопливного
+    ghadr: { r0: 3.6, r1: 26, seg: 60, gap: 13, life: [13, 18], alpha: 0.84, rag: 0.95, small: 0, tail: 2.4, burn: -1, liquid: 1 },
+    ballistic: { r0: 4.4, r1: 32, seg: 65, gap: 15, life: [14, 20], alpha: 0.86, rag: 0.95, small: 0, tail: 2.1, burn: -1, liquid: 1 }
   };
   const SYS = { 'iron-dome': 'tamir', 'davids-sling': 'stunner', 'arrow-2': 'arrow2', 'arrow-3': 'arrow3' };
 
@@ -183,13 +186,17 @@
           float km = P.y * 4.0;
           vec3 to = cameraPosition - c;
           float dist = length(to);
-          float a = floor(iP.w) * 0.01 * (1.0 - smoothstep(0.42, 1.0, t)) * passWeight(c.y);
+          float liquid = step(200.0, iP.w);
+          float a = mod(floor(iP.w), 200.0) * 0.01 * (1.0 - smoothstep(0.42, 1.0, t)) * passWeight(c.y);
           // У самого сопла видно пламя, дым густеет за ним: считаем по расстоянию до ракеты, а не по времени
           float behind = max(age, 0.0) * abs(iTB.w - iTA.w) / max(iB.w - iA.w, 1e-3);
           a *= smoothstep(iP.x * 1.2, iP.x * 4.5, behind + age * 12.0);
-          a *= mix(1.0, 0.45, smoothstep(18.0, 32.0, km)) * (1.0 - smoothstep(32.0, 45.0, km));
+          float solidK = mix(1.0, 0.45, smoothstep(18.0, 32.0, km)) * (1.0 - smoothstep(32.0, 45.0, km));
+          // У жидкостных дым густой только в первые километры, выше полупрозрачный, за 35 км — едва заметная дымка
+          float liquidK = mix(1.0, 0.42, smoothstep(1.5, 9.0, km)) * mix(1.0, 0.30, smoothstep(14.0, 38.0, km)) * (1.0 - smoothstep(60.0, 90.0, km));
+          a *= mix(solidK, liquidK, liquid);
           if (iP.z < 0.0) a *= 1.0 - smoothstep(80.0, 125.0, dist);
-          float r = mix(iP.x, iP.y, 1.0 - exp(-max(age, 0.0) / 5.0)) * (1.0 + 1.4 * smoothstep(16.0, 45.0, km)) * (1.0 + 0.4 * t) * ${M};
+          float r = mix(iP.x, iP.y, 1.0 - exp(-max(age, 0.0) / 5.0)) * (1.0 + 0.9 * liquid * (1.0 - smoothstep(0.1, 1.6, km))) * (1.0 + mix(1.4, 4.5, liquid) * smoothstep(16.0, mix(45.0, 70.0, liquid), km)) * (1.0 + 0.4 * t) * ${M};
           r *= mix(0.22, 1.0, 1.0 - exp(-(behind + age * 12.0) / (iP.x * 7.0)));
           vec3 side = cross(normalize(T.xyz), to / dist);
           side /= max(length(side), 1e-4);
@@ -289,8 +296,9 @@
         attribute vec4 iA; // срез сопла, яркость
         attribute vec4 iB; // куда бьёт струя, случайное число
         attribute vec4 iP; // длина, радиус, разрежённость воздуха
-        varying vec3 vQ; varying vec4 vF;
+        varying vec3 vQ; varying vec4 vF; varying float vL;
         void main() {
+          vL = iP.w;
           vec3 to = cameraPosition - iA.xyz;
           float dist = length(to), px = uPx / max(dist, 1e-6);
           to /= dist;
@@ -316,7 +324,7 @@
         `#include <common>
         #include <logdepthbuf_pars_fragment>
         uniform sampler2D uNoise; uniform float uClock;
-        varying vec3 vQ; varying vec4 vF;
+        varying vec3 vQ; varying vec4 vF; varying float vL;
         void main() {
           #include <logdepthbuf_fragment>
           vec3 c; float a;
@@ -325,7 +333,23 @@
             if (d > 1.0) discard;
             float k = pow(1.0 - d, 2.2);
             c = mix(vec3(1.0, 0.62, 0.2), vec3(1.0, 0.97, 0.86), smoothstep(0.1, 0.55, k));
-            a = min(1.0, k * 1.9);
+            a = min(1.0, k * mix(1.9, 1.1, vL)) * (1.0 - 0.6 * vL * vF.z);
+          } else if (vL > 0.5) {
+            // Жидкостный: ровная полупрозрачная оранжево-жёлтая струя с яркими ромбами у сопла; в разрежённом
+            // воздухе ромбы исчезают, струя раздувается в широкий бледный купол
+            float u = vQ.x, v = abs(vQ.y), vac = vF.z;
+            float n = texture2D(uNoise, vec2(u * 0.8 - fract(uClock * 3.7) + vF.y, vQ.y * 0.2 + vF.y * 3.0)).r;
+            float body = mix(mix(0.40, 0.62, smoothstep(0.0, 0.22, u)) * mix(1.0, 0.5, u), mix(0.10, 0.95, sqrt(u)), vac);
+            float e = 1.0 - v / body;
+            float sheath = smoothstep(0.0, mix(0.55, 1.0, vac), e) * pow(1.0 - u, mix(1.1, 1.9, vac)) * mix(0.82 + 0.3 * n, 1.0, 0.5 * vac);
+            // Ромбы: цепочка сужений и узлов, каждый следующий слабее
+            float ph = u * 7.5, cell = fract(ph), w = 0.30 * (1.0 - abs(cell * 2.0 - 1.0)) * exp(-u * 1.6);
+            float diamond = smoothstep(0.0, 0.10, w - v * 0.95) * exp(-u * 2.6) * step(ph, 6.0) * (1.0 - vac);
+            float core = smoothstep(0.0, 0.7, 1.0 - v / (body * 0.55)) * exp(-u * 3.4);
+            c = mix(vec3(1.0, 0.42, 0.10), vec3(1.0, 0.76, 0.34), clamp(core * 1.3 + (1.0 - u) * 0.35, 0.0, 1.0));
+            c = mix(c, vec3(1.0, 0.95, 0.80), clamp(diamond + core * 0.35, 0.0, 1.0));
+            c = mix(c, vec3(1.0, 0.74, 0.52), vac * 0.55 * (1.0 - core));
+            a = clamp(sheath * mix(0.62, 0.42, vac) + core * mix(0.5, 0.6, vac) + diamond * 0.8, 0.0, 1.0);
           } else {
             float u = vQ.x, v = abs(vQ.y);
             float n = texture2D(uNoise, vec2(u * 0.55 - fract(uClock * 5.3) + vF.y, vQ.y * 0.22 + vF.y * 3.0)).r;
@@ -341,7 +365,7 @@
           }
           a *= vF.x;
           if (a < 0.006) discard;
-          gl_FragColor = vec4(c * a * 1.15, a * mix(0.8, 0.35, vF.z));
+          gl_FragColor = vec4(c * a * 1.15, a * mix(0.8, 0.35, vF.z) * mix(1.0, 0.72, vL));
         }`,
         [23.5]
       );
@@ -351,13 +375,14 @@
     prepare(modelType, mesh) {
       if (!KINDS[modelType]) return;
       const motors = [];
-      mesh.traverse((o) => {
+      const liquid = KINDS[modelType].liquid;
+      (liquid ? mesh.userData.plumeGroup : mesh).traverse((o) => {
         if (!o.isMesh || !o.material.isMeshBasicMaterial || o.material.depthWrite || !o.material.transparent) return;
         o.layers.set(31);
         if (o.geometry.type !== 'ConeGeometry') return;
         // У каждого двигателя берём внешний конус: он задаёт место сопла и размер струи
         const p = o.geometry.parameters;
-        const c = { o, h: p.height, r: p.radius, op: o.material.opacity };
+        const c = { o, liquid, h: p.height, r: p.radius, op: o.material.opacity };
         const i = motors.findIndex((x) => x.o.parent === o.parent);
         if (i < 0) motors.push(c);
         else if (c.h > motors[i].h) motors[i] = c;
@@ -394,7 +419,7 @@
       this._put(this.rib, i, 'iB', b.x, b.y, b.z, b.t);
       this._put(this.rib, i, 'iTA', a.dx, a.dy, a.dz, a.s);
       this._put(this.rib, i, 'iTB', b.dx, b.dy, b.dz, b.s);
-      this._put(this.rib, i, 'iP', K.r0, K.r1, st.life * (K.small ? -1 : 1), Math.round(K.alpha * 100) + K.rag * 0.95);
+      this._put(this.rib, i, 'iP', K.r0, K.r1, st.life * (K.small ? -1 : 1), Math.round(K.alpha * 100) + (K.liquid ? 200 : 0) + K.rag * 0.95);
       this.lastDeath = Math.max(this.lastDeath, b.t + st.life);
     }
 
@@ -402,9 +427,10 @@
     launch(kind, origin, dir) {
       if (!KINDS[kind]) return;
       const mlrs = kind === 'rocket';
+      const liquid = KINDS[kind].liquid;
       const big = !mlrs && kind !== 'tamir';
-      const n = big ? 30 : mlrs ? 22 : 12;
-      const size = big ? 1 : mlrs ? 0.72 : 0.45;
+      const n = liquid ? 110 : big ? 30 : mlrs ? 22 : 12;
+      const size = liquid ? 2.5 : big ? 1 : mlrs ? 0.72 : 0.45;
       const v = new THREE.Vector3();
       const p = new THREE.Vector3();
       for (let i = 0; i < n; i++) {
@@ -415,8 +441,9 @@
         v.y = Math.max(v.y, 0.3 * M);
         p.copy(origin).addScaledVector(dir, -rnd(0, 4) * M);
         p.y = Math.max(p.y, this.e.getTerrainY(p.x, p.z) + 1.5 * M);
-        const dust = mlrs ? i % 2 === 0 : i % 5 === 0;
-        this._puff(p, v, this.clock + rnd(0, 0.5), big ? rnd(10, 15) : rnd(6, 11), rnd(1.5, 3) * size, rnd(12, 24) * size, dust ? 0.5 : 0.7, dust);
+        const dust = mlrs || liquid ? i % 2 === 0 : i % 5 === 0;
+        const late = liquid ? rnd(0, 3.5) : rnd(0, 0.5); // тяжёлая ракета уходит медленно, облако растёт несколько секунд
+        this._puff(p, v, this.clock + late, big ? rnd(10, 15) : rnd(6, 11), rnd(1.5, 3) * size, rnd(12, 24) * size, dust ? 0.5 : 0.7, dust);
       }
     }
 
@@ -450,6 +477,7 @@
       const ud = o.mesh && o.mesh.userData;
       const motors = ud && ud.solidMotors;
       if (!motors || !motors.length) return null;
+      if (K.liquid) return o.stageSeparated || !ud.boosterGroup || !ud.boosterGroup.visible || !ud.plumeGroup.visible ? null : { m: motors[0], k: 1, liquid: 1 };
       if (st.kind === 'rocket') return o.elapsedSim < K.burn ? { m: motors[0], k: 1 } : null;
       const stages = ud.arrow2Stages || ud.arrow3Stages;
       if (st.kind === 'stunner') {
@@ -472,7 +500,13 @@
       if (!(simDt > 0)) return;
       this.clock += simDt;
       const e = this.e;
-      for (const t of e.threats) if (t.modelType === 'rocket' && !t._solid) this.tracked.push((t._solid = this._state(t, 'rocket', true)));
+      for (const t of e.threats) {
+        const K = KINDS[t.modelType];
+        if (t._solid || !K || !(K.liquid || t.modelType === 'rocket')) continue;
+        const st = (t._solid = this._state(t, t.modelType, true));
+        if (K.liquid && t.elapsedSim > 12) st.last = null; // цель появилась уже в полёте: следа до этого места нет
+        this.tracked.push(st);
+      }
       for (const i of e.interceptors) {
         const kind = i.system && SYS[i.system.typeId || i.system.id];
         if (kind && !i._solid) this.tracked.push((i._solid = this._state(i, kind, false)));
@@ -556,7 +590,7 @@
       }
     }
     _puffsAlong(st, was, now, L, end, dt, thin) {
-      if (this.e.camera.position.distanceTo(this._p.set(now.x, now.y, now.z)) > 8 || now.y > 9) return;
+      if (this.e.camera.position.distanceTo(this._p.set(now.x, now.y, now.z)) > 8 || now.y > (st.K.liquid ? 3 : 9)) return;
       const K = st.K;
       const gap = K.gap * thin * M;
       st.gap += L * end;
@@ -610,7 +644,24 @@
         const fl = mo.flash || 0; // вспышка повторного запуска
         this._put(F, n, 'iA', p.x, p.y, p.z, mo.k * (1 - 0.45 * vac) * (1 + 0.6 * fl));
         this._put(F, n, 'iB', d.x, d.y, d.z, st.seed);
-        this._put(F, n, 'iP', mo.m.h * s * 1.35 * (1 + 0.5 * vac) * (1 + 0.3 * fl), mo.m.r * s * 1.5 * (1 + 2.2 * vac) * (1 + 1.6 * fl), vac, 0);
+        this._put(F, n, 'iP', mo.m.h * s * 1.35 * (1 + (mo.liquid ? 1.6 : 0.5) * vac) * (1 + 0.3 * fl), mo.m.r * s * 1.5 * (1 + (mo.liquid ? 7 : 2.2) * vac) * (1 + 1.6 * fl), vac, mo.liquid ? 1 : 0);
+        n++;
+      }
+      // Двигатель отделившейся ступени догорает на ней самой (яркость и время ведёт staging3d.js)
+      for (const b of e.spentStages.boosters) {
+        const g = b.m.plumeGroup;
+        if (b.free || !g || !g.visible || !b.m.mesh.visible || n >= this.maxFlames || !(KINDS[b.kind] || {}).liquid) continue;
+        const o = b.m.cone || (b.m.cone = g.children.find((c) => c.geometry.type === 'ConeGeometry'));
+        const P = o.geometry.parameters;
+        o.updateWorldMatrix(true, false);
+        const s = b.m.mesh.scale.x;
+        const p = this._p.set(0, -P.height / 2, 0).applyMatrix4(o.matrixWorld);
+        const d = this._d.set(0, 1, 0).transformDirection(o.matrixWorld);
+        const k = o.material.opacity / b.m.plume.find((x) => x.mat === o.material).op;
+        const vac = clamp01((p.y / 0.25 - 12) / 50);
+        this._put(F, n, 'iA', p.x, p.y, p.z, k * (1 - 0.45 * vac));
+        this._put(F, n, 'iB', d.x, d.y, d.z, 3.3);
+        this._put(F, n, 'iP', P.height * s * 1.35 * (1 + 1.6 * vac) * (0.4 + 0.6 * k), P.radius * s * 1.5 * (1 + 7 * vac), vac, 1);
         n++;
       }
       F.g.instanceCount = n;

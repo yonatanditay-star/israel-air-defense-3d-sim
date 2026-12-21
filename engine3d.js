@@ -480,25 +480,31 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
   const EXO_INTERCEPT_HALO_CONFIG = {
     poolSize: 8, // событий одновременно; при переполнении берётся самое старое
     minAltKm: 28,
-    alt: [28, 40, 65, 100, 160],
-    shellMaxKm: [0, 1.6, 5.2, 11, 17], // плотная паровая оболочка
-    shellLifeSec: [0, 3.2, 5.8, 6.8, 8.0],
-    veilMaxKm: [0, 3.2, 11, 24, 34], // разреженная вуаль: она даёт масштаб с орбиты
-    veilLifeSec: [0, 4.0, 7.5, 9.5, 11.5],
-    strength: [0, 0.45, 0.75, 1.0, 1.0], // общая видимость слоя по высоте
+    // Радиусы (км) по высоте перехвата: «Хец-2» 30–60 км — воздух тормозит облако (оболочка 1–2 км, вуаль 2–4 км, 3–5 с);
+    // «Хец-3» 80–160 км — вакуум (оболочка 6,5–12 км, вуаль ~2,2× — 14–26 км, 6–8 с, бледная вуаль до ~11 с)
+    alt: [28, 40, 60, 80, 100, 130, 160],
+    shellMaxKm: [0.6, 1.4, 2.0, 6.5, 9.0, 10.5, 12], // основное гало
+    shellLifeSec: [2.5, 3.5, 4.2, 6.0, 6.8, 7.4, 8.0],
+    veilMaxKm: [1.2, 3.0, 4.0, 14, 20, 23, 26], // внешняя вуаль
+    veilLifeSec: [3.0, 4.2, 5.0, 8.0, 9.5, 10.5, 11.5],
+    strength: [0.35, 0.6, 0.75, 0.9, 1.0, 1.0, 1.0], // общая видимость по высоте
     // Старые клубы дыма и оранжевый шар в _spawnExplosionFX гаснут с высотой: 1 → 0 между этими высотами
     oldFxFadeKm: [28, 80],
-    shell: { initialRadiusKm: 0.05, peakOpacity: 0.36, expandPow: 2.2, thinning: 2.0, mist: 0.46 },
-    veil: { initialRadiusKm: 0.12, peakOpacity: 0.32, expandPow: 1.8, thinning: 1.4, mist: 0, stretchMax: 1.22 },
-    coreFlash: { peakSec: 0.08, fadeSec: 0.45, radiusKm: 0.5, radiusHighKm: 0.8 },
+    shell: { initialRadiusKm: 0.05, peakOpacity: 0.46, expandPow: 2.2, thinning: 1.4, mist: 0.46 },
+    veil: { initialRadiusKm: 0.12, peakOpacity: 0.24, expandPow: 1.8, thinning: 1.4, mist: 0, stretchMax: 1.22 },
+    coreFlash: { peakSec: 0.08, fadeSec: 0.55, radiusKm: 0.5, radiusHighKm: 1.6 }, // R: «Хец-2» ~0,5 км, «Хец-3» до 1,6 км
     debris: {
-      count: 100, // на одно космическое событие (выше ~60 км, плавно)
-      fromAltKm: [55, 80],
-      speedKmS: [1.8, 4.2], // выше 120 км до 5
-      speedHighKmS: 5.0,
-      lifeSec: [6, 14],
+      count: 100, // на одно событие; с 28 км (у «Хец-2» тоже)
+      fromAltKm: [28, 34],
+      // Скорость с торможением (dragSec): дальность ≈ v·dragSec — «Хец-2» 0,5–1,5 км, «Хец-3» 4–7 км
+      speedKmS: [0.2, 0.6], // до 60 км
+      speedHighKmS: [1.6, 2.8], // от 100 км
+      dragSec: 2.5,
+      lifeSec: [3, 4.5], // до 60 км; от 100 км — lifeHighSec
+      lifeHighSec: [5, 8],
       coneShare: 0.55, // доля обломков, летящих конусом по суммарному импульсу
-      sizeKm: 0.06
+      sizeKm: 0.06,
+      minPx: 2.0 // раскалённый обломок — точечный источник: не тоньше 2 px и не гаснет из-за субпиксельного размера
     },
     dayOpacityMul: 0.5, // над яркой дневной Землёй / низкая камера (аддитивный газ приглушается)
     brightnessScale: 1.0, // общая подстройка яркости
@@ -2947,8 +2953,11 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
           float ndv = clamp(abs(dot(n, v)), 0.0, 1.0);
           // Только декартов многочастотный шум по трём плоскостям (как объёмный fBm): ни угла, ни полюса, ни дыр
           vec3 q = vL * 1.3 + vec3(uSeed, uSeed * 0.37, uSeed * 0.71) + uT * 0.04;
-          float softFbm = 0.5 * tex(q.xy) + 0.3 * tex(q.yz * 2.1 + 0.31) + 0.2 * tex(q.zx * 4.3 + 0.67);
-          float cloudMod = mix(0.84, 1.0, softFbm);
+          // 2 октавы, по три плоскости каждая: мягкие газовые пряди без дыр (контраст только по яркости)
+          float o1 = (tex(q.xy) + tex(q.yz + 0.31) + tex(q.zx + 0.67)) / 3.0;
+          float o2 = (tex(q.xy * 2.3 + 0.13) + tex(q.yz * 2.3 + 0.52) + tex(q.zx * 2.3 + 0.91)) / 3.0;
+          float softFbm = clamp((0.65 * o1 + 0.35 * o2 - 0.5) * 2.2 + 0.5, 0.0, 1.0);
+          float cloudMod = mix(0.68, 1.0, softFbm);
           float prof;
           if (uVeil > 0.5) {
             // Вуаль: степенной спад, у кромки сферы почти гауссово в 0
@@ -2957,14 +2966,17 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
             // Оболочка: без кольца; яркость растёт к центру силуэта, край обнулён широким smoothstep (в квадрате — мягче)
             float edgeFade = smoothstep(0.0, 0.72, ndv);
             float centerFill = 0.55 + uMist * (1.0 - 0.35 * uT); // светящийся пар внутри, к концу жизни слабее
-            prof = edgeFade * edgeFade * mix(0.45, 1.0, ndv) * centerFill;
+            // Едва заметная волна расширения внутри силуэта (уходит наружу с t), у кромки её гасит edgeFade²
+            float wave = 0.94 + 0.06 * sin((ndv + uT * 0.8) * 11.0 + uSeed);
+            prof = edgeFade * edgeFade * mix(0.45, 1.0, ndv) * centerFill * wave;
           }
           // Чуть плотнее в сторону суммарного импульса (локальная ось Y группы), туда же летят обломки
           prof *= 1.0 + 0.25 * vL.y;
           // Чистый серебристо-голубой / молочно-белый; со стороны Солнца лишь деликатный опаловый отлив (≤ 0.15)
           float lit = smoothstep(0.0, 0.9, dot(n, uSunDir));
-          vec3 cool = uVeil > 0.5 ? vec3(0.72, 0.84, 1.0) : vec3(0.88, 0.93, 1.0);
-          vec3 col = mix(cool, vec3(1.0, 0.97, 0.92), 0.15 * lit * uSunGlow);
+          // Оболочка: молочно-белая в глубине, к краю холодная серебристо-голубая; вуаль — молочно-голубая дымка
+          vec3 cool = uVeil > 0.5 ? vec3(0.74, 0.85, 1.0) : mix(vec3(0.74, 0.85, 1.0), vec3(0.95, 0.97, 1.0), smoothstep(0.2, 0.85, ndv));
+          vec3 col = mix(cool, vec3(1.0, 0.96, 0.9), 0.14 * lit * uSunGlow);
           // Где за газом освещённая Земля/облака (луч из камеры упирается в дневную сторону) — аддитив слабее,
           // чтобы не выбивать облака в белое; на чёрном космосе — полная сила
           vec3 rd = -v, oc = cameraPosition - uSphereCenter;
@@ -3037,30 +3049,30 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       dg.getAttribute('position').setUsage(THREE.DynamicDrawUsage);
       dg.setAttribute('aVel', aVel);
       dg.setAttribute('aLife', aLife);
-      this.exoDebrisU = { uClock: { value: 0 }, uPx: { value: 1000 }, uSize: { value: D.sizeKm * window.KM_TO_UNITS }, uNight: shared.uNight, uBrightness: { value: cfg.brightnessScale } };
+      this.exoDebrisU = { uClock: { value: 0 }, uPx: { value: 1000 }, uSize: { value: D.sizeKm * window.KM_TO_UNITS }, uDrag: { value: D.dragSec }, uMinPx: { value: D.minPx }, uNight: shared.uNight, uBrightness: { value: cfg.brightnessScale } };
       const debris = new THREE.Points(
         dg,
         new THREE.ShaderMaterial({
           uniforms: this.exoDebrisU,
           vertexShader: `
             attribute vec4 aVel; attribute vec2 aLife;
-            uniform float uClock, uPx, uSize;
+            uniform float uClock, uPx, uSize, uDrag, uMinPx;
             varying vec3 vC; varying float vA;
             #include <common>
             #include <logdepthbuf_pars_vertex>
             void main() {
               float age = uClock - aVel.w, t = age / max(aLife.x, 1e-3);
               if (t < 0.0 || t >= 1.0 || aLife.x <= 0.0) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); gl_PointSize = 0.0; return; }
-              vec3 wp = position + aVel.xyz * age; // выше ~80 км торможения нет
+              vec3 wp = position + aVel.xyz * uDrag * (1.0 - exp(-age / uDrag)); // разлёт с торможением, медленнее газа
               vec4 mv = viewMatrix * vec4(wp, 1.0);
               gl_Position = projectionMatrix * mv;
               // Перспектива: размер ∝ 1/дистанция; меньше пикселя — не раздуваем, а гасим яркость
               float px = uSize * uPx / max(-mv.z, 1e-5);
-              gl_PointSize = clamp(px, 1.0, 64.0);
+              gl_PointSize = clamp(px, uMinPx, 64.0);
               // Бело-голубой → тёпло-янтарный → тускло-серый
               vec3 c0 = mix(vec3(0.88, 0.94, 1.0), vec3(1.0, 0.96, 0.82), aLife.y);
-              vC = mix(mix(c0, vec3(1.0, 0.68, 0.32), smoothstep(0.05, 0.35, t)), vec3(0.55, 0.56, 0.6), smoothstep(0.35, 0.8, t));
-              vA = (1.0 - smoothstep(0.55, 1.0, t)) * smoothstep(0.0, 0.01, t) * (0.55 + 0.45 * aLife.y) * min(1.0, px * px);
+              vC = mix(mix(c0, vec3(1.0, 0.72, 0.36), smoothstep(0.15, 0.45, t)), vec3(0.5, 0.42, 0.36), smoothstep(0.5, 0.9, t));
+              vA = (1.0 - smoothstep(0.6, 1.0, t)) * smoothstep(0.0, 0.01, t) * (0.7 + 0.5 * aLife.y);
               #include <logdepthbuf_vertex>
             }`,
           fragmentShader: `
@@ -3148,8 +3160,8 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       P.shellLife = this._exoAt(cfg.shellLifeSec, altKm);
       P.veilMax = this._exoAt(cfg.veilMaxKm, altKm);
       P.veilLife = this._exoAt(cfg.veilLifeSec, altKm);
-      P.coreR = cfg.coreFlash.radiusKm + (cfg.coreFlash.radiusHighKm - cfg.coreFlash.radiusKm) * sm(100, 130, altKm);
-      P.stretch = impulse ? 1 + (cfg.veil.stretchMax - 1) * sm(50, 100, altKm) : 1;
+      P.coreR = cfg.coreFlash.radiusKm + (cfg.coreFlash.radiusHighKm - cfg.coreFlash.radiusKm) * sm(60, 110, altKm);
+      P.stretch = impulse ? 1 + (cfg.veil.stretchMax - 1) * (0.5 + 0.5 * sm(40, 100, altKm)) : 1;
       h.origin.copy(pos);
       if (impulse && impulse.lengthSq() > 1e-12) h.dir.copy(impulse).normalize();
       else h.dir.set(0, 1, 0);
@@ -3172,9 +3184,12 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       const la = g.getAttribute('aLife');
       const base = h.i * D.count;
       const n = Math.round(D.count * k);
-      const vHi = D.speedKmS[1] + (D.speedHighKmS - D.speedKmS[1]) * sm(120, 150, altKm);
+      const hiK = sm(60, 100, altKm);
+      const vLo = D.speedKmS[0] + (D.speedHighKmS[0] - D.speedKmS[0]) * hiK;
+      const vHi = D.speedKmS[1] + (D.speedHighKmS[1] - D.speedKmS[1]) * hiK;
       const U = window.KM_TO_UNITS;
-      const life0 = D.lifeSec[0] + (D.lifeSec[1] - D.lifeSec[0]) * sm(60, 150, altKm) * 0.6;
+      const lifeA = D.lifeSec[0] + (D.lifeHighSec[0] - D.lifeSec[0]) * hiK;
+      const lifeB = D.lifeSec[1] + (D.lifeHighSec[1] - D.lifeSec[1]) * hiK;
       const d = this._haloTmp.v;
       for (let j = 0; j < D.count; j++) {
         const idx = base + j;
@@ -3186,13 +3201,13 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
         if (d.lengthSq() < 1e-4) d.set(0, 1, 0);
         d.normalize();
         if (impulse && Math.random() < D.coneShare) d.multiplyScalar(0.45).add(h.dir).normalize();
-        const sp = (D.speedKmS[0] + (vHi - D.speedKmS[0]) * Math.random()) * U;
+        const sp = (vLo + (vHi - vLo) * Math.random()) * U;
         pa.setXYZ(idx, pos.x, pos.y, pos.z);
         va.setXYZW(idx, d.x * sp, d.y * sp, d.z * sp, this.exoClock);
-        la.setXY(idx, life0 + (D.lifeSec[1] - life0) * Math.random() * 0.7, Math.random());
+        la.setXY(idx, lifeA + (lifeB - lifeA) * Math.random(), Math.random());
       }
       pa.needsUpdate = va.needsUpdate = la.needsUpdate = true;
-      this.exoDebrisDeath = Math.max(this.exoDebrisDeath || 0, this.exoClock + D.lifeSec[1]);
+      this.exoDebrisDeath = Math.max(this.exoDebrisDeath || 0, this.exoClock + D.lifeHighSec[1]);
       this.exoDebris.visible = n > 0 || this.exoDebris.visible;
     }
 
@@ -3249,7 +3264,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       };
       for (const h of this.activeExo) {
         const P = h.p;
-        layer(h.shell, h.shellU, cfg.shell, P.shellMax, P.shellLife, h.age, 1 + (P.stretch - 1) * 0.5, P);
+        layer(h.shell, h.shellU, cfg.shell, P.shellMax, P.shellLife, h.age, 1 + (P.stretch - 1) * 0.85, P);
         layer(h.veil, h.veilU, cfg.veil, P.veilMax, P.veilLife, h.age, P.stretch, P);
         const C = cfg.coreFlash;
         const rise = Math.min(1, h.age / C.peakSec);

@@ -464,8 +464,6 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
     fullAltKm: 80,              // выше — полный размер
     coreFlashDurationSec: 0.2, // с: короткая точечная искра в центре
     coreRadius: 0.012, // км: физический радиус искры
-    coreMinScreenFrac: 0.006, // искра не меньше этой доли дистанции камеры: с орбиты читается только она
-    coreMaxScreenFrac: 0.03,
     driftKm: 0.02, // км: лёгкий дрейф вперёд по оси на старте
     driftTauSec: 0.5,           // с: постоянная затухания дрейфа
     steps: [32, 16], // шагов луча сквозь газ: ПК, телефон
@@ -489,7 +487,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
     oldFxFadeKm: [28, 80],
     shell: { initialRadiusKm: 0.05, peakOpacity: 0.45, expandPow: 2.2, thinning: 2.2, mist: 0.24 },
     veil: { initialRadiusKm: 0.12, peakOpacity: 0.22, expandPow: 1.8, thinning: 1.6, mist: 0.18, stretchMax: 1.22 },
-    coreFlash: { peakSec: 0.08, fadeSec: 0.45, radiusKm: 0.5, radiusHighKm: 0.8, minScreenFrac: 0.004, maxScreenFrac: 0.04 },
+    coreFlash: { peakSec: 0.08, fadeSec: 0.45, radiusKm: 0.5, radiusHighKm: 0.8 },
     debris: {
       count: 100, // на одно космическое событие (выше ~60 км, плавно)
       fromAltKm: [55, 80],
@@ -613,10 +611,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
     sunGlowStrength: 0.8,
     mecoFadeMinSec: 0.4,        // с: отсечка тяги в плотном воздухе
     mecoFadeMaxSec: 1.2,        // с: отсечка в вакууме (веер рассеивается дольше)
-    screenMinFrac: 0.035,       // мин. длина как доля дистанции камеры (читаемость издалека)
-    screenMaxFrac: 0.45,        // макс. длина как доля дистанции камеры (не «пятно на пол-экрана»)
-    coreMinScreenFrac: 0.005,
-    coreMaxScreenFrac: 0.04,
+    // Размеры только физические (км × KM_TO_UNITS): никаких долей дистанции камеры — с отдалением факел честно уменьшается
     takeoverAltKm: 34,          // 22–34 км: ближний факел из solid-plume.js плавно уступает место этому
     // Шлейф траектории (THREE.Line, толщина 1 px — регулируется только прозрачностью)
     trailOpacityLow: 0.92,
@@ -2840,7 +2835,6 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       const expand = (1 - Math.exp(-k * p)) / (1 - Math.exp(-k)); // быстро → медленно
 
       // Радиус — только физический: издалека гало не раздуваем, с орбиты читается одна искра в центре
-      const camDist = this.camera.position.distanceTo(h.origin);
       const r = Math.max(1e-6, (cfg.initialRadius + (h.maxRadiusKm - cfg.initialRadius) * expand) * K);
       const drift = Math.min(r * 0.35, cfg.driftKm * K * (1 - Math.exp(-h.age / cfg.driftTauSec)));
       h.group.position.copy(h.origin).addScaledVector(h.axis, drift);
@@ -2862,8 +2856,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       h.shellU.uErode.value = late * late * (3 - 2 * late) * 0.62;
 
       const coreT = Math.min(1, h.age / cfg.coreFlashDurationSec);
-      const coreR = Math.min(camDist * cfg.coreMaxScreenFrac, Math.max(camDist * cfg.coreMinScreenFrac, cfg.coreRadius * K * (1 + coreT)));
-      h.coreU.uCoreSize.value = coreR;
+      h.coreU.uCoreSize.value = cfg.coreRadius * K * (1 + coreT); // искра в мировом масштабе
       h.coreU.uOpacity.value = Math.pow(1 - coreT, 2) * Math.min(1, h.opacityMul * 1.6) * (0.6 + 0.4 * night);
     }
 
@@ -2995,11 +2988,13 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
               vec3 wp = position + aVel.xyz * age; // выше ~80 км торможения нет
               vec4 mv = viewMatrix * vec4(wp, 1.0);
               gl_Position = projectionMatrix * mv;
-              gl_PointSize = clamp(uSize * uPx / max(-mv.z, 1e-5), 1.2, 4.5);
+              // Перспектива: размер ∝ 1/дистанция; меньше пикселя — не раздуваем, а гасим яркость
+              float px = uSize * uPx / max(-mv.z, 1e-5);
+              gl_PointSize = clamp(px, 1.0, 64.0);
               // Бело-голубой → тёпло-янтарный → тускло-серый
               vec3 c0 = mix(vec3(0.88, 0.94, 1.0), vec3(1.0, 0.96, 0.82), aLife.y);
               vC = mix(mix(c0, vec3(1.0, 0.68, 0.32), smoothstep(0.05, 0.35, t)), vec3(0.55, 0.56, 0.6), smoothstep(0.35, 0.8, t));
-              vA = (1.0 - smoothstep(0.55, 1.0, t)) * smoothstep(0.0, 0.01, t) * (0.55 + 0.45 * aLife.y);
+              vA = (1.0 - smoothstep(0.55, 1.0, t)) * smoothstep(0.0, 0.01, t) * (0.55 + 0.45 * aLife.y) * min(1.0, px * px);
               #include <logdepthbuf_vertex>
             }`,
           fragmentShader: `
@@ -3189,10 +3184,9 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
         layer(h.shell, h.shellU, cfg.shell, P.shellMax, P.shellLife, h.age, 1, P);
         layer(h.veil, h.veilU, cfg.veil, P.veilMax, P.veilLife, h.age, P.stretch, P);
         const C = cfg.coreFlash;
-        const camDist = cam.position.distanceTo(h.origin);
         const rise = Math.min(1, h.age / C.peakSec);
         const fall = h.age <= C.peakSec ? 1 : Math.exp(-((h.age - C.peakSec) / (C.fadeSec / 3)));
-        h.coreU.uCoreSize.value = Math.min(camDist * C.maxScreenFrac, Math.max(camDist * C.minScreenFrac, P.coreR * U * (0.5 + 0.5 * rise)));
+        h.coreU.uCoreSize.value = P.coreR * U * (0.5 + 0.5 * rise); // мировой масштаб
         h.coreU.uOpacity.value = rise * fall * Math.min(1, P.strength * 1.3) * cfg.brightnessScale;
         h.core.visible = h.age < C.peakSec + C.fadeSec;
       }
@@ -3543,11 +3537,8 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
         p.group.position.copy(p.origin);
         p.group.quaternion.setFromUnitVectors(this._plumeTmp.zAxis, p.axis);
 
-        // LOD по дистанции камеры: сохраняем пропорции (радиус/длина), ограничиваем экранную долю
-        const camDist = this.camera.position.distanceTo(p.origin);
-        const physLen = lenKm * K;
-        const soft = (a, b, s) => Math.pow(Math.pow(a, s) + Math.pow(b, s), 1 / s); // плавные пределы вместо min/max
-        const len = soft(camDist * cfg.screenMaxFrac, soft(camDist * cfg.screenMinFrac, physLen, 4), -4);
+        // Мировой масштаб: длина и радиус только в км по KM_TO_UNITS, без поправки на дистанцию камеры
+        const len = lenKm * K;
         const aspect = radKm / lenKm;
         const thin = p.state === 'cutoff' ? 0.45 + 0.55 * fade : 1; // истончение конуса при отсечке
         p.cone.scale.set(len * aspect * thin, len * aspect * thin, len * (0.8 + 0.2 * fade));
@@ -3570,8 +3561,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
         u.uBell.value = lerp(0.8, 0.42, Math.max(widen * 0.5, vac));
         u.uCore.value = fade * fade; // яркое ядро гаснет быстрее оболочки — без «огненного шара»
 
-        const coreR = Math.min(camDist * cfg.coreMaxScreenFrac, Math.max(camDist * cfg.coreMinScreenFrac, cfg.coreRadiusKm * K));
-        p.coreU.uCoreSize.value = coreR;
+        p.coreU.uCoreSize.value = cfg.coreRadiusKm * K; // точка сопла тоже в мировом масштабе
         p.coreU.uOpacity.value = fade * fade * nearMul * vis * (0.75 + 0.25 * night);
         p.coreU.uColorMix.value = u.uColorMix.value;
       }

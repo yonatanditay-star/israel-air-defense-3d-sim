@@ -320,7 +320,7 @@
             vR.xy = vQ;
             vGOn = 0.0;
             // Ребром к камере пятно не показываем: с низкого ракурса его плоскость дала бы линию по низу колёс
-            vR.w *= smoothstep(0.1, 0.5, abs(to.y) / dist);
+            vR.w *= smoothstep(0.1, 0.5, abs(to.y) / dist) * mix(1.0, 0.55, smoothstep(0.6, 0.95, abs(to.y) / dist)); // сверху — не плоский белый блин
           } else if (uPush > 0.0) {
             // Квад клуба выдвинут к камере на долю радиуса, экранный размер тот же: глубина — по передней стороне клуба
             float push = min(r * uPush, dist * 0.5);
@@ -722,6 +722,19 @@
         // Плотная фаза — engulfPeak (E.sec), затем ядро расширяется, сносится и долго редеет (smokeLifeSec): ПУ проступает
         const lifeE = rr(T.smokeLifeSec);
         this._puff(p, v, now + rnd(0, 0.12), lifeE, r1 * 0.7, r1 * 1.35, E.alpha, 4 | (Math.random() < P.dustShare * 0.5 ? 1 : 0), R, G, Math.min(0.6, rr(E.sec) / lifeE));
+      }
+      // 3б. Шапка над крышей: клубы по площади габарита на 1–3,5 м выше Box3.max.y — ПУ укрыта и с верхнего ракурса
+      const capN = Math.max(8, Math.round(E.count * 0.5));
+      for (let i = 0; i < capN; i++) {
+        p.set(
+          cx + rnd(-1, 1) * hx + bx * back * hx * 0.4,
+          top + rnd(0.4, 2.5) * U,
+          cz + rnd(-1, 1) * hz + bz * back * hz * 0.4
+        );
+        v.set(rnd(-1, 1), rnd(0.4, 1.2), rnd(-1, 1)).multiplyScalar(m(E.swirlKm) * U / 1.6);
+        const r1 = Math.max(m(rr(E.puffKm)), (E.boxFrac || 0.35) * ((hx + hz) / 2 / U) * rnd(1.0, 1.4));
+        const lifeC = rr(T.smokeLifeSec);
+        this._puff(p, v, now + rnd(0.02, 0.15), lifeC, r1 * 0.7, r1 * 1.4, E.alpha * 0.85, 4, R, G, Math.min(0.6, rr(E.sec) / lifeC));
       }
       // 4. Столб над площадкой вдоль оси пуска: компактный, связывает облако со следом
       const col = P.column;

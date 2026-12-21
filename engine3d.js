@@ -398,6 +398,9 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
     mat.customProgramCacheKey = () => 'tile_' + (seaMode || 'none') + (seamOn ? '_seam' : '');
   }
 
+  // Сдвиг вниз активного самого грубого слоя рельефа (ед. сцены): mid на 12 м; динамический, детальный и z12 — на 0
+  const MID_TILE_SINK = -0.003;
+  const DYN_TILE_SINK = 0; // динамический не опускаем: под ним лежит служебный слой рельефа (−6.5), он бы проступил серой дымкой
   function setTileRetired(mesh, retired) {
     const mat = mesh && mesh.material;
     if (mat && mat.__pull) mat.__pull.value = mat.__pullBase - (retired ? TILE_PULL_STEP * 0.5 : 0);
@@ -4526,13 +4529,16 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
                   aMap,
                   1.4 + Math.hypot(dx, dy) * 0.10
                 );
+                // Грубый слой рельефа чуть ниже точного: в местах наложения LOD их поверхности не пересекаются
+                // (иначе depthTest рисует длинную прямую линию стыка с полосой растянутой текстуры под ПУ)
+                if (baseMesh) baseMesh.position.y = MID_TILE_SINK;
                 this.midTiles.set(k, { baseMesh, retired: false });
               } else {
                 const entry = this.midTiles.get(k);
                 entry.retired = false;
                 setTileRetired(entry.baseMesh, false);
                 entry.baseMesh.renderOrder = -8.4;
-                entry.baseMesh.position.y = 0;
+                entry.baseMesh.position.y = MID_TILE_SINK;
                 if (!(entry.baseMesh.material.userData && entry.baseMesh.material.userData.is3DRelief) && entry.baseMesh.material.alphaMap !== aMap) {
                   entry.baseMesh.material.alphaMap = aMap;
                   entry.baseMesh.material.needsUpdate = true;
@@ -4617,13 +4623,14 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
                       dynPrio + 0.6
                     )
                   : null;
+              if (baseMesh) baseMesh.position.y = DYN_TILE_SINK; // ниже детального/z12, выше mid
               this.dynamicTiles.set(k, { baseMesh, labelMesh, z: targetZ, retired: false });
             } else {
               const entry = this.dynamicTiles.get(k);
               entry.retired = false;
               setTileRetired(entry.baseMesh, false);
               entry.baseMesh.renderOrder = -7.8;
-              entry.baseMesh.position.y = 0;
+              entry.baseMesh.position.y = DYN_TILE_SINK;
               if (entry.labelMesh) entry.labelMesh.renderOrder = -4.8;
               if (!(entry.baseMesh.material.userData && entry.baseMesh.material.userData.is3DRelief) && entry.baseMesh.material.alphaMap !== alphaMap) {
                 entry.baseMesh.material.alphaMap = alphaMap;

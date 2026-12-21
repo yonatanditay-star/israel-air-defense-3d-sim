@@ -436,35 +436,38 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
   };
 
   // ── Вакуумное газовое гало: два разных эффекта ──
-  // Тип A (VACUUM_HALO_VFX_CONFIG) — разделение ступеней: полая оболочка с ярким краем и белой точкой, без струй и хвоста.
+  // Тип A (VACUUM_HALO_VFX_CONFIG) — разделение ступеней: мягкий рваный газовый диск поперёк оси (80–220 м) и короткая белая искра, без струй и хвоста.
   //   Стоит в мировой точке стыка, один раз на событие. Где: «Гадр», «Шахаб-3», «Хец-3» (2-я ступень, ~90 км), «Хец-2» — если выше 30 км.
   //   Не бывает: 1-я ступень «Хец-3», «Тамир», «Станнер», РСЗО, БПЛА, крылатые, падающие ступени, вход в атмосферу, перехват, падение.
   // Тип B (LIQUID_PLUME_VFX_CONFIG) — факел-«медуза» за соплом «Гадр» и «Шахаб-3», только пока работает двигатель.
   // Чисто визуальный эффект: не влияет на физику, траектории и момент отделения ступеней.
   // Радиусы в км (переводятся через KM_TO_UNITS), время в секундах СИМУЛЯЦИИ (simDt).
   const VACUUM_HALO_VFX_CONFIG = {
-    initialRadius: 0.01, // км: радиус в момент расстыковки
-    maxRadius: 0.8, // км: выше 80 км; факел-«медуза» там 4 км в длину и 2,2 км в радиусе
-    transitionRadiusMul: 0.3, // в слое 30–60 км: 0,24 км
-    lifetimeSec: 2.2, // с: короткий сброс остаточных газов
+    initialRadius: 0.015, // км: 15 м в момент расстыковки (пирокольцо, сброс газа)
+    maxRadius: 0.16, // км: 160 м на 80 км; факел-«медуза» там 4 км в длину и 2,2 км в радиусе
+    highAltMaxRadius: 0.22, // км: верхний предел, только выше highAltKm
+    highAltKm: 100, // 80–100 км: плавный добор до highAltMaxRadius
+    transitionRadiusMul: 0.4, // в слое 30–60 км: ~0,06 км, едва заметно
+    lifetimeSec: 1.2, // с: короткий выброс
     expansionSharpness: 4.5, // крутизна кривой «быстро расширилось → замедлилось»
-    noiseScale: 2.1, // масштаб клочьев и струй газа
-    sunGlowStrength: 0.85,      // сила тёплой кромки со стороны Солнца
-    brightness: 1.0,            // единый множитель яркости всего гало (слои ядро/оболочка/кольцо)
+    noiseScale: 2.1, // масштаб клочьев и волокон газа
+    sunGlowStrength: 0.85,      // сила тёплой стороны к Солнцу
+    brightness: 1.0,            // единый множитель яркости гало
     dayOpacity: 0.22,           // прозрачность под дневным небом (деликатная дымка)
     nightOpacity: 0.62,         // прозрачность на тёмном фоне (сумерки, ночь, орбита)
-    transitionOpacityMul: 0.45, // ослабление прозрачности в переходном слое
+    transitionOpacityMul: 0.3, // в переходном слое очень бледно
     fadeCurve: 1.25,            // степень затухания alpha: (1 − t)^fadeCurve
-    fadeInSec: 0.1, // с: мягкое появление
+    thinning: 2.5, // разрежение по мере роста: плотность × 1 / (1 + thinning · t²)
+    fadeInSec: 0.06, // с: мягкое появление
     minAltKm: 30,               // ниже — гало не спавнится
     transitionAltKm: 60,        // 30–60 км: компактный мягкий вариант (smoothstep)
     fullAltKm: 80,              // выше — полный размер
-    coreFlashDurationSec: 0.25, // с: белая точка-вспышка в центре
-    coreRadius: 0.02, // км: физический радиус ядра-вспышки
-    driftKm: 0.08, // км: лёгкий дрейф вперёд по оси на старте
-    driftTauSec: 0.8,           // с: постоянная затухания дрейфа
-    screenMinFrac: 0.012, // мин. радиус как доля дистанции камеры: издалека не раздуваем, вместо этого ярче кромка и вспышка
-    screenMaxFrac: 0.1, // макс. радиус как доля дистанции камеры (у факела 0,45 длины)
+    coreFlashDurationSec: 0.2, // с: короткая точечная искра в центре
+    coreRadius: 0.012, // км: физический радиус искры
+    coreMinScreenFrac: 0.006, // искра не меньше этой доли дистанции камеры: с орбиты читается только она
+    coreMaxScreenFrac: 0.03,
+    driftKm: 0.02, // км: лёгкий дрейф вперёд по оси на старте
+    driftTauSec: 0.5,           // с: постоянная затухания дрейфа
     steps: [32, 16], // шагов луча сквозь газ: ПК, телефон
     renderOrder: 20,            // после облаков (14), атмосферы (−9.5) и карты
     poolSize: 12
@@ -2510,8 +2513,8 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       this.haloSunDirUniform = sunDirUniform;
       if (this.vacuumHaloNightOverride === undefined) this.vacuumHaloNightOverride = null;
 
-      // Объём газа: луч идёт сквозь полую оболочку и собирает плотность, поэтому край ярче середины (эффект Френеля)
-      // и нет ни жёстких границ, ни полюсов сферы. Местные координаты: радиус ~0.75, +Z — вперёд по полёту. Камера и Солнце
+      // Объём газа: луч идёт сквозь мягкий сплюснутый диск поперёк оси и собирает плотность; жёстких границ и
+      // «мыльного пузыря» нет. Местные координаты: диск до радиуса ~0.9, +Z — вперёд по полёту. Камера и Солнце
       // переведены в них на процессоре (uCam, uSun), иначе точности float не хватает и картинка дрожит
       const gasVert = `
         varying vec3 vP;
@@ -2535,25 +2538,30 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
         uniform float uNight;
         uniform float uBrightness;
         uniform float uErode;
-        uniform float uEdge;
         varying vec3 vP;
         #include <common>
         #include <logdepthbuf_pars_fragment>
         float tex(vec2 p) { return texture2D(uNoise, p).r; }
+        // Мягкий сплюснутый диск-тор поперёк оси полёта (плоскость стыка — XY, ось — Z): лёгкая дымка в центре,
+        // рваное кольцо газа и радиальные волокна. Плотность уходит в 0 задолго до края коробки — круглого контура нет
         float gas(vec3 p) {
-          float z = p.z;
-          float flow = uAge * 0.035;
-          // Клочья: шум с трёх сторон (с одной он тянулся бы прямыми полосами), газ медленно течёт назад
+          float flow = uAge * 0.05;
           vec3 q = p * 0.33 * uNoiseScale + vec3(uSeed, uSeed * 0.37, uSeed * 0.71 + flow * 1.5);
           float n = (tex(q.xy + q.z * 0.31) + tex(q.yz + q.x * 0.27) + tex(q.zx * 1.9 + q.y * 0.43)) / 3.0;
-          n = clamp((n - 0.5) * 1.6 + 0.5, 0.0, 1.0);
-
-          // Полая оболочка: внутри пусто; чуть плотнее кольцо в плоскости стыка
-          float d = length(p) + (n - 0.5) * 0.06;
-          float s = (d - 0.76) / (d > 0.76 ? 0.042 : 0.058);
-          float qz = z / 0.16;
-          float body = exp(-s * s) * (0.40 + 1.2 * n) * (0.75 + 0.9 * exp(-qz * qz));
-          // Старый газ рвётся на клочья и тает неравномерно, а не гаснет весь сразу
+          float n2 = tex(q.xy * 2.7 + q.z * 0.6 + 0.37);
+          n = clamp((n * 0.7 + n2 * 0.3 - 0.5) * 1.8 + 0.5, 0.0, 1.0);
+          float rho = length(p.xy);
+          // Волокна: шум по направлению от центра (без шва atan), вытягиваются наружу с возрастом
+          vec2 dir = p.xy / max(rho, 1e-4);
+          float fib = tex(dir * 1.7 + vec2(uSeed * 0.13, rho * 0.35 - flow * 2.0));
+          float rn = rho * (1.0 + (n - 0.5) * 0.55 + (fib - 0.5) * 0.35); // асимметричный рваный радиус
+          float zw = 0.10 + 0.10 * rn; // к краю диск чуть толще
+          float zz = p.z / zw;
+          float ring = exp(-pow((rn - 0.5) / 0.2, 2.0)) * (0.5 + 1.1 * n) * (0.6 + 0.8 * fib);
+          float mist = 0.38 * exp(-pow(rn / 0.48, 2.0)) * (0.6 + 0.8 * n); // полупрозрачная дымка в центре
+          float outer = 1.0 - smoothstep(0.55, 0.92, rn); // наружу плотность плавно падает ровно в 0
+          float body = (ring + mist) * outer * exp(-zz * zz);
+          // Старый газ рвётся на клочья и тает неравномерно
           return body * smoothstep(uErode - 0.42, uErode + 0.38, n);
         }
         void main() {
@@ -2575,11 +2583,10 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
           for (int i = 0; i < STEPS; i++) {
             vec3 p = uCam + rd * (ta + (float(i) + dither) * dt);
             float den = gas(p);
-            float edge = 1.0 - abs(dot(rd, normalize(p + vec3(1e-5))));
-            den *= 0.16 * (1.0 - 0.6 * uEdge) + (1.9 + 2.2 * uEdge) * edge * edge; // Френель: середина почти прозрачна, светится край
+            den *= 1.6;
             if (den > 0.002) {
-              // Сторона к Солнцу тёплая и яркая, теневая голубая
-              float lit = clamp(dot(normalize(vec3(p.xy, p.z * 0.7 + 0.15)), uSun) * 0.5 + 0.5, 0.0, 1.0);
+              // Сторона к Солнцу тёплая и яркая, теневая голубая (нормаль сплюснутого диска)
+              float lit = clamp(dot(normalize(vec3(p.xy * 0.6, p.z * 2.5 + 0.1)), uSun) * 0.5 + 0.5, 0.0, 1.0);
               vec3 c = mix(cool * 0.85, warm * 1.25, smoothstep(0.50, 1.0, lit)) * phase;
               float al = 1.0 - exp(-den * dt * 1.25);
               sum += tr * al * c;
@@ -2644,8 +2651,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
         uSunGlow: { value: cfg.sunGlowStrength },
         uNight: shared.uNight,
         uBrightness: shared.uBrightness,
-        uErode: { value: 0 },
-        uEdge: { value: 0 }
+        uErode: { value: 0 }
       });
       const makeMat = (uniforms, vertexShader, fragmentShader, side) =>
         new THREE.ShaderMaterial({
@@ -2769,7 +2775,8 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       else h.axis.set(0, 1, 0);
       h.age = 0;
       h.seed = Math.random() * 17.0;
-      h.maxRadiusKm = cfg.maxRadius * (cfg.transitionRadiusMul + (1 - cfg.transitionRadiusMul) * vac);
+      const high = smooth(cfg.fullAltKm, cfg.highAltKm, altKm); // 80–100 км: добор до верхнего предела
+      h.maxRadiusKm = (cfg.maxRadius + (cfg.highAltMaxRadius - cfg.maxRadius) * high) * (cfg.transitionRadiusMul + (1 - cfg.transitionRadiusMul) * vac);
       h.opacityMul = soft * (cfg.transitionOpacityMul + (1 - cfg.transitionOpacityMul) * vac);
       h.shellU.uSeed.value = h.seed;
       h.group.position.copy(pos);
@@ -2799,15 +2806,9 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       const k = cfg.expansionSharpness;
       const expand = (1 - Math.exp(-k * p)) / (1 - Math.exp(-k)); // быстро → медленно
 
-      // LOD по дистанции камеры: вблизи соразмерно ступени, издалека читается, но не заливает экран
+      // Радиус — только физический: издалека гало не раздуваем, с орбиты читается одна искра в центре
       const camDist = this.camera.position.distanceTo(h.origin);
-      const physR = (cfg.initialRadius + (h.maxRadiusKm - cfg.initialRadius) * expand) * K;
-      const minR = camDist * cfg.screenMinFrac * (0.2 + 0.8 * expand);
-      const maxR = camDist * cfg.screenMaxFrac * (0.25 + 0.75 * expand);
-      // Плавные пределы вместо min/max: рост не останавливается рывком
-      const soft4 = (a, b, s) => Math.pow(Math.pow(a, s) + Math.pow(b, s), 1 / s);
-      const r = Math.max(1e-6, soft4(maxR, soft4(minR, physR, 4), -4));
-      // Лёгкий дрейф вперёд по оси, затухающий по экспоненте; не дальше трети радиуса, иначе вблизи гало уходит из кадра
+      const r = Math.max(1e-6, (cfg.initialRadius + (h.maxRadiusKm - cfg.initialRadius) * expand) * K);
       const drift = Math.min(r * 0.35, cfg.driftKm * K * (1 - Math.exp(-h.age / cfg.driftTauSec)));
       h.group.position.copy(h.origin).addScaledVector(h.axis, drift);
       h.shell.scale.setScalar(r);
@@ -2820,20 +2821,17 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       const fade = Math.pow(1 - p, cfg.fadeCurve) * fadeIn * fadeIn * (3 - 2 * fadeIn);
       const night = this.haloSharedUniforms.uNight.value;
       const baseOpacity = cfg.dayOpacity + (cfg.nightOpacity - cfg.dayOpacity) * night;
-      const op = baseOpacity * h.opacityMul * fade;
-
-      // Маленькое на экране гало не раздуваем, а делаем контрастнее кромку и вспышку
-      const small = 1 - Math.min(1, Math.max(0, (r / camDist - 0.012) / 0.05));
-      h.shellU.uEdge.value = small;
-      h.shellU.uOpacity.value = op * (1 + 0.6 * small);
+      // Газ разрежается по мере расширения
+      const op = (baseOpacity * h.opacityMul * fade) / (1 + cfg.thinning * p * p);
+      h.shellU.uOpacity.value = op;
       h.shellU.uAge.value = h.age;
       const late = Math.min(1, Math.max(0, (p - 0.35) / 0.65));
       h.shellU.uErode.value = late * late * (3 - 2 * late) * 0.62;
 
       const coreT = Math.min(1, h.age / cfg.coreFlashDurationSec);
-      const coreR = Math.min(camDist * 0.04, Math.max(camDist * 0.01, cfg.coreRadius * K * (1 + coreT)));
+      const coreR = Math.min(camDist * cfg.coreMaxScreenFrac, Math.max(camDist * cfg.coreMinScreenFrac, cfg.coreRadius * K * (1 + coreT)));
       h.coreU.uCoreSize.value = coreR;
-      h.coreU.uOpacity.value = Math.pow(1 - coreT, 2) * Math.min(1, h.opacityMul * 1.4 * (1 + 0.8 * small)) * (0.6 + 0.4 * night);
+      h.coreU.uOpacity.value = Math.pow(1 - coreT, 2) * Math.min(1, h.opacityMul * 1.6) * (0.6 + 0.4 * night);
     }
 
     // Обновление от simDt (стабильно на любом Time-Warp и при кинематографичном замедлении)

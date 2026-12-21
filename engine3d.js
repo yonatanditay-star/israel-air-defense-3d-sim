@@ -43,7 +43,7 @@ vec3 hazeAirColor(vec3 rd, vec3 sun) {
 }
 // Предел видимости: у земли даль пропадает к ~75 км, с подъёмом камеры отодвигается к горизонту.
 // Одинаков для рельефа, облаков и линий; elev — крутизна луча (с большой высоты тонет только пологая даль)
-float hazeOrbit(float camKm) { return smoothstep(15.0, 120.0, camKm); }
+float hazeOrbit(float camKm) { return smoothstep(10.0, 55.0, camKm); }
 // Горизонт изогнутой Земли над плоской картой: наклон (синус угла) вниз от горизонтали, где кончается видимая
 // земля. У земли 0, с высотой растёт; карта, океан и облака растворяются по этой линии, на ней же стоит лимб
 float hazeHorizon(float camKm) {
@@ -70,8 +70,8 @@ float hazeLimit(float d, float camKm, float elev) {
     lineKm: 9,               // толщина яркой светлой линии у самого горизонта
     fresnelPower: 6,         // резкость: чем больше, тем ближе свечение прижато к краю
     intensity: 1.0,          // общая яркость
-    startAltKm: 20,          // ниже этой высоты камеры лимба нет, только дымка
-    fullAltKm: 85,           // с этой высоты лимб в полную силу
+    startAltKm: 10,          // ниже этой высоты камеры лимба нет, только дымка
+    fullAltKm: 50,           // с этой высоты лимб в полную силу
     dayColor: [0.20, 0.50, 1.00],
     twilightColor: [1.00, 0.46, 0.14],
     nightColor: [0.02, 0.05, 0.13]
@@ -671,6 +671,11 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
           vec3 dayZenith = vec3(0.24, 0.56, 0.96);
           vec3 dayHorizon = vec3(0.68, 0.87, 1.00);
           vec3 daySkyCol = mix(dayHorizon, dayZenith, pow(clamp(rd.y, 0.0, 1.0), 0.52)) * sunAlign;
+          // С высотой небо темнеет через густо-синий, а не через серый; у горизонта оно светлее
+          float deep = smoothstep(9.0, 45.0, camAltKm);
+          float eSky = max(rd.y + hazeHorizon(camAltKm), 0.0);
+          vec3 deepCol = mix(vec3(0.015, 0.06, 0.20), vec3(0.16, 0.42, 0.88), exp(-eSky / mix(0.30, 0.07, deep)));
+          daySkyCol = mix(daySkyCol, deepCol, deep);
           float groundAtten = hitsGround ? mix(0.08, 0.24, horizonFactor) : (0.85 + 0.55 * horizonFactor);
           vec3 limbCol = accumColor * sunAlign * rayleighPhase * groundAtten;
           limbCol = 1.0 - exp(-limbCol * 1.45);
@@ -681,11 +686,11 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
 
           // Слой дымки у земли: полоса у горизонта ровно того же цвета, в который уходят дальние горы.
           // Чем выше камера, тем тоньше полоса; из космоса остаётся обычный край атмосферы
-          float hazeUp = smoothstep(3.0, 25.0, camAltKm);
-          float hazeTop = mix(mix(0.32, 0.12, hazeUp), 0.055, smoothstep(25.0, 60.0, camAltKm));
-          float hazeBand = (1.0 - smoothstep(mix(0.07, 0.0, hazeUp), hazeTop, rd.y + hazeHorizon(camAltKm))) * uHazeOn * (1.0 - smoothstep(40.0, 95.0, camAltKm));
+          float hazeUp = smoothstep(3.0, 14.0, camAltKm);
+          float hazeTop = mix(mix(0.32, 0.12, smoothstep(2.0, 12.0, camAltKm)), 0.035, smoothstep(8.0, 28.0, camAltKm));
+          float hazeBand = (1.0 - smoothstep(mix(0.07, 0.0, hazeUp), hazeTop, rd.y + hazeHorizon(camAltKm))) * uHazeOn * (1.0 - smoothstep(22.0, 55.0, camAltKm));
           // край полосы на большой высоте синеет, а не сереет на фоне чёрного неба
-          finalCol = mix(finalCol, mix(vec3(0.14, 0.38, 0.85), hazeAirColor(rd, uHazeSunDir), mix(1.0, hazeBand, smoothstep(20.0, 45.0, camAltKm))), hazeBand);
+          finalCol = mix(finalCol, mix(vec3(0.14, 0.38, 0.85), hazeAirColor(rd, uHazeSunDir), mix(1.0, hazeBand, smoothstep(10.0, 25.0, camAltKm))), hazeBand);
           alpha = mix(alpha, 1.0, hazeBand);
           // Внутри облака его туман закрывает и небо
           finalCol = mix(finalCol, vec3(0.90, 0.92, 0.95), uHazeInCloud);
@@ -1137,7 +1142,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
             // у земли полностью тонут в дымке
             float low = 1.0 - smoothstep(5.0, 20.0, h1);
             float cEl = max(toCam.y, 0.0) / dist;
-            vHaze *= mix(0.72, 1.0, max(low, hazeOrbit(h1) * (1.0 - smoothstep(0.0, 0.03, cEl - hazeHorizon(h1)))));
+            vHaze *= mix(0.72, 1.0, max(low, 1.0 - smoothstep(0.0, 0.03, cEl - hazeHorizon(h1))));
             // Внутри облака дальние облака тонут в его тумане и не просвечивают сквозь ближние клубы
             float fog = uInCloud * (1.0 - exp(-dKm / 2.5));
             vHaze = max(vHaze, fog);

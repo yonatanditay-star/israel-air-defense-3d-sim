@@ -678,7 +678,9 @@
         const d = this._d.set(0, 1, 0).transformDirection(o.matrixWorld);
         const vac = clamp01((pos.y / 0.25 - 12) / 50);
         const fl = mo.flash || 0; // вспышка повторного запуска
-        this._put(F, n, 'iA', p.x, p.y, p.z, mo.k * (1 - 0.45 * vac) * (1 + 0.6 * fl));
+        const own = st.o.liquidPlume ? 1 - e._liquidPlumeShare(pos.y) : 1; // выше 22–34 км факел «Гадр» и «Шахаб-3» рисует engine3d.js
+        if (own < 0.01) continue;
+        this._put(F, n, 'iA', p.x, p.y, p.z, own * mo.k * (1 - 0.45 * vac) * (1 + 0.6 * fl));
         this._put(F, n, 'iB', d.x, d.y, d.z, st.seed);
         this._put(F, n, 'iP', mo.m.h * s * 1.35 * (1 + (mo.liquid ? 1.6 : 0.5) * vac) * (1 + 0.3 * fl), mo.m.r * s * 1.5 * (1 + (mo.liquid ? 7 : 2.2) * vac) * (1 + 1.6 * fl), vac, mo.liquid ? 1 + diamonds(p.y) : 0);
         n++;
@@ -687,6 +689,7 @@
       for (const b of e.spentStages.boosters) {
         const g = b.m.plumeGroup;
         if (b.free || !g || !g.visible || !b.m.mesh.visible || n >= this.maxFlames || !(KINDS[b.kind] || {}).liquid) continue;
+        if (b.worldPlume && e._liquidPlumeShare(b.pos.y) > 0.99) continue; // гаснет в engine3d.js
         const o = b.m.cone || (b.m.cone = g.children.find((c) => c.geometry.type === 'ConeGeometry'));
         const P = o.geometry.parameters;
         o.updateWorldMatrix(true, false);

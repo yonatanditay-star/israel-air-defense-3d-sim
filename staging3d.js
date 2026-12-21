@@ -40,6 +40,10 @@
     'a3-fr': { z: 1.8, beta: 30, burns: true, side: -1 }
   };
 
+  // У каких перехватчиков разделение даёт вакуумное гало: 2-я ступень «Хец-3» и «Хец-2». 1-я ступень «Хец-3» (~28 км)
+  // и «Станнер» — никогда, даже если на большом ускорении времени событие сработало чуть выше порога
+  const HALO_PARTS = new Set(['a3-2', 'a2-1']);
+
   class SpentStageManager {
     constructor(engine) {
       this.e = engine;
@@ -213,15 +217,15 @@
       this.boosters.push(b);
 
       this._sepFlash(pos, b.vel, back, simDt);
-      this._halo(threat.mesh, src, pos, back, b);
+      this._halo(threat.mesh, src, pos, back);
     }
 
     // Газовое гало в разреженном воздухе (_spawnVacuumHalo в engine3d.js, само отсекает высоты ниже 30 км). Только картинка
-    _halo(mesh, part, pos, back, body) {
+    _halo(mesh, part, pos, back) {
       const e = this.e;
       // Модель перехватчика здесь ещё стоит там, где была в прошлом кадре: берём от неё только сдвиг до стыка
       const at = e._getSeparationPlanePoint(mesh, part, mesh.position, new THREE.Vector3()).sub(mesh.position).add(pos);
-      e._spawnVacuumHalo(at, back.clone().negate(), pos.y / this.km, part, body);
+      e._spawnVacuumHalo(at, back.clone().negate(), pos.y / this.km, part);
     }
 
     _sepFlash(pos, vel, back, simDt) {
@@ -339,7 +343,8 @@
       if (s.shellsOnly) return;
       this._sepFlash(ic.pos, vel, back, 0); // перехватчик в этом кадре уже сдвинулся
       if (s.ring) this._ring(ic.pos, vel, back);
-      this._halo(mesh, Object.values(s.parts)[0], ic.pos, back, s.stages[0]);
+      const kind = Object.keys(s.parts)[0];
+      if (HALO_PARTS.has(kind)) this._halo(mesh, s.parts[kind], ic.pos, back);
     }
     // Запуск следующей ступени: вспышка, искры и удар струи, который подталкивает пустую ступень
     _ignition(s) {

@@ -2430,29 +2430,29 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       // Слой 1: мягкая расширяющаяся оболочка (складки, радиальные струи, Fresnel-край без «твёрдой сферы»)
       const shellVert = `
         varying vec3 vN;
-        varying vec3 vWPos;
+        varying vec3 vToCam;
         varying vec3 vLocal;
         #include <common>
         #include <logdepthbuf_pars_vertex>
         void main() {
           vLocal = position;
           vN = normalize(mat3(modelMatrix) * normal);
-          vec4 wp = modelMatrix * vec4(position, 1.0);
-          vWPos = wp.xyz;
-          gl_Position = projectionMatrix * viewMatrix * wp;
+          vec4 mv = modelViewMatrix * vec4(position, 1.0); // не через мировые координаты: точности float там не хватает, гало дрожит
+          vToCam = -mv.xyz * mat3(viewMatrix);
+          gl_Position = projectionMatrix * mv;
           #include <logdepthbuf_vertex>
         }
       `;
       const shellFrag = `
         ${sharedUniformDecl}
         varying vec3 vN;
-        varying vec3 vWPos;
+        varying vec3 vToCam;
         varying vec3 vLocal;
         #include <common>
         #include <logdepthbuf_pars_fragment>
         ${noiseGLSL}
         void main() {
-          vec3 V = normalize(cameraPosition - vWPos);
+          vec3 V = normalize(vToCam);
           vec3 N = normalize(vN);
           float ndv = abs(dot(N, V));
           vec3 d = normalize(vLocal);
@@ -2485,23 +2485,23 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       // Слой 2: тонкое рассеивающееся кольцо газа в плоскости разделения (перпендикулярно оси)
       const ringVert = `
         varying vec2 vUv;
-        varying vec3 vWPos;
+        varying vec3 vToCam;
         varying vec3 vPlaneN;
         #include <common>
         #include <logdepthbuf_pars_vertex>
         void main() {
           vUv = uv;
           vPlaneN = normalize(mat3(modelMatrix) * vec3(0.0, 0.0, 1.0));
-          vec4 wp = modelMatrix * vec4(position, 1.0);
-          vWPos = wp.xyz;
-          gl_Position = projectionMatrix * viewMatrix * wp;
+          vec4 mv = modelViewMatrix * vec4(position, 1.0); // не через мировые координаты: точности float там не хватает, гало дрожит
+          vToCam = -mv.xyz * mat3(viewMatrix);
+          gl_Position = projectionMatrix * mv;
           #include <logdepthbuf_vertex>
         }
       `;
       const ringFrag = `
         ${sharedUniformDecl}
         varying vec2 vUv;
-        varying vec3 vWPos;
+        varying vec3 vToCam;
         varying vec3 vPlaneN;
         #include <common>
         #include <logdepthbuf_pars_fragment>
@@ -2511,7 +2511,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
           float r = length(p);
           if (r > 1.0) discard;
           float ang = atan(p.y, p.x);
-          vec3 V = normalize(cameraPosition - vWPos);
+          vec3 V = normalize(vToCam);
 
           float n = haloFbm(vec3(p * uNoiseScale * 1.3, uSeed + uAge * 0.4));
           float c = 0.8;
@@ -2708,7 +2708,6 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       h.group.quaternion.setFromUnitVectors(this._haloTmp.zAxis, h.axis);
       h.group.visible = true;
       this.activeHalos.push(h);
-      this._updateVacuumHaloInstance(h);
       return h;
     }
 
@@ -2770,14 +2769,6 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       // Первые кадры рисуем пустое гало: шейдеры собираются заранее, а не в миг отделения
       if (this._haloWarm > 0) this.haloPool[0].group.visible = --this._haloWarm > 0;
       if (!this.activeHalos || !this.activeHalos.length) return;
-      // «День / ночь» по фону: та же логика высоты камеры, что и inGroundSky в шейдере атмосферы
-      const camAltKm = Math.max(0, this.camera.position.y / window.KM_TO_UNITS);
-      const t = Math.min(1, Math.max(0, (camAltKm - 10) / (68 - 10)));
-      const groundSky = this.showAtmosphere ? 1 - t * t * (3 - 2 * t) : 0;
-      const ovr = this.vacuumHaloNightOverride;
-      this.haloSharedUniforms.uNight.value = ovr === null || ovr === undefined ? 1 - groundSky : Math.min(1, Math.max(0, ovr));
-      this.haloSharedUniforms.uBrightness.value = VACUUM_HALO_VFX_CONFIG.brightness;
-
       const life = VACUUM_HALO_VFX_CONFIG.lifetimeSec;
       for (let i = this.activeHalos.length - 1; i >= 0; i--) {
         const h = this.activeHalos[i];
@@ -2791,8 +2782,21 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
           this._releaseVacuumHalo(h);
           continue;
         }
-        this._updateVacuumHaloInstance(h);
       }
+    }
+
+    // Вызывается, когда камера уже стоит на месте этого кадра: ракета за кадр пролетает столько же, сколько до камеры,
+    // и по прошлому положению камеры размер гало скакал бы от кадра к кадру (мерцание)
+    _drawVacuumHalos() {
+      if (!this.activeHalos || !this.activeHalos.length) return;
+      // «День / ночь» по фону: та же логика высоты камеры, что и inGroundSky в шейдере атмосферы
+      const camAltKm = Math.max(0, this.camera.position.y / window.KM_TO_UNITS);
+      const t = Math.min(1, Math.max(0, (camAltKm - 10) / (68 - 10)));
+      const groundSky = this.showAtmosphere ? 1 - t * t * (3 - 2 * t) : 0;
+      const ovr = this.vacuumHaloNightOverride;
+      this.haloSharedUniforms.uNight.value = ovr === null || ovr === undefined ? 1 - groundSky : Math.min(1, Math.max(0, ovr));
+      this.haloSharedUniforms.uBrightness.value = VACUUM_HALO_VFX_CONFIG.brightness;
+      for (const h of this.activeHalos) this._updateVacuumHaloInstance(h);
     }
 
     _spawnParticle(pos, vel, colorHex, startScale, endScale, life, additive = true, startOpacity = 0.9) {
@@ -12644,6 +12648,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       this.camera.position.set(camX, camY, camZ);
       this.camera.lookAt(targetX, lookY, targetZ);
       this.spentStages.draw();
+      this._drawVacuumHalos();
       this.solidPlume.draw();
 
       // Обновляем центр сферической оболочки атмосферы 1:1 под текущую область обзора камеры

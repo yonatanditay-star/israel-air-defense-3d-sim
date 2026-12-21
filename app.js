@@ -1242,6 +1242,25 @@
     });
   }
 
+  // «Power»: кинематографичный прогон «Шахаб-3» против «Хец-3» на реальной симуляции
+  const btnPower = document.getElementById('btnPower');
+  const onPowerState = (active, ts) => {
+    if (btnPower) btnPower.classList.toggle('active', !!active);
+    document.querySelectorAll('[data-timescale]').forEach((b) => {
+      b.classList.toggle('active', !active && Number(b.dataset.timescale) === ts);
+    });
+  };
+  if (btnPower) {
+    btnPower.addEventListener('click', () => {
+      if (engine.powerRunning) {
+        engine.stopPower('user');
+      } else {
+        if (engine.soundEnabled) engine._ensureRocketAudio();
+        engine.startPower(onPowerState);
+      }
+    });
+  }
+
   if (btnTrailerPrev) btnTrailerPrev.addEventListener('click', () => engine.stepTrailerChapter(-1));
   if (btnTrailerNext) btnTrailerNext.addEventListener('click', () => engine.stepTrailerChapter(1));
   trailerChBtns.forEach((btn) => {
@@ -1452,7 +1471,9 @@
       });
       engine.setCameraPreset(preset);
     } else if (e.code === 'Escape') {
-      if (helpModal && helpModal.style.display !== 'none') {
+      if (engine.powerRunning) {
+        engine.stopPower('user');
+      } else if (helpModal && helpModal.style.display !== 'none') {
         toggleHelp(false);
       } else if (engine.placementMode) {
         engine.cancelPlacementMode();

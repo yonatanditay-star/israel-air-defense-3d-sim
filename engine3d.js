@@ -38,6 +38,31 @@
     exitSec: 0.7 // реальные секунды торможения камеры и плавного возврата темпа к обычному
   };
 
+  // Сценарий «Power»: реальный пуск «Шахаб-3» и реальный перехват «Хец-3», режиссура только камерой и темпом времени.
+  // Высоты в км, время сцены — секунды симуляции (simDt), сглаживание камеры/темпа — по реальному dt (≤ 0,05 с)
+  const POWER_SEQUENCE_CONFIG = {
+    launchHoldSimSec: 7, // 1× на старте: установка, вал пыли, выход ракеты
+    warpAscent: 8, // разгон подъёма до зоны «медузы»
+    jellyfishStartAltKm: 30, // факел-«медуза» (Тип B) раскрывается с 22 км, читается с ~30 км
+    jellyfishSlowFactor: 1.5, // темп во время раскрытия «медузы»
+    separationLeadKm: 4, // за столько км до высоты отделения — приближение к корпусу
+    separationSlowFactor: 0.5, // темп на отделении ступени (Тип A)
+    separationHoldRealSec: 3.2, // крупный план после отделения, секунды по часам
+    warpIntercept: 30, // разгон до перехвата
+    interceptSlowFactor: 0.2, // справка: замедление удара ведёт штатный кинокадр (0,004–0,35×), далее авто-отъезд Типа C
+    preInterceptLeadSimSec: 2.0, // к этому запасу до входа в кинокадр темп снижен до ~1×
+    minEventFrames: 24, // темп ≤ остаток_до_события / (0,05 с · кадры): событие не пролетит даже при 20 FPS
+    launchDistKm: 0.7, // вне облака пыли (вал 0,1–0,25 км), установка и выход ракеты в кадре
+    launchAimUpKm: 0.12, // точка взгляда над установкой: видно и ПУ, и начало подъёма
+    ascentDistKm: 0.09,
+    jellyfishDistKm: 16,
+    separationDistKm: 0.035,
+    cruiseDistKm: 1.2,
+    camLambda: 1.6, // 1/с: плавность дистанции/углов
+    warpLambda: 1.2, // 1/с: плавность темпа
+    safetyTimeoutSec: 300 // аварийный выход по часам
+  };
+
   // Управление камерой: дефолты (пользовательские множители и инверсия сохраняются в localStorage[storageKey])
   const CAMERA_CONTROL_CONFIG = {
     storageKey: 'pvoCameraControls',
@@ -7843,6 +7868,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
     // Автоматический событийный 5-главный кинематографичный 3D-трейлер (без рассинхрона таймеров!):
     // БПЛА → РСЗО «Град» → Крылатая «Сумар» → «Гадр» → «Шахаб-3» (каждая глава: цель → пуск ПВО → слежение за перехватчиком → замедленный перехват!)
     startTrailer(onChapter, onEnd, onFade, onPreload) {
+      if (this.powerRunning) this.stopPower('trailer');
       this.stopTrailer(false);
       // Гарантируем, что в Трейлере стоят все 4 батареи ПВО и все 5 пусковых установок угроз!
       const missingLaunchers =
@@ -8961,6 +8987,231 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       this.targetCam.distance = this.camState.distance;
     }
 
+    // ── Сценарий «Power» ──
+    startPower(onState) {
+      if (this.powerRunning) return;
+      if (this.trailerRunning) this.stopTrailer(true);
+      this._powerOnState = onState || null;
+      this._powerInternal = true;
+      const saved = { timeScale: this.timeScale > 0 ? this.timeScale : 1, cinematicIntercept: this.cinematicIntercept };
+      this.clearSimulation();
+      const hasArrow3 = this.systems.some((s) => (s.typeId || s.id) === 'arrow-3');
+      if (!hasArrow3 || !this.shahabLaunchers.ballisticSpace.length) this.loadDefaultTemplate();
+      const launcher = this.shahabLaunchers.ballisticSpace[0] || null;
+      this.cinematicIntercept = true; // финал — штатный замедленный перехват и авто-отъезд Типа C
+      this._lookOn = false;
+      if (launcher) this._focusOnLauncher(launcher, true);
+      this.launchThreat('ballisticSpace', 0, false, null, launcher);
+      const th = this.threats[this.threats.length - 1] || null;
+      this._powerInternal = false;
+      if (!th) {
+        this.cinematicIntercept = saved.cinematicIntercept;
+        return;
+      }
+      this._power = { saved, th, phase: 'LAUNCH_CLOSEUP', simT: 0, realT: 0, phaseReal: 0, sepReal: -1, prevAlt: th.currentPos ? th.currentPos.y / window.KM_TO_UNITS : 0, vy: 0, prevSep: -1, closing: 0, hx: Math.sin(launcher ? launcher.yaw || 0 : 0), hz: Math.cos(launcher ? launcher.yaw || 0 : 0) };
+      this.powerRunning = true;
+      this.setTimeScale(1);
+      // Камера: чуть сбоку и снизу на установку, вне облака пыли
+      this.targetCam.distance = POWER_SEQUENCE_CONFIG.launchDistKm * window.KM_TO_UNITS;
+      this.targetCam.pitch = -0.07; // чуть снизу: камера ~45 м над землёй, взгляд немного вверх
+      if (launcher) this.targetCam.targetY = this.getTerrainY(launcher.basePos.x, launcher.basePos.z) + POWER_SEQUENCE_CONFIG.launchAimUpKm * window.KM_TO_UNITS;
+      this.camState = { ...this.targetCam };
+      const c0 = this.targetCam;
+      const h0 = Math.cos(c0.pitch) * c0.distance;
+      this._power.aimX = c0.targetX;
+      this._power.aimY = c0.targetY;
+      this._power.aimZ = c0.targetZ;
+      this._power.camX = c0.targetX + Math.sin(c0.yaw) * h0;
+      this._power.camY = c0.targetY + Math.sin(c0.pitch) * c0.distance;
+      this._power.camZ = c0.targetZ + Math.cos(c0.yaw) * h0;
+      if (this._powerOnState) this._powerOnState(true, 1);
+    }
+
+    stopPower(reason = 'user') {
+      if (!this.powerRunning) return;
+      const P = this._power;
+      this.powerRunning = false;
+      this._power = null;
+      this.cinematicIntercept = P.saved.cinematicIntercept;
+      const ts = this.timeScale === 0 ? 0 : P.saved.timeScale;
+      this.setTimeScale(ts);
+      if (this.focusedThreatId !== null) this.unfollowThreat();
+      // Камера остаётся на месте, yaw/pitch берутся из фактического вектора взгляда — дальше свободный осмотр без рывка
+      if (this._canLookInPlace() && !this.dragMode) this._startLook();
+      if (this._powerOnState) this._powerOnState(false, ts, reason);
+    }
+
+    _powerAimDist(kc, km) {
+      const tc = this.targetCam;
+      tc.distance += (km * window.KM_TO_UNITS - tc.distance) * kc;
+    }
+
+    _powerAimYaw(kc, yaw, pitch) {
+      if (this.dragMode) return;
+      const tc = this.targetCam;
+      let d = ((yaw - tc.yaw + Math.PI) % (Math.PI * 2)) - Math.PI;
+      if (d < -Math.PI) d += Math.PI * 2;
+      tc.yaw += d * kc;
+      tc.pitch += (pitch - tc.pitch) * kc;
+    }
+
+    _powerFollow(id) {
+      this._powerInternal = true;
+      this.followThreat(id, false);
+      this._powerInternal = false;
+    }
+
+    // Шаг сценария (после расчёта кадра): фазы по реальным событиям симуляции, темп ограничен остатком до событий
+    _updatePower(dt, simDt) {
+      const P = this._power;
+      const C = POWER_SEQUENCE_CONFIG;
+      const U = window.KM_TO_UNITS;
+      if (!P || this.timeScale === 0) return; // пауза пользователя: сценарий стоит вместе с симуляцией
+      const rdt = Math.min(dt, 0.05);
+      P.realT += rdt;
+      P.phaseReal += rdt;
+      P.simT += simDt;
+      const th = P.th;
+      if (P.realT > C.safetyTimeoutSec) return this.stopPower('timeout');
+      const alt = th.currentPos ? th.currentPos.y / U : 0;
+      if (simDt > 1e-6) {
+        P.vy += ((alt - P.prevAlt) / simDt - P.vy) * Math.min(1, rdt * 4);
+        P.prevAlt = alt;
+      }
+      const peakKm = (th.peakY || 0) / U;
+      const sepAlt = Math.min(80, Math.max(15, peakKm * 0.92)); // та же высота отделения, что в физике (только чтение)
+      const ic = this.interceptors.find((i) => i.alive && i.threat === th) || null;
+      // Остаток времени симуляции до ближайшего события, которое нельзя пролететь
+      let remain = Infinity;
+      const vy = Math.max(0.05, P.vy);
+      if (P.phase === 'ASCENT_TRACK_WARP' && alt < C.jellyfishStartAltKm) remain = Math.min(remain, (C.jellyfishStartAltKm - alt) / vy);
+      if (!th.stageSeparated) remain = Math.min(remain, Math.max(0, sepAlt - alt) / vy);
+      if (ic && ic.mesh && th.currentPos) {
+        const sep = ic.mesh.position.distanceTo(th.currentPos) / U;
+        if (P.prevSep >= 0 && simDt > 1e-6) P.closing += ((P.prevSep - sep) / simDt - P.closing) * Math.min(1, rdt * 4);
+        P.prevSep = sep;
+        if (P.closing > 0.1) remain = Math.min(remain, Math.max(0, sep - 9) / P.closing - C.preInterceptLeadSimSec);
+      }
+      const cap = Math.max(0.35, Math.max(0, remain) / (0.05 * C.minEventFrames));
+      const kc = 1 - Math.exp(-C.camLambda * rdt);
+      const tc = this.targetCam;
+      const aimDist = this._powerAimDist;
+      const aimYaw = this._powerAimYaw;
+      // Курс ракеты (горизонтальная проекция направления к следующей точке)
+      // (по смещению между кадрами — без вызовов, создающих векторы)
+      if (th.alive && th.currentPos) {
+        const cp = th.currentPos;
+        if (P.px !== undefined) {
+          const ddx = cp.x - P.px;
+          const ddz = cp.z - P.pz;
+          const dl = Math.hypot(ddx, ddz);
+          if (dl > 1e-7) {
+            P.hx += (ddx / dl - P.hx) * Math.min(1, rdt * 3);
+            P.hz += (ddz / dl - P.hz) * Math.min(1, rdt * 3);
+          }
+        }
+        P.px = cp.x;
+        P.pz = cp.z;
+      }
+      const hl = Math.hypot(P.hx, P.hz) || 1;
+      const hx = P.hx / hl;
+      const hz = P.hz / hl;
+      const rearYaw = Math.atan2(-hx, -hz) + 0.75; // сзади-сбоку в 3/4
+      let warp = 1;
+      if (P.phase === 'LAUNCH_CLOSEUP') {
+        warp = 1;
+        // Камера стоит на месте, взгляд плавно переходит с установки на уходящую ракету
+        if (th.currentPos) {
+          const g = Math.max(0, Math.min(1, (P.simT - 0.6) / 2.4));
+          const w = 0.6 * g * g * (3 - 2 * g); // взгляд между установкой и ракетой: внизу земля и дымный вал, вверху уходящая ракета
+          tc.targetX = P.aimX + (th.currentPos.x - P.aimX) * w;
+          tc.targetY = P.aimY + (th.currentPos.y - P.aimY) * w;
+          tc.targetZ = P.aimZ + (th.currentPos.z - P.aimZ) * w;
+          const ox = P.camX - tc.targetX;
+          const oy = P.camY - tc.targetY;
+          const oz = P.camZ - tc.targetZ;
+          tc.distance = Math.max(1e-4, Math.hypot(ox, oy, oz));
+          tc.pitch = Math.asin(Math.max(-1, Math.min(1, oy / tc.distance)));
+          if (Math.hypot(ox, oz) > 1e-6) tc.yaw = Math.atan2(ox, oz);
+          const cs = this.camState;
+          cs.targetX = tc.targetX;
+          cs.targetY = tc.targetY;
+          cs.targetZ = tc.targetZ;
+          cs.distance = tc.distance;
+          cs.pitch = tc.pitch;
+          cs.yaw = tc.yaw;
+        }
+        if (P.simT >= C.launchHoldSimSec) {
+          P.phase = 'ASCENT_TRACK_WARP';
+          P.phaseReal = 0;
+          const d0 = tc.distance;
+          const y0 = tc.yaw;
+          const p0 = tc.pitch;
+          if (th.alive) this._powerFollow(th.id);
+          // Слежение начинается ровно из текущего кадра, без скачка
+          this.targetCam.distance = this.camState.distance = d0;
+          this.targetCam.yaw = this.camState.yaw = y0;
+          this.targetCam.pitch = this.camState.pitch = p0;
+        }
+      } else if (P.phase === 'ASCENT_TRACK_WARP') {
+        warp = C.warpAscent;
+        aimDist.call(this, kc, C.ascentDistKm + Math.max(0, alt - 2) * 0.004);
+        aimYaw.call(this, kc, rearYaw, 0.12);
+        if (alt >= C.jellyfishStartAltKm - 2) {
+          P.phase = 'JELLYFISH_SHOWCASE';
+          P.phaseReal = 0;
+        }
+      } else if (P.phase === 'JELLYFISH_SHOWCASE') {
+        warp = C.jellyfishSlowFactor;
+        aimDist.call(this, kc, C.jellyfishDistKm * Math.min(1, 0.35 + (alt - C.jellyfishStartAltKm) / 30));
+        aimYaw.call(this, kc, Math.atan2(hz, -hx), -0.15); // сбоку и чуть снизу: веер читается на фоне тёмного неба
+        if (th.stageSeparated || alt >= sepAlt - C.separationLeadKm) {
+          P.phase = 'SEPARATION_ZOOM';
+          P.phaseReal = 0;
+        }
+      } else if (P.phase === 'SEPARATION_ZOOM') {
+        // До отделения подходим к корпусу при ~1×, на самом отделении — замедление
+        warp = th.stageSeparated ? C.separationSlowFactor : 1;
+        // Освещённый бок: камера со стороны Солнца, чуть позади по курсу
+        const sun = this.atmosphereUniforms.uSunDir.value;
+        aimDist.call(this, kc, C.separationDistKm);
+        aimYaw.call(this, kc, Math.atan2(sun.x, sun.z) - 0.45 * Math.sign(hx * sun.z - hz * sun.x || 1), 0.08);
+        if (th.stageSeparated && P.sepReal < 0) P.sepReal = P.realT;
+        if (P.sepReal >= 0 && P.realT - P.sepReal >= C.separationHoldRealSec) {
+          P.phase = 'INTERCEPT_CRUISE_WARP';
+          P.phaseReal = 0;
+        }
+        if (!th.alive) P.phase = 'INTERCEPT_SLOWMO_FINALE';
+      } else if (P.phase === 'INTERCEPT_CRUISE_WARP') {
+        warp = C.warpIntercept;
+        aimDist.call(this, kc, C.cruiseDistKm);
+        aimYaw.call(this, kc, rearYaw, 0.14);
+        if (this.savedCamBeforeSlowMo || !th.alive) {
+          P.phase = 'INTERCEPT_SLOWMO_FINALE';
+          P.phaseReal = 0;
+        }
+      }
+      if (P.phase === 'INTERCEPT_SLOWMO_FINALE') {
+        // Камерой и темпом владеют штатный кинокадр и авто-отъезд Типа C; сценарий только ждёт их окончания
+        warp = 1;
+        const dollyOn = this._dolly && this._dolly.on;
+        if (!this.savedCamBeforeSlowMo && !dollyOn && P.phaseReal > 0.5) {
+          P.phase = 'COMPLETE_HOLD';
+          P.phaseReal = 0;
+        }
+        if (P.phaseReal > 60) return this.stopPower('timeout');
+      }
+      if (P.phase === 'COMPLETE_HOLD') {
+        warp = 1;
+        if (P.phaseReal > 0.4) return this.stopPower('done');
+      }
+      // Темп: плавно к цели фазы, но никогда выше потолка по остатку до события
+      const kw = 1 - Math.exp(-C.warpLambda * rdt);
+      let ts = this.timeScale + (warp - this.timeScale) * kw;
+      if (Math.abs(ts - warp) < 0.01) ts = warp;
+      this.setTimeScale(Math.max(0.05, Math.min(ts, cap)));
+    }
+
     // Текущий радиус слоя гало (км) — та же кривая расширения, что в _drawExoHalos
     _exoLayerKm(L, maxKm, life, age) {
       const tn = Math.min(1, age / Math.max(life, 1e-3));
@@ -8969,6 +9220,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
 
     // Выход из авто-отъезда: камера остаётся там, где стоит (замедление возвращает её не в старую точку, а сюда)
     _endExoDolly(byUser) {
+      if (byUser && this.powerRunning && !this._powerInternal) this.stopPower('user');
       const dl = this._dolly;
       if (!dl || !dl.on) return;
       dl.on = false;
@@ -9132,6 +9384,8 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
         const dy = e.clientY - this.lastMouse.y;
         this.lastMouse = { x: e.clientX, y: e.clientY };
 
+        // ЛКМ во время «Power» (кроме авто-отъезда Типа C, где она только снимает автонаведение) — рука главнее сценария
+        if (this.powerRunning && this.dragMode === 'orbit' && !(this._dolly && this._dolly.on)) this.stopPower('user');
         if (this.dragMode === 'orbit' && this._canLookInPlace()) {
           this._lookDrag(dx, dy);
         } else if (this.dragMode === 'orbit') {
@@ -12605,6 +12859,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
     }
 
     clearSimulation() {
+      if (this.powerRunning && !this._powerInternal) this.stopPower('clear');
       if (this._dolly) {
         this._dolly.on = false;
         this._dolly.h = null;
@@ -13185,6 +13440,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       }
 
       this.currentEffectiveScale = cinematicScale;
+      if (this.powerRunning) this._updatePower(dt, dt * cinematicScale);
       const simDt = dt * cinematicScale;
       const distance = this.camState.distance;
 
@@ -13952,7 +14208,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
               this.camState.pitch = cinematicPitch;
             }
           }
-        } else if (this.camState.distance < 2.5) {
+        } else if (this.camState.distance < 2.5 || this.powerRunning) {
           this.camState.targetX = activeCamFocus.x;
           this.camState.targetY = activeCamFocus.y;
           this.camState.targetZ = activeCamFocus.z;

@@ -1113,6 +1113,8 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
         vertexShader: `
           uniform float uPxPerUnit;
           varying float vSoft;
+          varying vec4 vGraze;
+          varying vec2 vGrazeLim;
           attribute vec4 aA; // центр, ширина
           attribute vec4 aB; // высота, плотность, номер рисунка + случайная дробь, яркость (у перистых — направление ветра)
           uniform float uInCloud;
@@ -1179,14 +1181,20 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
             float fog = uInCloud * (1.0 - exp(-dKm / 2.5));
             vHaze = max(vHaze, fog);
             vAlpha = thin * aB.y * smoothstep(0.65, 2.0, dist) * (1.0 - smoothstep(0.80, 1.0, vHaze) * low) * (1.0 - smoothstep(0.45, 0.85, fog)) * hazeEdge(h1, cEl);
-            // Перистый слой ровно на высоте камеры виден с ребра, тонкой мерцающей чертой: прячем
-            if (cirrus > 0.5) vAlpha *= smoothstep(0.012, 0.06, abs(toCam.y) / dist);
-            gl_Position = projectionMatrix * viewMatrix * vec4(center + right * q.x + up * q.y, 1.0);
+            vec3 wp = center + right * q.x + up * q.y;
+            // Перистый слой (12–16 км) с близкой высоты виден почти с ребра: волокна сжимались в прямую светлую черту
+            // во весь экран. Гасим по углу луча в каждой точке; далеко над слоем такой черты нет, там он виден до горизонта
+            vGraze = vec4(wp - cameraPosition, cirrus);
+            float flat1 = 1.0 - smoothstep(2.5, 9.0, abs(cameraPosition.y - 3.5));
+            vGrazeLim = mix(vec2(0.012, 0.06), vec2(0.10, 0.32), flat1);
+            gl_Position = projectionMatrix * viewMatrix * vec4(wp, 1.0);
             #include <logdepthbuf_vertex>
           }`,
         fragmentShader: `
           uniform sampler2D uMap;
           varying float vSoft;
+          varying vec4 vGraze;
+          varying vec2 vGrazeLim;
           varying vec2 vUv;
           varying float vAlpha;
           varying float vTint;
@@ -1201,6 +1209,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
             vec4 tex = texture2D(uMap, vUv, vSoft); // мелкие рисунки берём на ступень мягче
             // Плотнее в теле облака, мягкий край остаётся: полупрозрачная белизна над тёмным морем выглядела серой
             float alpha = min(1.0, tex.a * vAlpha * 1.3);
+            if (vGraze.w > 0.5) alpha *= smoothstep(vGrazeLim.x, vGrazeLim.y, abs(vGraze.y) / length(vGraze.xyz));
             if (alpha < 0.012) discard;
             float L = tex.a > 0.004 ? tex.r / tex.a : 1.0;
             // Облака белые: тень в основании только лёгкая, для объёма, без серых масс

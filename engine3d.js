@@ -1311,16 +1311,30 @@
       `;
 
       // Слой 1: мягкая расширяющаяся оболочка (складки, радиальные струи, Fresnel-край без «твёрдой сферы»)
+      // Купол «медузы»: передняя (+Z) половина — округлый колокол, задняя — вытянутые щупальца-струи газа
       const shellVert = `
+        uniform float uExpand;
+        uniform float uSeed;
+        uniform float uAge;
         varying vec3 vN;
         varying vec3 vWPos;
         varying vec3 vLocal;
+        varying float vTent;
         #include <common>
         #include <logdepthbuf_pars_vertex>
         void main() {
+          vec3 p = position;
+          float phi = atan(p.y, p.x);
+          float lower = smoothstep(0.05, -0.95, p.z);
+          float s1 = 0.5 + 0.5 * sin(phi * 9.0 + uSeed * 5.0 + sin(phi * 3.0 + uAge * 0.6 + uSeed) * 1.3);
+          float streak = pow(s1, 3.0);
+          float len = 1.0 + lower * streak * (0.25 + 0.95 * uExpand);
+          p.z = p.z > 0.0 ? p.z * 0.62 : p.z * len;
+          p.xy *= 1.0 - lower * (1.0 - streak) * 0.55;
+          vTent = lower * streak;
           vLocal = position;
-          vN = normalize(mat3(modelMatrix) * normal);
-          vec4 wp = modelMatrix * vec4(position, 1.0);
+          vN = normalize(mat3(modelMatrix) * normalize(position));
+          vec4 wp = modelMatrix * vec4(p, 1.0);
           vWPos = wp.xyz;
           gl_Position = projectionMatrix * viewMatrix * wp;
           #include <logdepthbuf_vertex>
@@ -1331,6 +1345,7 @@
         varying vec3 vN;
         varying vec3 vWPos;
         varying vec3 vLocal;
+        varying float vTent;
         #include <common>
         #include <logdepthbuf_pars_fragment>
         ${noiseGLSL}
@@ -1348,6 +1363,8 @@
           float rim = pow(1.0 - ndv, 1.7) * smoothstep(0.0, 0.5, ndv);
           float bell = 0.55 + 0.45 * smoothstep(-0.8, 0.6, d.z);
           float density = (body * 0.55 + rim * 0.5) * jets * folds * bell;
+          float tipFade = mix(1.0, smoothstep(-1.0, -0.25, d.z), step(d.z, 0.0));
+          density = density * (1.0 + vTent * 0.9) * (0.25 + 0.75 * tipFade) * (0.7 + 0.6 * haloFbm(vec3(phi * 4.0, d.z * 5.0 - uAge * 0.8, uSeed)));
 
           float sunFacing = dot(N, uSunDir) * 0.5 + 0.5;
           float fwdScatter = pow(max(0.0, dot(-V, uSunDir)), 3.0);
@@ -1446,7 +1463,7 @@
         }
       `;
 
-      const shellGeo = new THREE.SphereGeometry(1, 28, 18);
+      const shellGeo = new THREE.SphereGeometry(1, 72, 40);
       const ringGeo = new THREE.PlaneGeometry(2, 2);
       const coreGeo = new THREE.PlaneGeometry(2, 2);
       const shared = this.haloSharedUniforms;

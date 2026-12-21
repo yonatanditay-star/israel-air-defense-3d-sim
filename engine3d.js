@@ -499,7 +499,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
     },
     dayOpacityMul: 0.5, // над яркой дневной Землёй / низкая камера (аддитивный газ приглушается)
     brightnessScale: 1.0, // общая подстройка яркости
-    sunGlowStrength: 0.8, // тёплый опаловый оттенок со стороны Солнца
+    sunGlowStrength: 1, // доля деликатного опалового отлива со стороны Солнца (×0.15 в шейдере)
     renderOrder: 21
   };
 
@@ -2922,7 +2922,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
         #include <common>
         #include <logdepthbuf_pars_vertex>
         void main() {
-          vL = normalize(position);
+          vL = normalize(position); // локальное направление: из него — объёмный декартов шум без полюсов
           vec4 wp = modelMatrix * vec4(position, 1.0);
           vN = normalize(mat3(modelMatrix) * normal);
           vV = cameraPosition - wp.xyz;
@@ -2932,7 +2932,8 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       const frag = `
         uniform sampler2D uNoise;
         uniform vec3 uSunDir;
-        uniform float uOpacity, uT, uSeed, uMist, uNight, uBrightness, uSunGlow, uDay, uVeil;
+        uniform float uOpacity, uT, uSeed, uMist, uNight, uBrightness, uSunGlow, uDay, uVeil, uEarthR;
+        uniform vec3 uSphereCenter;
         varying vec3 vN, vV, vL;
         #include <common>
         #include <logdepthbuf_pars_fragment>
@@ -2941,38 +2942,39 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
           #include <logdepthbuf_fragment>
           vec3 n = normalize(vN), v = normalize(vV);
           float ndv = clamp(abs(dot(n, v)), 0.0, 1.0);
-          // Мягкий шум и радиальные волокна — только яркость в узком диапазоне, дыр нет
-          vec3 q = vL * 1.3 + vec3(uSeed, uSeed * 0.37, uSeed * 0.71);
-          float softFbm = 0.5 * (tex(q.xy + uT * 0.05) + tex(q.yz * 1.7 + 0.31));
-          // Радиальные волокна от центра к краю (угол вокруг луча зрения) и мягкие концентрические переливы
-          vec3 tg = normalize(n - v * dot(n, v) + vec3(1e-4));
-          vec3 bx = normalize(cross(v, vec3(0.0, 1.0, 0.07)));
-          float ang = atan(dot(tg, cross(v, bx)), dot(tg, bx));
-          vec2 cs = vec2(cos(ang), sin(ang)); // без шва по углу
-          float radialStreaks = 0.6 * tex(cs * 0.55 * (1.0 + 0.6 * ndv) + uSeed * 0.13 - uT * 0.04) + 0.4 * tex(cs * 1.1 * (1.0 + ndv) - uSeed * 0.07);
-          float conc = 0.88 + 0.12 * sin(ndv * 16.0 + uSeed + uT * 2.5);
-          float cloudMod = mix(0.72, 1.0, softFbm) * mix(0.74, 1.0, radialStreaks) * conc;
+          // Только декартов многочастотный шум по трём плоскостям (как объёмный fBm): ни угла, ни полюса, ни дыр
+          vec3 q = vL * 1.3 + vec3(uSeed, uSeed * 0.37, uSeed * 0.71) + uT * 0.04;
+          float softFbm = 0.5 * tex(q.xy) + 0.3 * tex(q.yz * 2.1 + 0.31) + 0.2 * tex(q.zx * 4.3 + 0.67);
+          float cloudMod = mix(0.84, 1.0, softFbm);
           float prof;
           if (uVeil > 0.5) {
-            // Вуаль: плотность к середине, у края сферы ровно 0
-            prof = pow(ndv, 2.5);
+            // Вуаль: степенной спад, у кромки сферы почти гауссово в 0
+            prof = pow(ndv, 3.4);
           } else {
-            // Оболочка: светящийся пик внутри силуэта (ndv ≈ 0.42), край обнулён задолго до кромки, центр заполнен
-            // Пик глубже внутри силуэта (ndv ≈ 0.55), спад к краю шире: у кромки сферы с запасом 0
-            float edgeFade = smoothstep(0.0, 0.62, ndv);
-            float ringGlow = pow(clamp(1.0 - abs(ndv - 0.55) / 0.5, 0.0, 1.0), 2.0);
-            float centerFill = uMist * pow(ndv, 1.2) * (1.0 - 0.35 * uT); // светящийся пар внутри держится дольше
-            prof = edgeFade * (0.65 * ringGlow + centerFill);
+            // Оболочка: без кольца; яркость растёт к центру силуэта, край обнулён широким smoothstep (в квадрате — мягче)
+            float edgeFade = smoothstep(0.0, 0.72, ndv);
+            float centerFill = 0.55 + uMist * (1.0 - 0.35 * uT); // светящийся пар внутри, к концу жизни слабее
+            prof = edgeFade * edgeFade * mix(0.45, 1.0, ndv) * centerFill;
           }
-          // Молочно-белый / серебристо-голубой, со стороны Солнца мягкий тёплый опаловый отлив; тень не уходит в чёрное
-          // Плотнее в сторону суммарного импульса (локальная ось Y группы), туда же летят обломки
-          prof *= 1.0 + 0.3 * vL.y;
-          float lit = smoothstep(-0.3, 0.85, dot(n, uSunDir));
-          vec3 cool = uVeil > 0.5 ? vec3(0.70, 0.81, 1.0) : vec3(0.80, 0.88, 1.0);
-          vec3 warm = mix(cool, vec3(1.0, 0.91, 0.78), uSunGlow);
-          vec3 col = mix(cool, warm, lit);
-          // Днём над яркой Землёй — приглушено, чтобы аддитивный газ не стал глухим белым кругом
-          float a = prof * cloudMod * uOpacity * uBrightness * mix(uDay, 1.0, uNight);
+          // Чуть плотнее в сторону суммарного импульса (локальная ось Y группы), туда же летят обломки
+          prof *= 1.0 + 0.25 * vL.y;
+          // Чистый серебристо-голубой / молочно-белый; со стороны Солнца лишь деликатный опаловый отлив (≤ 0.15)
+          float lit = smoothstep(0.0, 0.9, dot(n, uSunDir));
+          vec3 cool = uVeil > 0.5 ? vec3(0.72, 0.84, 1.0) : vec3(0.88, 0.93, 1.0);
+          vec3 col = mix(cool, vec3(1.0, 0.97, 0.92), 0.15 * lit * uSunGlow);
+          // Где за газом освещённая Земля/облака (луч из камеры упирается в дневную сторону) — аддитив слабее,
+          // чтобы не выбивать облака в белое; на чёрном космосе — полная сила
+          vec3 rd = -v, oc = cameraPosition - uSphereCenter;
+          float bq = dot(oc, rd), hq = bq * bq - (dot(oc, oc) - uEarthR * uEarthR);
+          float overLit = 0.0;
+          if (hq > 0.0) {
+            float th = -bq - sqrt(hq);
+            if (th > 0.0) {
+              vec3 hp = normalize(oc + rd * th);
+              overLit = smoothstep(-0.05, 0.35, dot(hp, uSunDir)) * smoothstep(0.0, 0.03, hq / (uEarthR * uEarthR)); // мягко у лимба
+            }
+          }
+          float a = prof * cloudMod * uOpacity * uBrightness * mix(uDay, 1.0, uNight) * mix(1.0, 0.6, overLit);
           if (a < 0.002) discard;
           gl_FragColor = vec4(col, a);
         }`;
@@ -3015,7 +3017,9 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
         uBrightness: { value: cfg.brightnessScale },
         uSunGlow: { value: cfg.sunGlowStrength },
         uDay: { value: cfg.dayOpacityMul },
-        uVeil: { value: 0 }
+        uVeil: { value: 0 },
+        uSphereCenter: this.atmosphereUniforms.uSphereCenter, // живая ссылка: центр Земли
+        uEarthR: this.atmosphereUniforms.uEarthRadius
       });
 
       // Обломки: один общий THREE.Points на весь пул, у каждого события свой отрезок

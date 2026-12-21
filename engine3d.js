@@ -492,6 +492,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
 
       this._initThree();
       this.glowTex = this._makeSoftGlowTexture();
+      this._warmQueue = ['uav', 'rocket', 'cruise', 'ghadr', 'ballistic', 'tamir', 'stunner', 'arrow2', 'arrow3'];
       this.tamirSparkTex = this._makeTamirSparkTexture();
       this.reentryRibbonTex = this._makeReentryRibbonTexture();
       this.reentrySmokeTex = this._makeReentrySmokeTexture();
@@ -544,6 +545,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       this.tileTexCache = new Map(); // LRU-кэш загруженных текстур тайлов (мгновенная прорисовка без повторного скачивания!)
       this._preloadingUrls = new Set();
       this._tileQueue = [];
+      this._tileJobs = [];
       // Тайлы EOX Z11+ целиком из открытого моря: не показываем, под ними синяя вода нижних зумов
       this._seaOnlyTileUrls = new Set();
       this._tileInFlight = 0;
@@ -2574,6 +2576,8 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       const isPinnedLayer = !transparent && renderOrder > -7.72 && renderOrder < -7.55;
       const isMidLayer = !transparent && renderOrder > -8.9 && renderOrder <= -8;
       const segs = use3D ? (isDetailLayer ? 14 : isPinnedLayer ? 12 : isDynamicLayer ? 14 : isMidLayer ? 10 : 14) : 1;
+      // Сетка рельефа строится, когда картинка уже есть, и по очереди (_runTileJobs): сотня сеток сразу давала рывок
+      const buildGeo = () => {
       const geo = new THREE.PlaneGeometry(width, height, segs, segs);
       geo.rotateX(-Math.PI / 2);
 
@@ -2631,6 +2635,8 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
         }
         geo.computeBoundingSphere();
       }
+      return geo;
+      };
 
       // КРИТИЧНО: КАЖДЫЙ 3D-тайл гор (mid, dynamic, detail) — 100% твёрдый рельеф с depthTest + depthWrite (без прозрачных краёв и просветов гор сквозь горы!)
       const is3DRelief = use3D && !transparent && renderOrder > -8.9 && renderOrder < -6;
@@ -2650,9 +2656,19 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
         setupTileShader(mat, seaMode, pullRank, seaMode ? { z, x: tx, y: ty } : null);
       }
 
-      const mesh = new THREE.Mesh(geo, mat);
+      const mesh = new THREE.Mesh(is3DRelief ? new THREE.BufferGeometry() : buildGeo(), mat);
       mesh.position.set(cx, 0, cz);
       mesh.renderOrder = renderOrder;
+      const show = (tex) => {
+        if (mesh.geometry.attributes.position === undefined) mesh.geometry = buildGeo();
+        mat.map = tex;
+        mat.color.setHex(0xffffff);
+        // Плавное проявление (≈0,3 с) поверх старого уровня вместо резкой подмены: нет вспышек при зуме
+        mat.opacity = 0;
+        mesh.visible = true;
+        mat.userData = { targetOpacity: opacity, loaded: true, cached: true, failed: false, is3DRelief, createdAt: mat.userData.createdAt };
+        mat.needsUpdate = true;
+      };
       // Незагруженный 3D-тайл скрыт (visible = false), чтобы никогда не писать в буфер глубины до загрузки текстуры!
       if (is3DRelief) mesh.visible = false;
       targetGroup.add(mesh);
@@ -2669,6 +2685,11 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       if (cachedTex) {
         this.tileTexCache.delete(url);
         this.tileTexCache.set(url, cachedTex);
+        if (is3DRelief) {
+          mat.userData.cached = true;
+          this._tileJobs.push({ mesh, prio: priority, tex: cachedTex, run: show });
+          return mesh;
+        }
         mat.map = cachedTex;
         mat.color.setHex(0xffffff);
         mat.opacity = is3DRelief ? 0 : opacity;
@@ -2770,13 +2791,12 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
               }
             }
             if (!mat || !mesh.parent) return;
+            if (is3DRelief) {
+              this._tileJobs.push({ mesh, prio: priority, tex, run: show });
+              return;
+            }
             mat.map = tex;
             mat.color.setHex(0xffffff);
-            if (is3DRelief) {
-              // Плавное проявление (≈0,3 с) поверх старого уровня вместо резкой подмены: нет вспышек при зуме
-              mat.opacity = 0;
-              mesh.visible = true;
-            }
             mat.userData = { targetOpacity: opacity, loaded: true, cached: true, failed: false, is3DRelief, createdAt: mat.userData.createdAt };
             mat.needsUpdate = true;
           },
@@ -2793,6 +2813,20 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       };
       scheduleLoad(0);
       return mesh;
+    }
+
+    // Тайлы появляются понемногу: за кадр не дольше 3 мс на сетки рельефа и отправку картинок видеокарте
+    _runTileJobs() {
+      const jobs = this._tileJobs;
+      if (!jobs.length) return;
+      const t0 = performance.now();
+      jobs.sort((a, b) => b.prio - a.prio);
+      while (jobs.length && performance.now() - t0 < 3) {
+        const j = jobs.pop();
+        if (!j.mesh.parent || j.mesh.parent.children.indexOf(j.mesh) < 0) continue;
+        this.renderer.initTexture(j.tex);
+        j.run(j.tex);
+      }
     }
 
     _disposeMesh(mesh, parent) {
@@ -3487,7 +3521,29 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
         }
       }
 
-      if (hasRetired && (activeTotal === 0 || activeReady >= activeTotal)) {
+      if (hasRetired && activeTotal && activeReady < activeTotal) {
+        // Не ждём весь новый слой: старый тайл убираем, как только его место закрыл новый, более крупный.
+        // Иначе при быстром подъёме копилось 1500 лишних тайлов
+        const drop = [];
+        for (const [k, entry] of tileMap.entries()) {
+          if (!entry.retired) continue;
+          let gone = !entry.baseMesh.material.userData.loaded;
+          if (!gone) {
+            const [style, z, x, y] = k.split(':');
+            for (let up = 1; up <= 4 && !gone; up++) {
+              const a = tileMap.get(`${style}:${z - up}:${x >> up}:${y >> up}`);
+              const m = a && !a.retired && a.baseMesh.material;
+              gone = !!(m && m.userData.loaded && m.opacity >= m.userData.targetOpacity - 0.05);
+            }
+          }
+          if (gone) drop.push([k, entry]);
+        }
+        for (const [k, entry] of drop) {
+          this._disposeMesh(entry.baseMesh, baseGroup);
+          if (entry.labelMesh && labelGroup) this._disposeMesh(entry.labelMesh, labelGroup);
+          tileMap.delete(k);
+        }
+      } else if (hasRetired && (activeTotal === 0 || activeReady >= activeTotal)) {
         for (const [k, entry] of tileMap.entries()) {
           if (entry.retired) {
             this._disposeMesh(entry.baseMesh, baseGroup);
@@ -3850,6 +3906,40 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
 
       this.scene.add(this.batteryGroup);
       this._syncBasePadVisibility();
+    }
+
+    // Модели машин в 10–20 м издалека меньше пикселя, но стоили видеокарте ~600 отдельных отрисовок за кадр.
+    // Дальше 160 км (40 ед.) не рисуем; метки на карте от этого не зависят
+    _hideTinyModels() {
+      const cam = this.camera.position;
+      let near = false;
+      for (const id in this.batteryObjects) {
+        const u = this.batteryObjects[id].children[0] || this.batteryObjects[id];
+        if (cam.distanceTo(u.getWorldPosition(this._tmpModelPos || (this._tmpModelPos = new THREE.Vector3()))) < 40) {
+          near = true;
+          break;
+        }
+      }
+      this.batteryGroup.visible = near;
+      const lists = [this.mlrsLaunchers, ...Object.values(this.shahabLaunchers || {}), ...Object.values(this.padLaunchers || {})];
+      for (const list of lists) for (const l of list || []) if (l.root) l.root.visible = cam.distanceTo(l.basePos) < 40;
+    }
+
+    // Первый пуск каждого типа собирал модель и шейдеры прямо в кадре и давал рывок. Готовим заранее, по одной за кадр:
+    // модель на один кадр ставится перед камерой в исчезающе малом размере
+    _prewarmModels() {
+      if (this._warmMesh) {
+        this.scene.remove(this._warmMesh);
+        this._warmMesh = null;
+      }
+      const type = this._warmQueue.pop();
+      if (!type) return;
+      const m = this._createVehicleMesh(type, 0xffffff);
+      m.traverse((o) => (o.frustumCulled = false));
+      m.scale.setScalar(1e-7);
+      m.position.copy(this.camera.position).addScaledVector(this.camera.getWorldDirection(new THREE.Vector3()), 5);
+      this.scene.add(m);
+      this._warmMesh = m;
     }
 
     _syncBasePadVisibility() {
@@ -11949,6 +12039,10 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
         this._updateDynamicTiles(groundDist, fastChase);
       }
 
+      if (this._warmMesh || this._warmQueue.length) this._prewarmModels();
+      this._runTileJobs();
+      this._hideTinyModels();
+
       // Быстрое проявление загруженных тайлов без пауз и вспышек
       const fadeStep = dt * 16.0;
       const reliefFadeStep = Math.min(0.25, dt * 3.5);
@@ -12039,6 +12133,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
         this.explosions = this.explosions.filter((e) => e.life > 0);
 
         // Обновление объёмных частиц вспышек, искр и дыма
+        const pxUnit = this.canvas.clientHeight / (2 * Math.tan((this.camera.fov * Math.PI) / 360));
         for (const pt of this.particles) {
           pt.life -= fxDt;
           if (pt.life <= 0) {
@@ -12051,6 +12146,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
           pt.vel.multiplyScalar(Math.pow(pt.drag, fxDt * 60));
           const sc = pt.startScale + (pt.endScale - pt.startScale) * Math.pow(prog, 0.7);
           pt.sprite.scale.setScalar(sc);
+          pt.sprite.visible = sc * pxUnit > 0.35 * this.camera.position.distanceTo(pt.sprite.position); // меньше трети пикселя не рисуем
           pt.sprite.material.opacity = pt.startOpacity * Math.pow(1 - prog, 1.4);
         }
         this.particles = this.particles.filter((p) => p.life > 0);

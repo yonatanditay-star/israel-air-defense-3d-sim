@@ -8802,6 +8802,31 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       return Math.max(C.altRefMinKm * K, Math.min(C.altRefMaxKm * K, h));
     }
 
+    // Полёт клавишами с инерцией: скорость плавно (тот же damping, реальный dt) догоняет желаемую и гаснет после
+    // отпускания; позиция ограничена картой, рельефом + minAltKm и потолком maxAltKm. Без аллокаций
+    _integrateKeyMove(dt) {
+      const v = this._keyVel || (this._keyVel = { x: 0, y: 0, z: 0 });
+      const d = this._keyDes;
+      if (!this._lookOn) {
+        v.x = v.y = v.z = 0;
+        return;
+      }
+      const k = 1 - Math.exp(-this._camLambda() * 1.4 * dt);
+      v.x += (d.x - v.x) * k;
+      v.y += (d.y - v.y) * k;
+      v.z += (d.z - v.z) * k;
+      if (!d.on && Math.abs(v.x) + Math.abs(v.y) + Math.abs(v.z) < 1e-7) {
+        v.x = v.y = v.z = 0;
+        return;
+      }
+      const C = this.camCtl;
+      const K2U = window.KM_TO_UNITS;
+      const P = this._lookP;
+      P.x = Math.max(-420, Math.min(480, P.x + v.x * dt));
+      P.z = Math.max(-360, Math.min(380, P.z + v.z * dt));
+      P.y = Math.max(this.getTerrainY(P.x, P.z) + C.minAltKm * K2U, Math.min(C.maxAltKm * K2U, P.y + v.y * dt));
+    }
+
     _camLambda() {
       const C = this.camCtl;
       return C.lambdaFast * Math.pow(C.lambdaSlow / C.lambdaFast, Math.max(0, Math.min(1, C.damping)));
@@ -12822,6 +12847,10 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
 
     _update(dt) {
       // Плавное движение камеры с клавиатуры (пропорционально текущему зуму вплоть до уровня земли!)
+      // Желаемая скорость камеры от клавиш (ед./с); инерция — в _integrateKeyMove
+      const kd = this._keyDes || (this._keyDes = { x: 0, y: 0, z: 0, on: false });
+      kd.x = kd.y = kd.z = 0;
+      kd.on = false;
       if (this.keys.size > 0 && !this.menuLocked) {
         const K = this.keys;
         const C = this.camCtl;
@@ -12839,21 +12868,17 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
         const cosY = Math.cos(this.camState.yaw);
         // Осмотр ЛКМ / пальцем идёт прямо сейчас — клавиши двигают камеру, не мешая повороту, но медленнее
         const looking = this.dragMode === 'orbit' && this._lookOn;
-        // Только E / Q, C — чистый вертикальный лифт: камера идёт строго по Y, направление взгляда не меняется
-        const lift = vert !== 0 && f === 0 && str === 0;
-        if ((f || str || vert) && !zoomIn && !zoomOut && (looking || lift)) {
-          this.unfollowThreat();
-          if (this._canLookInPlace()) {
-            // Двигается сама прибитая позиция камеры (точка взгляда пересчитывается из неё): по горизонтали —
-            // по курсу взгляда, по высоте — строго по Y, от minAltKm над рельефом до потолка maxAltKm
-            if (!this._lookOn) this._startLook();
-            const P = this._lookP;
-            const mul = looking ? C.lookingMoveMultiplier : 1;
-            const K2U = window.KM_TO_UNITS;
-            P.x = Math.max(-420, Math.min(480, P.x + (-sinY * f + cosY * str) * moveSpeed * mul));
-            P.z = Math.max(-360, Math.min(380, P.z + (-cosY * f - sinY * str) * moveSpeed * mul));
-            P.y = Math.max(this.getTerrainY(P.x, P.z) + C.minAltKm * K2U, Math.min(C.maxAltKm * K2U, P.y + vert * vertSpeed * mul));
-          }
+        if (f || str || vert) this.unfollowThreat();
+        if ((f || str || vert) && !zoomIn && !zoomOut && this._canLookInPlace()) {
+          // Свободный полёт: двигается сама позиция камеры, направление взгляда не меняется ни при каком наклоне
+          // (раньше двигалась точка взгляда, и у земли при взгляде вверх камеру перекидывало через ограничение по рельефу).
+          // По горизонтали — по курсу взгляда, по высоте — строго по Y; точка взгляда пересчитывается из позиции
+          if (!this._lookOn) this._startLook();
+          const mul = (looking ? C.lookingMoveMultiplier : 1) / Math.max(dt, 1e-4);
+          kd.x = (-sinY * f + cosY * str) * moveSpeed * mul;
+          kd.z = (-cosY * f - sinY * str) * moveSpeed * mul;
+          kd.y = vert * vertSpeed * mul;
+          kd.on = true;
         } else if (f || str || vert || zoomIn || zoomOut) {
           this._lookOn = false;
           let moved = false;
@@ -12877,6 +12902,8 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
           }
         }
       }
+
+      this._integrateKeyMove(dt);
 
       if (this._smoothFollowTimer > 0) {
         this._smoothFollowTimer = Math.max(0, this._smoothFollowTimer - dt);

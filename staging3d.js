@@ -33,6 +33,7 @@
   // Части перехватчиков. z — середина части вдоль ракеты (вокруг неё она кувыркается), beta — кг/м²
   const PARTS = {
     'a2-1': { z: -0.9, tail: -2.3, beta: 900, smokeSec: 4.5 },
+    'st-1': { z: -1.25, tail: -2.1, beta: 700, smokeSec: 4 },
     'a3-1': { z: -1.1, tail: -2.2, beta: 900, smokeSec: 4.5 },
     'a3-2': { z: 0.6, tail: -0.3, beta: 140, burns: true },
     'a3-fl': { z: 1.8, beta: 30, burns: true, side: 1 },
@@ -235,7 +236,7 @@
     // Сам перехватчик не трогаем: читаем положение и скорость, прячем отработавшую часть
     //   parts — что отделяется, plume — гаснущий факел, next — факел следующей ступени (нет у боевого блока)
     stageInterceptor(ic, o) {
-      this.sequences.push({ ic, ...o, age: 0, done: false, igniteAt: 0.2 + rnd(0.2, 0.4), mats: this._opacities(o.plume) });
+      this.sequences.push({ ic, igniteAt: 0.2 + rnd(0.2, 0.4), ...o, age: 0, done: false, mats: this._opacities(o.plume) });
     }
     _opacities(group) {
       const out = [];
@@ -337,12 +338,13 @@
       const vel = this._icVel(ic, new THREE.Vector3());
       const back = new THREE.Vector3(0, 0, -1).applyQuaternion(ic.mesh.quaternion);
       const at = this._a.copy(ic.pos).addScaledVector(back, 0.0006).clone();
-      this._emit(at, vel, 0.3, 0.002, 0.008, 1, 0.92, 0.7, 0.95, 0, 14);
+      const size = s.sparkScale || 1; // у небольшой ракеты искры и вспышка мельче
+      this._emit(at, vel, 0.3, 0.002 * size, 0.008 * size, 1, 0.92, 0.7, 0.95, 0, 14);
       for (let i = 0; i < 26; i++) {
         const v = new THREE.Vector3(rnd(-1, 1), rnd(-1, 1), rnd(-1, 1)).normalize().multiplyScalar(rnd(5, 45) * u);
         v.addScaledVector(back, rnd(40, 190) * u).add(vel);
         const k = Math.random();
-        this._emit(at, v, rnd(0.15, 0.5), rnd(0.0003, 0.0007), 0.0002, 1, 0.62 + 0.3 * k, 0.25 + 0.4 * k, 0.9, 0, 0);
+        this._emit(at, v, rnd(0.15, 0.5), rnd(0.0003, 0.0007) * size, 0.0002 * size, 1, 0.62 + 0.3 * k, 0.25 + 0.4 * k, 0.9, 0, 0);
       }
       for (const b of s.stages) b.vel.addScaledVector(back, rnd(4, 8) * u);
     }

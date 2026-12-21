@@ -67,7 +67,7 @@ float hazeLimit(float d, float camKm, float elev) {
   // engine.setLimbConfig({ intensity: 1.2 })
   const REENTRY_VOLUME = 0.8;
   // Двигатель «Станнера»: длительности импульсов, с; доли наибольшей скорости; beta — вес на площадь с учётом формы, кг/м²
-  const STUNNER_MOTOR = { boostSec: 18, midSec: 5, terminalSec: 4, peak1: 0.88, gain2: 0.4, gain3: 0.4, beta: 22000 };
+  const STUNNER_MOTOR = { boosterSec: 5, boostSec: 18, midSec: 5, terminalSec: 4, peak1: 0.88, gain2: 0.4, gain3: 0.4, beta: 22000 };
   const KV_FOLDED = 0.4; // размер боевого блока «Хец-3» под обтекателем, доля полного
   const LIMB_CONFIG = {
     thicknessKm: 36,         // высота, на которой синий слой слабеет в e раз
@@ -8437,34 +8437,37 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
         const redM = new THREE.MeshStandardMaterial({ color: 0xffffff, map: this._makeMilitarySurfaceTexture(0xe11d48, 'missile'), metalness: 0.24, roughness: 0.36, transparent: true, opacity: 1 });
         const blackM = new THREE.MeshStandardMaterial({ color: 0x111827, metalness: 0.35, roughness: 0.4, transparent: true, opacity: 1 });
 
+        // Ускоритель отделяется через несколько секунд после пуска, дальше летит красная верхняя ступень
+        const stage1Group = new THREE.Group();
+        const stage2Group = new THREE.Group();
         // Белый 1-й ускоритель с тёмной полосой и тёмными стреловидными стабилизаторами
         const booster = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.17, 1.35, 16), whiteM);
         booster.rotation.x = Math.PI / 2;
         booster.position.z = -1.25;
-        group.add(booster);
+        stage1Group.add(booster);
         const bStripe = new THREE.Mesh(new THREE.CylinderGeometry(0.168, 0.168, 0.14, 16), blackM);
         bStripe.rotation.x = Math.PI / 2;
         bStripe.position.z = -1.15;
-        group.add(bStripe);
-        addNozzle(0.11, 0.16, 0.18, -2.0, blackM);
+        stage1Group.add(bStripe);
+        addNozzle(0.11, 0.16, 0.18, -2.0, blackM, stage1Group);
 
         // Переходное тёмное кольцо между ступенями
         const joint = new THREE.Mesh(new THREE.CylinderGeometry(0.115, 0.16, 0.22, 16), blackM);
         joint.rotation.x = Math.PI / 2;
         joint.position.z = -0.46;
-        group.add(joint);
+        stage1Group.add(joint);
 
         // Длинная тонкая ЯРКО-КРАСНАЯ верхняя ступень (как на фото 1!)
         const upper = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.115, 2.35, 16), redM);
         upper.rotation.x = Math.PI / 2;
         upper.position.z = 0.82;
-        group.add(upper);
+        stage2Group.add(upper);
 
         // Чёрное кольцо ближе к носу + острый красный нос
         const noseBand = new THREE.Mesh(new THREE.CylinderGeometry(0.114, 0.114, 0.16, 16), blackM);
         noseBand.rotation.x = Math.PI / 2;
         noseBand.position.z = 1.65;
-        group.add(noseBand);
+        stage2Group.add(noseBand);
 
         // Фирменный двухрежимный дельфиний ЭО/РЛС-нос «Станнера»
         const nose = new THREE.Mesh(new THREE.ConeGeometry(0.11, 0.72, 18), redM);
@@ -8476,12 +8479,19 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
         );
         eoWindow.scale.set(0.85, 0.75, 1.5);
         eoWindow.position.set(0, 0.048, 2.38);
-        group.add(nose, eoWindow);
+        stage2Group.add(nose, eoWindow);
 
         // Хвостовые тёмные рули и маленькие передние рули
-        addCruciformFins(0.46, 0.16, 0.38, 0.22, 0.028, -1.5, 0.16, blackM);
-        addCruciformFins(0.22, 0.08, 0.16, 0.1, 0.02, 1.88, 0.11, blackM);
+        addCruciformFins(0.46, 0.16, 0.38, 0.22, 0.028, -1.5, 0.16, blackM, stage1Group);
+        addCruciformFins(0.22, 0.08, 0.16, 0.1, 0.02, 1.88, 0.11, blackM, stage2Group);
 
+        // Сопло верхней ступени спрятано в переходном кольце, её хвостовые рули раскрываются после отделения
+        addNozzle(0.06, 0.1, 0.14, -0.43, blackM, stage2Group);
+        const stage2Fins = new THREE.Group();
+        addCruciformFins(0.3, 0.12, 0.2, 0.16, 0.022, 0.02, 0.112, blackM, stage2Fins);
+        stage2Fins.visible = false;
+        const stage1Plume = new THREE.Group();
+        const stage2Plume = new THREE.Group();
         const plume = new THREE.Mesh(
           new THREE.ConeGeometry(0.36, 5.2, 12),
           new THREE.MeshBasicMaterial({ color: 0xffc878, transparent: true, opacity: 0.56, depthWrite: false })
@@ -8494,8 +8504,20 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
         );
         stunCore.rotation.x = -Math.PI / 2;
         stunCore.position.z = -3.6;
-        group.add(plume, stunCore);
-        addShockDiamonds(-2.35, 0.65, 0.11, 3, group);
+        stage1Plume.add(plume, stunCore);
+        addShockDiamonds(-2.35, 0.65, 0.11, 3, stage1Plume);
+        const s2Outer = new THREE.Mesh(
+          new THREE.ConeGeometry(0.25, 4.2, 12),
+          new THREE.MeshBasicMaterial({ color: 0xffc878, transparent: true, opacity: 0.56, depthWrite: false })
+        );
+        s2Outer.rotation.x = -Math.PI / 2;
+        s2Outer.position.z = -2.55;
+        stage2Plume.add(s2Outer);
+        stage2Plume.visible = false;
+        stage1Group.add(stage1Plume);
+        stage2Group.add(stage2Fins, stage2Plume);
+        group.add(stage1Group, stage2Group);
+        group.userData.stunnerStages = { stage1Group, stage1Plume, stage2Group, stage2Plume, stage2Fins };
       } else if (modelType === 'arrow2') {
         // Хец-2: 2-ступенчатый атмосферный перехватчик («бутылочный» переход к узкой игловидной 2-й ступени).
         // На ~20 км 1-я ступень отделяется, а 2-я ступень-«игла» с боковым ИК-окошком, 4 рулями и отклоняемым соплом летит до самой цели!
@@ -11916,6 +11938,28 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
 
           if (ic.stage1Sep && a2.s2NozzleGroup) {
             a2.s2NozzleGroup.rotation.set(0, 0, 0);
+          }
+        }
+
+        // «Станнер»: ускоритель отрабатывает первые секунды и отпадает, дальше разгон продолжает двигатель верхней ступени.
+        // Скорость считается по общему расписанию (_makeStunnerPlan) и от отделения не зависит
+        const sn = ic.mesh.userData && ic.mesh.userData.stunnerStages;
+        if (sn && ic.burnPlan) {
+          if (!ic.stage1Sep && ic.elapsedSim >= Math.min(STUNNER_MOTOR.boosterSec, ic.burnPlan.pulses[0].to * 0.4)) {
+            ic.stage1Sep = true;
+            this.spentStages.stageInterceptor(ic, {
+              parts: { 'st-1': sn.stage1Group },
+              plume: sn.stage1Plume,
+              next: sn.stage2Plume,
+              igniteAt: 0.45,
+              sparkScale: 0.3,
+              recenter: { group: sn.stage2Group, z: -0.95 }
+            });
+            this._log('⚡ СТАННЕР · ОТДЕЛЕНИЕ УСКОРИТЕЛЯ', `Высота ~${(pos.y / window.KM_TO_UNITS).toFixed(1)} км · к цели летит 2-я ступень`, ic.system.color);
+          }
+          if (ic.stage1Sep && !sn.stage1Group.visible) {
+            sn.stage2Fins.scale.setScalar(sn.stage2Fins.visible ? Math.min(1, sn.stage2Fins.scale.x + simDt * 3) : 0.3);
+            sn.stage2Fins.visible = true;
           }
         }
 

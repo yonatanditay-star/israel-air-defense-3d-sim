@@ -482,7 +482,13 @@
       const stages = ud.arrow2Stages || ud.arrow3Stages;
       if (st.kind === 'stunner') {
         const p = this._pulse(st, o.elapsedSim);
-        return p ? { m: motors[0], k: 1, flash: p.n ? Math.exp(-(o.elapsedSim - p.from) / 0.22) : 0 } : null;
+        const s = ud.stunnerStages;
+        const second = !!o.stage1Sep && !s.stage1Plume.visible;
+        const plume = second ? s.stage2Plume : s.stage1Plume;
+        if (!p || !plume.visible) return null; // пауза между импульсами или между ускорителем и верхней ступенью
+        if (second && !st.ignT) st.ignT = o.elapsedSim;
+        const m = motors.find((x) => x.o.parent === plume);
+        return { m, k: clamp01(m.o.material.opacity / m.op), flash: second ? Math.exp(-(o.elapsedSim - (p.n ? p.from : st.ignT)) / 0.22) : 0 };
       }
       if (!stages) return o.elapsedSim < o.boostSec ? { m: motors[0], k: 1 } : null;
       const second = !!o.stage1Sep && stages.stage2Plume.visible;

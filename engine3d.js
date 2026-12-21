@@ -471,74 +471,80 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
   };
 
   // ── Стартовые облака (LAUNCH_PLUME_VFX_CONFIG): рисует solid-plume.js в своём пуле, все размеры в км ──
-  // roll — вал газа по земле (radiusKm — докуда растекается, puffKm — радиус клуба); engulf — клубы вокруг самой
-  // установки (spreadKm — по площади, heightKm — по высоте, riseKm/swirlKm — подъём и закрутка за ~1,6 с);
-  // column — столб над площадкой вдоль оси пуска (heightKm за sec, связывает облако со следом);
-  // dust — кольцо пыли по краю вала; glow — тёплое пятно на земле (sec — постоянная затухания); far — пятно для
-  // дальнего вида; backBias — доля струи, уходящей назад при наклонном пуске; dustShare — доля пыльных клубов.
-  // Установки в сцене (вместе с кабиной и антеннами): Iron Dome ~21×32 м, «Праща» ~22×30 м, Arrow ~24×35 м, тягач «Шахаб» ~16 м
+  // Опора облаков — низ 3D-модели ПУ (видимая земля), клубы обволакивания расставлены по всему её габариту.
+  // jet — струя по −launchDir до земли и веер вдоль неё (у наклонных ПУ назад, у вертикальных во все стороны);
+  // roll — приплюснутый вал газа (radiusKm — докуда растекается, puffKm — радиус клуба); engulf — облако вокруг ПУ
+  // (padKm — запас за габаритом, boxFrac — радиус клуба не меньше этой доли полугабарита ПУ, sec — сколько
+  // ПУ остаётся в дыму); column — компактный столб вдоль оси пуска до
+  // начала следа; dust — кольцо пыли; glow — тёплое пятно на земле и подсветка нижних клубов (sec — время, с);
+  // far — пятно для дальнего вида; dustShare — доля пыльных клубов. Время — секунды симуляции (simDt)
   const LAUNCH_PLUME_VFX_CONFIG = {
     poolSize: 1500, // клубов на все стартовые облака; при залпе переиспользуются самые старые
     poolSizeMobile: 600,
     glowPoolSize: 16,
-    groundLiftKm: 0.002, // над картой, чтобы не мерцать с текстурой земли
+    groundLiftKm: 0.0005, // над опорой, плюс мягкое затухание у земли в шейдере
     profiles: {
-      tamir: {
-        backBias: 0.65, dustShare: 0.25,
-        roll: { count: 20, radiusKm: [0.03, 0.05], puffKm: [0.012, 0.022], lifeSec: [5, 8], alpha: 0.72 },
-        engulf: { count: 21, spreadKm: 0.012, heightKm: 0.014, riseKm: 0.01, swirlKm: 0.005, puffKm: [0.014, 0.023], lifeSec: [3, 4.5], alpha: 0.84 },
-        column: { count: 10, heightKm: 0.12, sec: 0.5, puffKm: [0.006, 0.012], lifeSec: [4, 6], alpha: 0.55 },
-        dust: { count: 12, radiusKm: 0.06, puffKm: [0.004, 0.008], lifeSec: [1.6, 2.6], alpha: 0.4 },
-        glow: { radiusKm: 0.03, sec: 0.35, intensity: 0.55 },
+      rocket: { // РСЗО: выброс назад 10–18 м × 3–6 м, пыль 18–25 м, дым на ПУ 0,6–1 с, подсветка 0,2–0,5 с
+        dustShare: 0.55,
+        jet: { count: 12, lengthKm: [0.01, 0.018], widthKm: [0.003, 0.006], lifeSec: [2.5, 4], alpha: 0.72 },
+        roll: { count: 12, radiusKm: [0.008, 0.014], puffKm: [0.004, 0.007], lifeSec: [3, 5], alpha: 0.62 },
+        engulf: { boxFrac: 0.45, count: 22, padKm: 0.0015, swirlKm: 0.002, riseKm: 0.002, puffKm: [0.0038, 0.0065], sec: [0.6, 1.0], alpha: 0.8 },
+        column: { count: 6, heightKm: 0.03, sec: 0.3, puffKm: [0.003, 0.006], lifeSec: [2, 3], alpha: 0.5 },
+        dust: { count: 14, radiusKm: [0.018, 0.025], puffKm: [0.003, 0.006], lifeSec: [1.2, 2], alpha: 0.45 },
+        glow: { radiusKm: 0.008, sec: [0.2, 0.5], intensity: 0.8 },
+        far: { radiusKm: 0.02, lifeSec: 5, alpha: 0.3 }
+      },
+      tamir: { // Iron Dome: выброс назад 14–22 м × 6–12 м, пыль 20–25 м, дым на ПУ 0,6–1,4 с, подсветка 0,4–0,9 с
+        dustShare: 0.25,
+        jet: { count: 14, lengthKm: [0.014, 0.022], widthKm: [0.006, 0.012], lifeSec: [3, 5], alpha: 0.74 },
+        roll: { count: 16, radiusKm: [0.012, 0.02], puffKm: [0.006, 0.01], lifeSec: [4, 6], alpha: 0.64 },
+        engulf: { boxFrac: 0.4, count: 22, padKm: 0.002, swirlKm: 0.003, riseKm: 0.003, puffKm: [0.0045, 0.008], sec: [0.6, 1.4], alpha: 0.8 },
+        column: { count: 8, heightKm: 0.05, sec: 0.4, puffKm: [0.004, 0.008], lifeSec: [3, 4.5], alpha: 0.55 },
+        dust: { count: 16, radiusKm: [0.02, 0.025], puffKm: [0.004, 0.007], lifeSec: [1.6, 2.6], alpha: 0.45 },
+        glow: { radiusKm: 0.012, sec: [0.4, 0.9], intensity: 0.85 },
         far: { radiusKm: 0.03, lifeSec: 8, alpha: 0.35 }
       },
-      stunner: {
-        backBias: 0.3, dustShare: 0.2,
-        roll: { count: 26, radiusKm: [0.05, 0.08], puffKm: [0.018, 0.03], lifeSec: [7, 11], alpha: 0.78 },
-        engulf: { count: 30, spreadKm: 0.016, heightKm: 0.018, riseKm: 0.013, swirlKm: 0.006, puffKm: [0.019, 0.033], lifeSec: [3.5, 5.5], alpha: 0.9 },
-        column: { count: 12, heightKm: 0.16, sec: 0.6, puffKm: [0.009, 0.018], lifeSec: [5, 7], alpha: 0.6 },
-        dust: { count: 16, radiusKm: 0.1, puffKm: [0.006, 0.011], lifeSec: [1.8, 2.8], alpha: 0.42 },
-        glow: { radiusKm: 0.04, sec: 0.45, intensity: 0.65 },
+      stunner: { // «Праща Давида»: почти вертикально, вал 18–28 м, пыль 30–40 м, дым на ПУ 1–1,8 с, подсветка 0,5–1,2 с
+        dustShare: 0.2,
+        jet: { count: 16, lengthKm: [0.03, 0.045], widthKm: [0.006, 0.01], lifeSec: [4, 6], alpha: 0.76 },
+        roll: { count: 22, radiusKm: [0.018, 0.028], puffKm: [0.007, 0.012], lifeSec: [5, 8], alpha: 0.68 },
+        engulf: { boxFrac: 0.45, count: 28, padKm: 0.003, swirlKm: 0.004, riseKm: 0.004, puffKm: [0.006, 0.01], sec: [1.0, 1.8], alpha: 0.82 },
+        column: { count: 10, heightKm: 0.07, sec: 0.5, puffKm: [0.005, 0.01], lifeSec: [4, 6], alpha: 0.58 },
+        dust: { count: 18, radiusKm: [0.03, 0.04], puffKm: [0.005, 0.009], lifeSec: [1.8, 2.8], alpha: 0.45 },
+        glow: { radiusKm: 0.016, sec: [0.5, 1.2], intensity: 0.9 },
         far: { radiusKm: 0.05, lifeSec: 10, alpha: 0.4 }
       },
-      arrow2: {
-        backBias: 0, dustShare: 0.2,
-        roll: { count: 36, radiusKm: [0.08, 0.13], puffKm: [0.026, 0.045], lifeSec: [9, 14], alpha: 0.82 },
-        engulf: { count: 39, spreadKm: 0.02, heightKm: 0.026, riseKm: 0.02, swirlKm: 0.009, puffKm: [0.029, 0.047], lifeSec: [4, 6], alpha: 0.92 },
-        column: { count: 16, heightKm: 0.25, sec: 0.9, puffKm: [0.016, 0.03], lifeSec: [6, 9], alpha: 0.65 },
-        dust: { count: 20, radiusKm: 0.13, puffKm: [0.009, 0.016], lifeSec: [2, 3.2], alpha: 0.42 },
-        glow: { radiusKm: 0.05, sec: 0.6, intensity: 0.8 },
+      arrow2: { // Arrow-2/3: вертикально, вал 25–45 м, пыль 40–60 м, ПУ почти скрыта 1,5–2,5 с, подсветка 0,8–1,4 с
+        dustShare: 0.2,
+        jet: { count: 18, lengthKm: [0.045, 0.07], widthKm: [0.008, 0.014], lifeSec: [5, 8], alpha: 0.78 },
+        roll: { count: 28, radiusKm: [0.025, 0.045], puffKm: [0.009, 0.016], lifeSec: [7, 11], alpha: 0.72 },
+        engulf: { boxFrac: 0.55, count: 46, padKm: 0.004, swirlKm: 0.005, riseKm: 0.006, puffKm: [0.009, 0.015], sec: [1.5, 2.5], alpha: 0.88 },
+        column: { count: 12, heightKm: 0.1, sec: 0.8, puffKm: [0.008, 0.016], lifeSec: [5, 8], alpha: 0.62 },
+        dust: { count: 22, radiusKm: [0.04, 0.06], puffKm: [0.006, 0.011], lifeSec: [2, 3.2], alpha: 0.45 },
+        glow: { radiusKm: 0.022, sec: [0.8, 1.4], intensity: 1.0 },
         far: { radiusKm: 0.09, lifeSec: 12, alpha: 0.45 }
       },
-      arrow3: null, // как arrow2, заполняется ниже
-      rocket: {
-        backBias: 0.8, dustShare: 0.6,
-        roll: { count: 10, radiusKm: [0.012, 0.022], puffKm: [0.006, 0.012], lifeSec: [3, 5], alpha: 0.65 },
-        engulf: { count: 9, spreadKm: 0.006, heightKm: 0.004, riseKm: 0.005, swirlKm: 0.003, puffKm: [0.007, 0.012], lifeSec: [2, 3], alpha: 0.64 },
-        column: { count: 6, heightKm: 0.08, sec: 0.3, puffKm: [0.004, 0.008], lifeSec: [2.5, 4], alpha: 0.5 },
-        dust: { count: 12, radiusKm: 0.03, puffKm: [0.004, 0.007], lifeSec: [1.2, 2], alpha: 0.45 },
-        glow: { radiusKm: 0.012, sec: 0.25, intensity: 0.5 },
-        far: { radiusKm: 0.02, lifeSec: 5, alpha: 0.3 }
-      },
-      ballistic: {
-        backBias: 0, dustShare: 0.45,
-        roll: { count: 40, radiusKm: [0.11, 0.15], puffKm: [0.035, 0.065], lifeSec: [12, 18], alpha: 0.82, lateSec: 3 },
-        engulf: { count: 36, spreadKm: 0.02, heightKm: 0.02, riseKm: 0.025, swirlKm: 0.01, puffKm: [0.033, 0.052], lifeSec: [4.5, 7], alpha: 0.9 },
-        column: { count: 20, heightKm: 0.4, sec: 3.2, puffKm: [0.025, 0.045], lifeSec: [8, 12], alpha: 0.66 },
-        dust: { count: 24, radiusKm: 0.18, puffKm: [0.012, 0.022], lifeSec: [2.4, 3.6], alpha: 0.45 },
-        glow: { radiusKm: 0.07, sec: 0.8, intensity: 1.0 },
+      ballistic: { // «Шахаб-3», «Гадр»: вертикально, вал 35–60 м, пыль 60–90 м, ПУ в дыму 2–4 с, яркая подсветка 1,8–2,5 с
+        dustShare: 0.45,
+        jet: { count: 20, lengthKm: [0.035, 0.06], widthKm: [0.01, 0.018], lifeSec: [6, 9], alpha: 0.8 },
+        roll: { count: 34, radiusKm: [0.035, 0.06], puffKm: [0.012, 0.022], lifeSec: [9, 14], alpha: 0.74, lateSec: 2.5 },
+        engulf: { boxFrac: 0.5, count: 32, padKm: 0.005, swirlKm: 0.006, riseKm: 0.008, puffKm: [0.008, 0.014], sec: [2.0, 4.0], alpha: 0.86 },
+        column: { count: 16, heightKm: 0.3, sec: 3.2, puffKm: [0.015, 0.035], lifeSec: [7, 11], alpha: 0.64 },
+        dust: { count: 26, radiusKm: [0.06, 0.09], puffKm: [0.008, 0.014], lifeSec: [2.4, 3.6], alpha: 0.45 },
+        glow: { radiusKm: 0.03, sec: [1.8, 2.5], intensity: 1.2 },
         far: { radiusKm: 0.12, lifeSec: 16, alpha: 0.5 }
       },
-      // Пусковые крылатых ракет и дронов: маленький выброс ускорителя
-      pad: {
-        backBias: 0.7, dustShare: 0.4,
-        roll: { count: 10, radiusKm: [0.015, 0.025], puffKm: [0.006, 0.012], lifeSec: [4, 6], alpha: 0.65 },
-        engulf: { count: 9, spreadKm: 0.006, heightKm: 0.004, riseKm: 0.006, swirlKm: 0.003, puffKm: [0.008, 0.013], lifeSec: [2.5, 3.5], alpha: 0.69 },
-        column: { count: 5, heightKm: 0.05, sec: 0.5, puffKm: [0.004, 0.008], lifeSec: [2.5, 4], alpha: 0.45 },
-        dust: { count: 8, radiusKm: 0.03, puffKm: [0.004, 0.007], lifeSec: [1.4, 2.2], alpha: 0.4 },
-        glow: { radiusKm: 0.012, sec: 0.25, intensity: 0.45 },
+      pad: { // пусковые крылатых ракет и дронов: маленький выброс ускорителя назад
+        dustShare: 0.4,
+        jet: { count: 8, lengthKm: [0.008, 0.014], widthKm: [0.003, 0.005], lifeSec: [2.5, 4], alpha: 0.62 },
+        roll: { count: 10, radiusKm: [0.008, 0.014], puffKm: [0.004, 0.007], lifeSec: [3, 5], alpha: 0.56 },
+        engulf: { boxFrac: 0.4, count: 10, padKm: 0.0015, swirlKm: 0.002, riseKm: 0.002, puffKm: [0.0025, 0.004], sec: [0.6, 1.0], alpha: 0.66 },
+        column: { count: 5, heightKm: 0.03, sec: 0.4, puffKm: [0.003, 0.006], lifeSec: [2, 3], alpha: 0.45 },
+        dust: { count: 10, radiusKm: [0.015, 0.022], puffKm: [0.003, 0.005], lifeSec: [1.2, 2], alpha: 0.4 },
+        glow: { radiusKm: 0.008, sec: [0.2, 0.4], intensity: 0.6 },
         far: { radiusKm: 0.02, lifeSec: 5, alpha: 0.3 }
-      }
+      },
+      arrow3: null // как arrow2, заполняется ниже
     },
     // Тонкая линия траектории у площадки в первые секунды приглушена: из облака выходит дымный след, а не полоса
     trailLine: { nearCamUnits: [0.4, 2.5], fadeInSec: [1, 7], minMul: 0.15 }
@@ -3252,7 +3258,8 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
     }
 
     // Реалистичная объёмная вспышка старта, выхлоп и клубы дыма у пускового контейнера (масштаб 1:10 под реальные дула)
-    _spawnLaunchFX(origin, dir, solidKind = null) {
+    // unit — 3D-модель ПУ: по её габариту стелется и обволакивает стартовое облако
+    _spawnLaunchFX(origin, dir, solidKind = null, unit = null) {
       const k = 0.12;
       // 1. Яркое бело-горячее ядро вспышки (быстро вспыхивает и гаснет)
       this._spawnParticle(origin, dir.clone().multiplyScalar(0.015 * k), 0xffffff, 0.015 * k, 0.075 * k, 0.28, true, 1.0);
@@ -3280,11 +3287,11 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
 
       // 3. Дым старта: вал по земле, облако вокруг установки, пыль и подсветка — пул в solid-plume.js
       // (LAUNCH_PLUME_VFX_CONFIG); у твердотопливных там же и долгий дымный след
-      this.solidPlume.launch(solidKind || 'pad', origin, dir);
+      this.solidPlume.launch(solidKind || 'pad', origin, dir, unit);
     }
 
     // Мощный старт баллистической ракеты «Шахаб-3» / «Гадр»: столб огня + клубы песчано-серого дыма в реальном масштабе
-    _spawnBallisticLaunchFX(origin) {
+    _spawnBallisticLaunchFX(origin, unit = null) {
       const k = 0.14;
       this._spawnParticle(origin, new THREE.Vector3(0, 0.02 * k, 0), 0xffffff, 0.04 * k, 0.22 * k, 0.65, true, 1.0);
       this._spawnParticle(origin, new THREE.Vector3(0, 0.03 * k, 0), 0xffae34, 0.06 * k, 0.34 * k, 1.05, true, 0.92);
@@ -3307,7 +3314,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       }
 
       // Большое облако выхлопа, пара и пыли вокруг тягача
-      this.solidPlume.launch('ballistic', origin, new THREE.Vector3(0, 1, 0));
+      this.solidPlume.launch('ballistic', origin, new THREE.Vector3(0, 1, 0), unit);
     }
 
     // Реалистичная вспышка перехвата в небе: вблизи компактна и соразмерна самим 3D-ракетам,
@@ -11018,19 +11025,19 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       }
 
       if (mlrsLauncher) {
-        this._spawnLaunchFX(mlrsSpawn, mlrsLauncher.launchDir, 'rocket');
+        this._spawnLaunchFX(mlrsSpawn, mlrsLauncher.launchDir, 'rocket', mlrsLauncher.root);
         if (focusOnLauncher && this.autoFlyToLauncher) {
           this._focusOnLauncher(mlrsLauncher, true);
         }
         this._playMlrsLaunchSound(mlrsSpawn);
       } else if (shahabTel) {
-        this._spawnBallisticLaunchFX(shahabTel.basePadPos);
+        this._spawnBallisticLaunchFX(shahabTel.basePadPos, shahabTel.root);
         if (focusOnLauncher && this.autoFlyToLauncher) {
           this._focusOnLauncher(shahabTel, true);
         }
         this._playBallisticIgnitionSound(shahabTel.basePadPos);
       } else if (padLauncher) {
-        this._spawnLaunchFX(padLauncher.launchPos, padLauncher.launchDir);
+        this._spawnLaunchFX(padLauncher.launchPos, padLauncher.launchDir, null, padLauncher.root);
         if (focusOnLauncher && this.autoFlyToLauncher) {
           this._focusOnLauncher(padLauncher, true);
         }
@@ -11971,7 +11978,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       const dir = sys.launchDir ? sys.launchDir.clone() : new THREE.Vector3(0, 1, 0);
 
       // Объёмная реалистичная вспышка, искры и клубы дыма из конкретного пускового дула
-      this._spawnLaunchFX(launchOrigin, dir, { 'iron-dome': 'tamir', 'davids-sling': 'stunner', 'arrow-2': 'arrow2', 'arrow-3': 'arrow3' }[sid]);
+      this._spawnLaunchFX(launchOrigin, dir, { 'iron-dome': 'tamir', 'davids-sling': 'stunner', 'arrow-2': 'arrow2', 'arrow-3': 'arrow3' }[sid], sys.unitGroup || null);
       if (sid === 'arrow-3' || sid === 'arrow-2') {
         this._playBallisticIgnitionSound(launchOrigin);
       } else if (sid === 'davids-sling') {

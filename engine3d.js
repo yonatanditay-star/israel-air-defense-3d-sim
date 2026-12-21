@@ -1107,8 +1107,10 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       map.premultiplyAlpha = true; // без этого уменьшенные облачка сереют по краям
 
       this.cloudMat = new THREE.ShaderMaterial({
-        uniforms: { uMap: { value: map }, uInCloud: HAZE_UNIFORMS.uHazeInCloud, uHazeOn: HAZE_UNIFORMS.uHazeOn, uHazeSunDir: HAZE_UNIFORMS.uHazeSunDir },
+        uniforms: { uMap: { value: map }, uInCloud: HAZE_UNIFORMS.uHazeInCloud, uHazeOn: HAZE_UNIFORMS.uHazeOn, uHazeSunDir: HAZE_UNIFORMS.uHazeSunDir, uPxPerUnit: { value: 800 } },
         vertexShader: `
+          uniform float uPxPerUnit;
+          varying float vSoft;
           attribute vec4 aA; // центр, ширина
           attribute vec4 aB; // высота, плотность, номер рисунка + случайная дробь, яркость (у перистых — направление ветра)
           uniform float uInCloud;
@@ -1143,6 +1145,13 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
             vec2 q = vec2(position.x, position.y + 0.30 * (1.0 - above) * (1.0 - cirrus)) * vec2(aA.w, aB.x * (1.0 + 0.35 * above));
             // Издалека соседние облачка чуть шире и сливаются в сплошную пелену, а не в россыпь точек
             q *= 1.0 + 0.45 * smoothstep(110.0, 420.0, dist) * (1.0 - cirrus);
+            // Издалека облачко занимает пару пикселей, и его край мерцал при любом движении камеры: не даём ему стать
+            // тоньше трёх пикселей, а плотность снижаем во столько же раз — облачность в целом та же
+            vec2 px = vec2(aA.w, aB.x) * uPxPerUnit / dist;
+            vec2 grow = max(vec2(1.0), 3.5 / max(px, vec2(0.05)));
+            q *= grow;
+            float thin = 1.0 / (grow.x * grow.y);
+            vSoft = 1.0 - smoothstep(4.0, 14.0, min(px.x, px.y));
             vec2 uv0 = clamp(position.xy + 0.5, 0.01, 0.99);
             if (rnd > 0.5) uv0.x = 1.0 - uv0.x;
             vUv = vec2((mod(idx, 4.0) + uv0.x) * 0.25, 1.0 - (floor(idx * 0.25) + 1.0 - uv0.y) * 0.25);
@@ -1167,7 +1176,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
             // Внутри облака дальние облака тонут в его тумане и не просвечивают сквозь ближние клубы
             float fog = uInCloud * (1.0 - exp(-dKm / 2.5));
             vHaze = max(vHaze, fog);
-            vAlpha = aB.y * smoothstep(0.65, 2.0, dist) * (1.0 - smoothstep(0.80, 1.0, vHaze) * low) * (1.0 - smoothstep(0.45, 0.85, fog)) * hazeEdge(h1, cEl);
+            vAlpha = thin * aB.y * smoothstep(0.65, 2.0, dist) * (1.0 - smoothstep(0.80, 1.0, vHaze) * low) * (1.0 - smoothstep(0.45, 0.85, fog)) * hazeEdge(h1, cEl);
             // Перистый слой ровно на высоте камеры виден с ребра, тонкой мерцающей чертой: прячем
             if (cirrus > 0.5) vAlpha *= smoothstep(0.012, 0.06, abs(toCam.y) / dist);
             gl_Position = projectionMatrix * viewMatrix * vec4(center + right * q.x + up * q.y, 1.0);
@@ -1175,6 +1184,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
           }`,
         fragmentShader: `
           uniform sampler2D uMap;
+          varying float vSoft;
           varying vec2 vUv;
           varying float vAlpha;
           varying float vTint;
@@ -1186,7 +1196,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
           #include <common>
           #include <logdepthbuf_pars_fragment>
           void main() {
-            vec4 tex = texture2D(uMap, vUv);
+            vec4 tex = texture2D(uMap, vUv, vSoft); // мелкие рисунки берём на ступень мягче
             // Плотнее в теле облака, мягкий край остаётся: полупрозрачная белизна над тёмным морем выглядела серой
             float alpha = min(1.0, tex.a * vAlpha * 1.3);
             if (alpha < 0.012) discard;
@@ -1415,6 +1425,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       const wind = this.cloudWindTime * 0.02;
       this.cloudsGroup.position.x = wind;
       this.cloudShadow.material.uniforms.uWind.value = wind;
+      this.cloudMat.uniforms.uPxPerUnit.value = this.canvas.clientHeight / (2 * Math.tan((this.camera.fov * Math.PI) / 360));
       const cam = this.camera.position;
       // Камера в облаке: поле облачности под ней и высота в пределах яруса; плавно, без скачков
       let inside = 0;

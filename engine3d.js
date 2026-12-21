@@ -484,7 +484,6 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       this.lasers = [];
       this.explosions = [];
       this.particles = [];
-      this.detachedStages = [];
       this.fadingWakes = [];
       this._pendingLaunchTimers = [];
       this.focusedThreatId = null;
@@ -10640,7 +10639,6 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
         this.simGroup.remove(p.sprite);
         p.sprite.material.dispose();
       });
-      this.detachedStages.forEach((st) => this.simGroup.remove(st.mesh));
       this.spentStages.clear();
       this._clearGroup(this.trailsGroup);
       this.threats = [];
@@ -10648,7 +10646,6 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       this.lasers = [];
       this.explosions = [];
       this.particles = [];
-      this.detachedStages = [];
       this.fadingWakes = [];
       this._pendingLaunchTimers = [];
       this.focusedThreatId = null;
@@ -11640,24 +11637,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
         }
       }
 
-      // Обновляем отделившиеся разгонные ступени (кувыркание и падение под гравитацией)
-      for (const st of this.detachedStages) {
-        st.age += simDt;
-        if (simDt > 0) {
-          const rotDt = Math.min(dt * 3, simDt);
-          st.vel.y -= 0.0098 * window.KM_TO_UNITS * simDt;
-          st.mesh.position.addScaledVector(st.vel, simDt);
-          st.mesh.rotation.x += st.rotVel.x * rotDt;
-          st.mesh.rotation.y += st.rotVel.y * rotDt;
-          st.mesh.rotation.z += st.rotVel.z * rotDt;
-        }
-        st.mesh.visible = distance < 0.5 || this.camera.position.distanceTo(st.mesh.position) < 0.5;
-        if (st.age >= st.maxAge || st.mesh.position.y <= 0) {
-          st.dead = true;
-          this.simGroup.remove(st.mesh);
-        }
-      }
-      this.detachedStages = this.detachedStages.filter((st) => !st.dead);
+      // Отработавшие ступени всех ракет (staging3d.js)
       this.spentStages.update(simDt);
       if (this._stageCam) focusedPos = this._updateStageCam(dt, simDt);
       const stagesNow = this.spentStages.list().length;
@@ -11747,28 +11727,11 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
         const a3 = ic.mesh.userData && ic.mesh.userData.arrow3Stages;
         if (a3) {
           const icAltKm = pos.y / window.KM_TO_UNITS;
-          const fwd = ic.velDir.clone().normalize();
-          const baseVel = fwd.clone().multiplyScalar((ic.currentSpeedKmS || 1) * window.KM_TO_UNITS * 0.68);
 
           // Этап 1: отделение 1-й стартовой ступени на высоте ~28 км
           if (!ic.stage1Sep && icAltKm >= 28) {
             ic.stage1Sep = true;
-            a3.stage1Plume.visible = false;
-            a3.stage2Plume.visible = true;
-            ic.mesh.remove(a3.stage1Group);
-            a3.stage1Group.position.copy(pos);
-            a3.stage1Group.quaternion.copy(ic.mesh.quaternion);
-            a3.stage1Group.scale.setScalar(icScale);
-            a3.stage1Group.visible = icShow3D;
-            this.simGroup.add(a3.stage1Group);
-            this._spawnParticle(pos, fwd.clone().multiplyScalar(-0.006), 0xfff3b0, 0.0012, 0.0065, 0.45, true, 0.95);
-            this.detachedStages.push({
-              mesh: a3.stage1Group,
-              vel: baseVel.clone().add(new THREE.Vector3(0, -0.025, 0)),
-              rotVel: new THREE.Vector3(0.55, 0.3, 0.4),
-              age: 0,
-              maxAge: 18
-            });
+            this.spentStages.stageInterceptor(ic, { parts: { 'a3-1': a3.stage1Group }, plume: a3.stage1Plume, next: a3.stage2Plume });
             this._log('⚡ ХЕЦ-3 · ОТДЕЛЕНИЕ 1-Й СТУПЕНИ', `Высота ~${Math.round(icAltKm)} км · запущена 2-я ступень`, ic.system.color);
             if (this.trailerRunning && this.focusedThreatId === ic.id) {
               this.stageSlowMoTimer = 1.5;
@@ -11778,42 +11741,12 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
           // Этап 2: выход к линии Кармана (~90 км) — сброс 2 створок обтекателя + отделение 2-й ступени → открывается Kill Vehicle!
           if (ic.stage1Sep && !ic.stage2Sep && icAltKm >= 90) {
             ic.stage2Sep = true;
-            a3.stage2Plume.visible = false;
             a3.kvGroup.visible = true;
-
-            const rightVec = new THREE.Vector3(1, 0, 0).applyQuaternion(ic.mesh.quaternion).normalize();
-            [
-              { part: a3.fairingLeft, side: 1 },
-              { part: a3.fairingRight, side: -1 }
-            ].forEach(({ part, side }) => {
-              ic.mesh.remove(part);
-              part.position.copy(pos);
-              part.quaternion.copy(ic.mesh.quaternion);
-              part.scale.setScalar(icScale);
-              part.visible = icShow3D;
-              this.simGroup.add(part);
-              this.detachedStages.push({
-                mesh: part,
-                vel: baseVel.clone().addScaledVector(rightVec, side * 0.09),
-                rotVel: new THREE.Vector3(0.35, side * 1.4, side * 0.8),
-                age: 0,
-                maxAge: 16
-              });
-            });
-
-            ic.mesh.remove(a3.stage2Group);
-            a3.stage2Group.position.copy(pos);
-            a3.stage2Group.quaternion.copy(ic.mesh.quaternion);
-            a3.stage2Group.scale.setScalar(icScale);
-            a3.stage2Group.visible = icShow3D;
-            this.simGroup.add(a3.stage2Group);
-            this._spawnParticle(pos, fwd.clone().multiplyScalar(-0.005), 0x93c5fd, 0.0012, 0.007, 0.5, true, 0.92);
-            this.detachedStages.push({
-              mesh: a3.stage2Group,
-              vel: baseVel.clone().add(new THREE.Vector3(0, -0.02, 0)),
-              rotVel: new THREE.Vector3(0.42, 0.28, 0.35),
-              age: 0,
-              maxAge: 18
+            a3.kvNozzleGroup.children.forEach((c, i) => (c.visible = i === 0)); // блок летит без основного факела, видно только сопло
+            this.spentStages.stageInterceptor(ic, {
+              parts: { 'a3-2': a3.stage2Group, 'a3-fl': a3.fairingLeft, 'a3-fr': a3.fairingRight },
+              plume: a3.stage2Plume,
+              ring: true
             });
             this._log('🛰 ХЕЦ-3 · KILL VEHICLE В КОСМОСЕ', `Высота ~${Math.round(icAltKm)} км · обтекатель и 2-я ступень сброшены`, ic.system.color);
             if (this.trailerRunning && this.focusedThreatId === ic.id) {
@@ -11831,27 +11764,14 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
         const a2 = ic.mesh.userData && ic.mesh.userData.arrow2Stages;
         if (a2) {
           const icAltKm = pos.y / window.KM_TO_UNITS;
-          const fwd = ic.velDir.clone().normalize();
-          const baseVel = fwd.clone().multiplyScalar((ic.currentSpeedKmS || 1) * window.KM_TO_UNITS * 0.68);
 
           if (!ic.stage1Sep && icAltKm >= 20) {
             ic.stage1Sep = true;
-            a2.stage1Plume.visible = false;
-            a2.stage2Plume.visible = true;
-            a2.stage2Group.position.z = -1.6; // Центрируем 2-ю ступень-иглу
-            ic.mesh.remove(a2.stage1Group);
-            a2.stage1Group.position.copy(pos);
-            a2.stage1Group.quaternion.copy(ic.mesh.quaternion);
-            a2.stage1Group.scale.setScalar(icScale);
-            a2.stage1Group.visible = icShow3D;
-            this.simGroup.add(a2.stage1Group);
-            this._spawnParticle(pos, fwd.clone().multiplyScalar(-0.006), 0xfff3b0, 0.0012, 0.0065, 0.45, true, 0.95);
-            this.detachedStages.push({
-              mesh: a2.stage1Group,
-              vel: baseVel.clone().add(new THREE.Vector3(0, -0.025, 0)),
-              rotVel: new THREE.Vector3(0.5, 0.3, 0.38),
-              age: 0,
-              maxAge: 18
+            this.spentStages.stageInterceptor(ic, {
+              parts: { 'a2-1': a2.stage1Group },
+              plume: a2.stage1Plume,
+              next: a2.stage2Plume,
+              recenter: { group: a2.stage2Group, z: -1.6 } // 2-я ступень-«игла» плавно сдвигается в центр узла
             });
             this._log('⚡ ХЕЦ-2 · ОТДЕЛЕНИЕ 1-Й СТУПЕНИ', `Высота ~${Math.round(icAltKm)} км · к цели летит 2-я ступень-«игла»`, ic.system.color);
           }

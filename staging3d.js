@@ -1,9 +1,12 @@
-// Отработавшие ступени «Гадр» и «Шахаб-3»: полёт после отделения, торможение, нагрев, разрушение на обломки.
+// Отработавшие ступени «Гадр», «Шахаб-3», «Хец-2» и «Хец-3»: полёт после отделения, торможение, нагрев, разрушение на обломки.
 // Чисто визуальный слой. Ракеты он только читает; в списки целей и перехватчиков ничего не добавляет,
 // поэтому радары, наведение и вероятности перехвата о ступенях не знают.
 (function () {
   const CFG = {
     maxBoosters: 24,
+    maxFree: 48,             // ступени и створки перехватчиков
+    maxSmokes: 24, // ленты дымка от пустых ступеней перехватчиков
+    wakeSec: 2.5,
     maxDebris: 96,
     maxParticles: 3000,
     maxStreaks: 40,          // сплошных огненных лент одновременно
@@ -27,6 +30,15 @@
   const rnd = (a, b) => a + Math.random() * (b - a);
   const clamp01 = (x) => Math.max(0, Math.min(1, x));
 
+  // Части перехватчиков. z — середина части вдоль ракеты (вокруг неё она кувыркается), beta — кг/м²
+  const PARTS = {
+    'a2-1': { z: -0.9, tail: -2.3, beta: 900, smokeSec: 4.5 },
+    'a3-1': { z: -1.1, tail: -2.2, beta: 900, smokeSec: 4.5 },
+    'a3-2': { z: 0.6, tail: -0.3, beta: 140, burns: true },
+    'a3-fl': { z: 1.9, beta: 30, burns: true, side: 1 },
+    'a3-fr': { z: 1.9, beta: 30, burns: true, side: -1 }
+  };
+
   class SpentStageManager {
     constructor(engine) {
       this.e = engine;
@@ -47,7 +59,10 @@
       this._buildDebris();
       this._buildParticles();
       this.streaks = [];
+      this.smokes = [];
       this.streaksUsed = 0;
+      this.sequences = []; // отделения перехватчиков, идущие прямо сейчас
+      this._buildRings();
       this.warm = 3; // первые кадры рисуем пустые буферы: шейдеры собираются заранее, а не в миг отделения
     }
 
@@ -137,18 +152,22 @@
       this.pool[b.kind].push(b.m);
     }
 
+    _trim(free, max) {
+      if (this.boosters.reduce((n, b) => n + (!!b.free === free ? 1 : 0), 0) < max) return;
+      const i = this.boosters.findIndex((b) => !!b.free === free);
+      this._release(this.boosters.splice(i, 1)[0]);
+    }
+
     // simDt — шаг текущего кадра: ракета его уже прошла, ступень начинает двигаться со следующего
     separate(threat, pos, scale, simDt) {
       const ud = threat.mesh.userData;
       const src = ud.boosterGroup;
-      if (this.boosters.length >= CFG.maxBoosters) {
-        this._release(this.boosters.shift());
-      }
+      this._trim(false, CFG.maxBoosters);
       src.visible = true;
       if (ud.plumeGroup) ud.plumeGroup.visible = true;
       const m = this._acquire(threat.modelType, src, ud.plumeGroup);
       src.visible = false; // ракета та же самая, видна только боевая часть
-      if (ud.warheadGroup) this.noses.push({ group: ud.warheadGroup, age: 0 });
+      if (ud.warheadGroup) this.noses.push({ group: ud.warheadGroup, age: 0, z: -1.7 });
 
       const u = this.km / 1000; // м/с → ед./с
       const back = new THREE.Vector3(0, 0, -1).applyQuaternion(threat.mesh.quaternion);
@@ -192,17 +211,217 @@
       this.e.simGroup.add(m.mesh);
       this.boosters.push(b);
 
+      this._sepFlash(pos, b.vel, back, simDt);
+    }
+
+    _sepFlash(pos, vel, back, simDt) {
+      const u = this.km / 1000;
       // Вспышка и быстро тающее облако холодного газа; наименьший размер в пикселях держит их видимыми с орбиты
-      this._emit(pos, b.vel, 0.35, 0.0015, 0.007, 1, 0.93, 0.74, 0.95, 0, 16, -simDt);
-      this._emit(pos, b.vel, 0.7, 0.002, 0.03, 0.75, 0.86, 1, 0.4, 0.3, 22, -simDt);
+      this._emit(pos, vel, 0.35, 0.0015, 0.007, 1, 0.93, 0.74, 0.95, 0, 16, -simDt);
+      this._emit(pos, vel, 0.7, 0.002, 0.03, 0.75, 0.86, 1, 0.4, 0.3, 22, -simDt);
       for (let i = 0; i < 16; i++) {
         const v = this._b
           .set(rnd(-1, 1), rnd(-1, 1), rnd(-1, 1))
           .normalize()
           .multiplyScalar(rnd(8, 34) * u)
           .addScaledVector(back, rnd(4, 20) * u)
-          .add(b.vel);
+          .add(vel);
         this._emit(pos, v, rnd(0.6, 1.5), 0.0008, rnd(0.006, 0.014), 0.84, 0.9, 0.97, 0.3, 0.75, 3, -simDt);
+      }
+    }
+
+    // ---------- Перехватчики «Хец-2» и «Хец-3» ----------
+    // Порядок: факел гаснет за 0,2 с → вспышка стыка и отделение → через 0,2–0,4 с зажигается следующая ступень.
+    // Сам перехватчик не трогаем: читаем положение и скорость, прячем отработавшую часть
+    //   parts — что отделяется, plume — гаснущий факел, next — факел следующей ступени (нет у боевого блока)
+    stageInterceptor(ic, o) {
+      this.sequences.push({ ic, ...o, age: 0, done: false, igniteAt: 0.2 + rnd(0.2, 0.4), mats: this._opacities(o.plume) });
+    }
+    _opacities(group) {
+      const out = [];
+      group.traverse((m) => m.isMesh && out.push({ mat: m.material, op: m.material.opacity }));
+      return out;
+    }
+    _icVel(ic, out) {
+      const e = this.e;
+      return out.copy(ic.velDir).normalize().multiplyScalar(ic.maxSpeedKmS * e._accelFactor(ic.elapsedSim, ic.boostSec) * this.km);
+    }
+    _runSequences(simDt) {
+      if (!this.sequences.length) return;
+      this.sequences = this.sequences.filter((s) => {
+        const { ic } = s;
+        if (!ic.alive) return false; // перехват или самоликвидация раньше отделения: отделять уже нечего
+        s.age += simDt;
+        const fade = clamp01(1 - s.age / 0.2);
+        if (!s.done) {
+          s.mats.forEach((m) => (m.mat.opacity = m.op * fade));
+          if (s.age < 0.2) return true;
+          s.done = true;
+          s.plume.visible = false;
+          this._separateParts(s);
+          if (!s.next) return false;
+        }
+        if (s.age < s.igniteAt) return true;
+        s.next.visible = true;
+        this._ignition(s);
+        return false;
+      });
+    }
+    _separateParts(s) {
+      const { ic } = s;
+      const mesh = ic.mesh;
+      const u = this.km / 1000;
+      const vel = this._icVel(ic, new THREE.Vector3());
+      const back = new THREE.Vector3(0, 0, -1).applyQuaternion(mesh.quaternion);
+      s.stages = [];
+      for (const kind of Object.keys(s.parts)) {
+        const src = s.parts[kind];
+        const part = PARTS[kind];
+        this._trim(true, CFG.maxFree);
+        src.visible = true;
+        const m = this._acquire(kind, src, kind === 'a3-fl' || kind === 'a3-fr' ? null : s.plume);
+        src.visible = false; // остаётся в иерархии перехватчика, просто не видна
+        const scale = mesh.scale.x;
+        const side = part.side
+          ? new THREE.Vector3(part.side, 0, 0).applyQuaternion(mesh.quaternion).multiplyScalar(rnd(5, 8) * u)
+          : new THREE.Vector3(rnd(-1, 1), rnd(-1, 1), rnd(-1, 1)).cross(back).normalize().multiplyScalar(rnd(0.3, 1) * u);
+        const b = {
+          free: true,
+          part,
+          m,
+          kind,
+          pivot: part.z * scale,
+          pos: new THREE.Vector3(0, 0, part.z * scale).applyQuaternion(mesh.quaternion).add(ic.pos),
+          vel: vel.clone().addScaledVector(back, rnd(2, 6) * u).add(side),
+          axis: new THREE.Vector3(rnd(-1, 1), rnd(-1, 1), rnd(-1, 1)).normalize(),
+          spin: rnd(0.5, 1.8),
+          age: 0,
+          fresh: false,
+          heat: 0,
+          scale,
+          emit: 0,
+          smoke: 0,
+          smokeSec: part.smokeSec ? part.smokeSec * rnd(0.7, 1.1) : 0,
+          wob: rnd(0, 6)
+        };
+        b.spin0 = b.spin;
+        m.mesh.quaternion.copy(mesh.quaternion);
+        m.mesh.scale.setScalar(scale);
+        m.hot.forEach((h) => h.mat.emissive && h.mat.emissive.setRGB(0, 0, 0));
+        if (m.plumeGroup) m.plumeGroup.visible = false; // погас ещё на ракете
+        this.e.simGroup.add(m.mesh);
+        this.boosters.push(b);
+        if (!part.side) s.stages.push(b);
+      }
+      if (s.recenter) this.noses.push({ group: s.recenter.group, age: 0, z: s.recenter.z });
+      this._sepFlash(ic.pos, vel, back, 0); // перехватчик в этом кадре уже сдвинулся
+      if (s.ring) this._ring(ic.pos, vel, back);
+    }
+    // Запуск следующей ступени: вспышка, искры и удар струи, который подталкивает пустую ступень
+    _ignition(s) {
+      const { ic } = s;
+      const u = this.km / 1000;
+      const vel = this._icVel(ic, new THREE.Vector3());
+      const back = new THREE.Vector3(0, 0, -1).applyQuaternion(ic.mesh.quaternion);
+      const at = this._a.copy(ic.pos).addScaledVector(back, 0.0006).clone();
+      this._emit(at, vel, 0.3, 0.002, 0.008, 1, 0.92, 0.7, 0.95, 0, 14);
+      for (let i = 0; i < 26; i++) {
+        const v = new THREE.Vector3(rnd(-1, 1), rnd(-1, 1), rnd(-1, 1)).normalize().multiplyScalar(rnd(5, 45) * u);
+        v.addScaledVector(back, rnd(40, 190) * u).add(vel);
+        const k = Math.random();
+        this._emit(at, v, rnd(0.15, 0.5), rnd(0.0003, 0.0007), 0.0002, 1, 0.62 + 0.3 * k, 0.25 + 0.4 * k, 0.9, 0, 0);
+      }
+      for (const b of s.stages) b.vel.addScaledVector(back, rnd(4, 8) * u);
+    }
+
+    // Кольцо газа, разлетающееся в пустоте: плоское кольцо поперёк оси, мягкое с обоих краёв
+    _buildRings() {
+      const geo = new THREE.PlaneGeometry(2, 2);
+      this.rings = [];
+      for (let i = 0; i < 6; i++) {
+        const mat = new THREE.ShaderMaterial({
+          uniforms: { uK: { value: 0 } },
+          vertexShader: `
+            #include <common>
+            #include <logdepthbuf_pars_vertex>
+            varying vec2 vP;
+            void main() { vP = position.xy; vec4 mvPosition = modelViewMatrix * vec4(position, 1.0); gl_Position = projectionMatrix * mvPosition; 
+              #include <logdepthbuf_vertex>
+            }`,
+          fragmentShader: `
+            #include <common>
+            #include <logdepthbuf_pars_fragment>
+            uniform float uK; varying vec2 vP;
+            void main() {
+              #include <logdepthbuf_fragment>
+              float r = length(vP), a = atan(vP.y, vP.x);
+              float w = mix(0.34, 0.2, uK);
+              float ring = exp(-pow((r - 0.72 + 0.02 * sin(a * 5.0) + 0.015 * sin(a * 11.0 + 2.0)) / w, 2.0) * 3.0) * smoothstep(1.0, 0.86, r);
+              float haze = 0.35 * smoothstep(0.8, 0.0, r) * (1.0 - uK);
+              float al = (ring * (0.8 + 0.2 * sin(a * 7.0 + 1.0)) + haze) * 0.5 * pow(1.0 - uK, 1.6);
+              if (al < 0.003) discard;
+              gl_FragColor = vec4(vec3(0.72, 0.84, 1.0) * al, al * 0.35);
+            }`,
+          transparent: true,
+          depthWrite: false,
+          side: THREE.DoubleSide,
+          blending: THREE.CustomBlending,
+          blendSrc: THREE.OneFactor,
+          blendDst: THREE.OneMinusSrcAlphaFactor
+        });
+        const mesh = new THREE.Mesh(geo, mat);
+        mesh.frustumCulled = false;
+        mesh.renderOrder = 23;
+        mesh.visible = false;
+        this.e.scene.add(mesh);
+        this.rings.push({ mesh, age: 9, vel: new THREE.Vector3() });
+      }
+    }
+    _ring(pos, vel, axis) {
+      const r = this.rings.reduce((a, b) => (b.age > a.age ? b : a));
+      r.age = 0;
+      r.vel.copy(vel);
+      r.mesh.position.copy(pos);
+      r.mesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), axis);
+      r.fresh = true;
+    }
+    _stepRings(simDt) {
+      for (const r of this.rings) {
+        if (r.age > 1.1) continue;
+        if (r.fresh) r.fresh = false;
+        else {
+          r.age += simDt;
+          r.mesh.position.addScaledVector(r.vel, simDt);
+        }
+        const k = clamp01(r.age / 1.1);
+        r.mesh.material.uniforms.uK.value = k;
+        r.mesh.scale.setScalar(0.0008 + 0.03 * (1 - Math.pow(1 - k, 2)));
+      }
+    }
+
+    // Маневровые двигатели боевого блока: короткая боковая струя, когда он доворачивает. Наведение только читаем
+    _divertJets(simDt) {
+      if (simDt > 0.2) return;
+      const u = this.km / 1000;
+      for (const ic of this.e.interceptors) {
+        if (!ic.alive || !ic.stage2Sep || !ic.velDir) continue;
+        const j = ic._jet || (ic._jet = { dir: ic.velDir.clone(), wait: 0.4, turn: new THREE.Vector3() });
+        j.turn.multiplyScalar(Math.exp(-simDt * 2)).add(ic.velDir).sub(j.dir);
+        j.dir.copy(ic.velDir);
+        j.wait -= simDt;
+        if (j.wait > 0 || j.turn.length() < 2e-5) continue;
+        j.wait = rnd(0.18, 0.7);
+        if (this.e.camera.position.distanceTo(ic.pos) > 0.3) continue;
+        const vel = this._icVel(ic, new THREE.Vector3());
+        const jet = j.turn.clone().addScaledVector(ic.velDir, -j.turn.dot(ic.velDir));
+        if (jet.lengthSq() < 1e-14) continue;
+        jet.normalize().negate(); // газ летит против поворота
+        const from = ic.pos.clone().addScaledVector(jet, 0.00008);
+        for (let i = 0; i < 16; i++) {
+          const v = new THREE.Vector3(rnd(-1, 1), rnd(-1, 1), rnd(-1, 1)).multiplyScalar(2.2 * u).addScaledVector(jet, rnd(8, 46) * u).add(vel);
+          this._emit(from, v, rnd(0.08, 0.2), 0.0001, 0.0005, 0.8, 0.9, 1, 0.5, 0.15, 0);
+        }
+        j.turn.set(0, 0, 0);
       }
     }
 
@@ -239,7 +458,7 @@
         if (!main || d.life > main.life) main = d;
       }
       // Камера ведёт самый живучий обломок: он гаснет последним, поэтому кадр не перескакивает между обломками
-      main.stage = b;
+      if (!b.free) main.stage = b;
       this._emit(b.pos, b.vel, 0.6, 0.004, 0.02, 1, 0.8, 0.45, 0.9, 0, 14);
     }
 
@@ -370,10 +589,13 @@
           if (this.debris.length) this._stepDebris(dt, left);
         }
         for (const b of this.boosters) b.fresh = false;
+        this._runSequences(simDt);
+        this._stepRings(simDt);
+        this._divertJets(simDt);
         for (const n of this.noses) {
           n.age += simDt;
           const k = clamp01(n.age / 3);
-          n.group.position.z = -1.7 * k * k * (3 - 2 * k);
+          n.group.position.z = n.z * k * k * (3 - 2 * k);
         }
         this.noses = this.noses.filter((n) => n.age < 3);
       }
@@ -387,6 +609,11 @@
         if (b.fresh) continue;
         from.copy(b.pos);
         b.age += dt;
+        if (b.free) {
+          this._stepFree(b, from, dv, dt, left);
+          if (b.dead) dead = true;
+          continue;
+        }
         const p = b.path;
         p.elapsedSim += dt;
         p.t += this._pathRate(p, b.base) * dt;
@@ -421,11 +648,65 @@
       }
     }
 
+    // Ступень перехватчика: готовой дуги у неё нет, летит по скорости отделения, гравитации и торможению
+    _stepFree(b, from, dv, dt, left) {
+      const alt0 = b.pos.y / this.km;
+      const rho = this._rho(alt0);
+      b.vel.add(this._drag(b.vel, rho, b.part.beta, dt, dv));
+      b.vel.y -= 0.0098 * this.km * dt;
+      b.pos.addScaledVector(b.vel, dt);
+      const ms = (b.vel.length() / this.km) * 1000;
+      const q = 0.5 * rho * ms * ms;
+      this._tumble(b, Math.min(q, 1500), alt0, dt);
+      if (b.smokeSec) this._residualSmoke(b, dt);
+
+      const altKm = b.pos.y / this.km;
+      if (b.part.burns) {
+        const want = b.vel.y < 0 && altKm < 75 ? this._heat(rho, b.vel) : 0;
+        b.heat += (want - b.heat) * Math.min(1, dt * 1.6);
+        this._trail(b, from, dt, b.heat, 0.7, left);
+        if (b.vel.y < 0 && (altKm < CFG.breakMinAltKm || (altKm < CFG.breakMaxAltKm && q > CFG.breakQ))) {
+          if (!b.part.side) this._breakUp(b);
+          b.dead = true;
+        }
+      } else if (altKm <= 0 || (altKm < 6 && b.pos.y <= this.e.getTerrainY(b.pos.x, b.pos.z))) {
+        b.dead = true;
+      }
+    }
+    // Тлеющее топливо: слабый дым из сопла, при кувыркании ложится спиралью
+    // Остатки топлива ещё несколько секунд дымят: путь запоминается, лента рисуется в _smokeStreak
+    _residualSmoke(b, dt) {
+      const w = b.wake || (b.wake = []);
+      for (const p of w) p.age += dt;
+      while (w.length && w[0].age > CFG.wakeSec) w.shift();
+      b.wakeGap = (b.wakeGap || 0) + dt;
+      if (b.age >= b.smokeSec) return;
+      // Последняя точка едет вместе со ступенью, чтобы дым не отставал от сопла
+      if (w.length > 1 && b.wakeGap < 0.04) w.pop();
+      else b.wakeGap = 0;
+      w.push({ x: b.pos.x, y: b.pos.y, z: b.pos.z, age: 0 });
+    }
+    _smokeStreak(b) {
+      const w = b.wake;
+      if (!w || w.length < 2 || this.smokesUsed >= CFG.maxSmokes) return;
+      const fade = clamp01(1.25 - b.age / b.smokeSec);
+      if (fade <= 0) return;
+      const i = this.smokesUsed++;
+      const s = this.smokes[i] || (this.smokes[i] = this.e._makeRibbonLayer(24, this.e.reentrySmokeTex, THREE.NormalBlending, 20));
+      const pts = [];
+      for (let k = 0; k < 24; k++) pts.push(this._histAt(w, 1 - Math.pow(1 - k / 23, 2.1), CFG.wakeSec));
+      const fit = this._fitWidth(0.0006, b.pos);
+      this.e._fillSmoothRibbon(s, pts, this.e.camera.position, (u) => fit.w * (0.7 + 7 * Math.pow(1 - u, 0.8)), () => [0.8, 0.81, 0.84]);
+      s.mat.opacity = 0.75 * fade * fit.dim;
+      s.mesh.visible = true;
+    }
+
     // Вращение: в пустоте ось и скорость постоянны; ниже ~70 км напор воздуха раскручивает трубу в плоский штопор с биением
     _tumble(b, q, altKm, dt) {
       const k = clamp01(q / 1500) * clamp01((74 - altKm) / 9);
       if (k > 0) {
-        const want = b.spin0 + (CFG.spinMaxRad - b.spin0) * Math.pow(k, 0.7);
+        const max = b.free ? 1.8 : CFG.spinMaxRad;
+        const want = b.spin0 + (max - b.spin0) * Math.pow(k, 0.7);
         b.spin += (want - b.spin) * Math.min(1, dt * 1.1);
         // Ось уходит поперёк корпуса, а срывы потока её понемногу раскачивают
         const long = this._s.set(0, 0, 1).applyQuaternion(b.m.mesh.quaternion);
@@ -472,8 +753,8 @@
       return { w, dim: Math.pow(half / w, 0.6) };
     }
     // Точка на записанном пути тела: f = 0 хвост, 1 само тело
-    _histAt(h, f) {
-      const oldest = Math.min(CFG.streakSec, h[0].age);
+    _histAt(h, f, sec = CFG.streakSec) {
+      const oldest = Math.min(sec, h[0].age);
       const age = oldest * (1 - f);
       let i = h.length - 1;
       while (i > 0 && h[i - 1].age < age) i--;
@@ -551,7 +832,13 @@
     }
     _drawStreaks() {
       this.streaksUsed = 0;
-      for (const b of this.boosters) this._bodyStreak(b, b.heat, 0.00075);
+      this.smokesUsed = 0;
+      for (const b of this.boosters) {
+        this._bodyStreak(b, b.heat, b.free ? 0.0003 : 0.00075);
+        if (b.wake) this._smokeStreak(b);
+      }
+      for (let i = this.smokesUsed; i < this.smokes.length; i++) this.smokes[i].mesh.visible = false;
+      for (const r of this.rings) r.mesh.visible = r.age < 1.1;
       for (const d of this.debris) this._bodyStreak(d, d.glow || 0, 0.0003 + d.size * 0.6);
       for (const t of this.e.threats) this._warheadStreak(t);
       for (let i = this.streaksUsed; i < this.streaks.length; i++) this.streaks[i].mesh.visible = false;
@@ -560,19 +847,19 @@
     // ---------- Для камеры слежения ----------
     // Целая ступень или её главный обломок; null — ничего не осталось
     find(id) {
-      const b = this.boosters.find((x) => x.id === id);
+      const b = this.boosters.find((x) => !x.free && x.id === id);
       if (b) return { stage: b, body: b, broken: false };
       const d = this.debris.find((x) => x.stage && x.stage.id === id);
       return d ? { stage: d.stage, body: d, broken: true } : null;
     }
     findByThreat(threatId) {
-      const b = this.boosters.find((x) => x.threatId === threatId);
+      const b = this.boosters.find((x) => !x.free && x.threatId === threatId);
       if (b) return b.id;
       const d = this.debris.find((x) => x.stage && x.stage.threatId === threatId);
       return d ? d.stage.id : null;
     }
     list() {
-      const out = this.boosters.map((b) => ({ stage: b, body: b, broken: false }));
+      const out = this.boosters.filter((b) => !b.free).map((b) => ({ stage: b, body: b, broken: false }));
       this.debris.forEach((d) => d.stage && out.push({ stage: d.stage, body: d, broken: true }));
       return out;
     }
@@ -585,14 +872,16 @@
       if (this.warm > 0) {
         this.warm--;
         this.points.visible = this.debrisMesh.visible = true;
+        this.rings[0].mesh.visible = this.warm > 0;
         return;
       }
       for (const b of this.boosters) {
         const mesh = b.m.mesh;
         mesh.position.copy(b.pos);
+        if (b.free) mesh.position.sub(this._a.set(0, 0, b.pivot).applyQuaternion(mesh.quaternion));
         mesh.visible = cam.position.distanceTo(b.pos) < 0.5;
         if (!mesh.visible) continue;
-        const plume = Math.max(0, 1 - b.age / CFG.plumeFadeSec);
+        const plume = b.free ? 0 : Math.max(0, 1 - b.age / CFG.plumeFadeSec);
         if (b.m.plumeGroup) b.m.plumeGroup.visible = plume > 0.01;
         b.m.plume.forEach((p) => (p.mat.opacity = p.op * plume));
         this._heatColor(b.heat, this._c).multiplyScalar(clamp01(b.heat * 1.6));
@@ -640,10 +929,13 @@
       this.boosters = [];
       this.debris = [];
       this.noses = [];
+      this.sequences = [];
+      this.rings.forEach((r) => ((r.age = 9), (r.mesh.visible = false)));
       this._resetParticles();
       this.debrisMesh.count = 0;
       this.debrisMesh.visible = false;
       this.streaks.forEach((s) => (s.mesh.visible = false));
+      this.smokes.forEach((s) => (s.mesh.visible = false));
     }
   }
 

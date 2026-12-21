@@ -325,7 +325,7 @@
         this.boosters.push(b);
         if (!part.side) s.stages.push(b);
       }
-      if (s.recenter) this.noses.push({ group: s.recenter.group, age: 0, z: s.recenter.z });
+      if (s.recenter) this.noses.push({ group: s.recenter.group, age: 0, z: s.recenter.z, grow: s.recenter.grow });
       if (s.shellsOnly) return;
       this._sepFlash(ic.pos, vel, back, 0); // перехватчик в этом кадре уже сдвинулся
       if (s.ring) this._ring(ic.pos, vel, back);
@@ -608,7 +608,9 @@
         for (const n of this.noses) {
           n.age += simDt;
           const k = clamp01(n.age / 3);
-          n.group.position.z = n.z * k * k * (3 - 2 * k);
+          const e = k * k * (3 - 2 * k);
+          n.group.position.z = n.z * e;
+          if (n.grow) n.group.children[0].scale.setScalar(n.grow + (1 - n.grow) * e);
         }
         this.noses = this.noses.filter((n) => n.age < 3);
       }

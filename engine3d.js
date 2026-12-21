@@ -485,8 +485,8 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
     strength: [0, 0.45, 0.75, 1.0, 1.0], // общая видимость слоя по высоте
     // Старые клубы дыма и оранжевый шар в _spawnExplosionFX гаснут с высотой: 1 → 0 между этими высотами
     oldFxFadeKm: [28, 80],
-    shell: { initialRadiusKm: 0.05, peakOpacity: 0.45, expandPow: 2.2, thinning: 2.2, mist: 0.24 },
-    veil: { initialRadiusKm: 0.12, peakOpacity: 0.22, expandPow: 1.8, thinning: 1.6, mist: 0.18, stretchMax: 1.22 },
+    shell: { initialRadiusKm: 0.05, peakOpacity: 0.34, expandPow: 2.2, thinning: 2.2, mist: 0.36 },
+    veil: { initialRadiusKm: 0.12, peakOpacity: 0.18, expandPow: 1.8, thinning: 1.6, mist: 0, stretchMax: 1.22 },
     coreFlash: { peakSec: 0.08, fadeSec: 0.45, radiusKm: 0.5, radiusHighKm: 0.8 },
     debris: {
       count: 100, // на одно космическое событие (выше ~60 км, плавно)
@@ -497,9 +497,9 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       coneShare: 0.55, // доля обломков, летящих конусом по суммарному импульсу
       sizeKm: 0.06
     },
-    dayOpacityMul: 0.55, // над яркой дневной Землёй / низкая камера
+    dayOpacityMul: 0.5, // над яркой дневной Землёй / низкая камера (аддитивный газ приглушается)
     brightnessScale: 1.0, // общая подстройка яркости
-    sunGlowStrength: 0.8, // тёплый опаловый оттенок со стороны Солнца
+    sunGlowStrength: 0.6, // тёплый опаловый оттенок со стороны Солнца
     renderOrder: 21
   };
 
@@ -2896,19 +2896,15 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       const noise = this._gasNoise;
       // Сфера с мягким краем: прозрачность падает в 0 ДО силуэта (rim · smoothstep(0, 0.34, n·v)), центр слегка
       // затянут дымкой, плотность рвёт многочастотный шум и радиальные волокна, газ разрежается с расширением
+      // Светящийся рассеивающий газ (по фото перехвата): ровная сфера без смещения вершин, аддитивное смешивание
+      // (фон не затемняется), только мягкая модуляция яркости шумом — без «кратеров», бугров и линии сферы
       const vert = `
-        uniform sampler2D uNoise;
-        uniform float uSeed, uT;
         varying vec3 vN, vV, vL;
         #include <common>
         #include <logdepthbuf_pars_vertex>
         void main() {
           vL = normalize(position);
-          // Рваный силуэт: радиус меняется по крупному шуму (±18%), неровности растут с возрастом
-          vec3 q = vL * 0.9 + vec3(uSeed * 0.21, uSeed * 0.13, uT * 0.2);
-          float w = texture2D(uNoise, q.xy + q.z * 0.5).r * 0.6 + texture2D(uNoise, q.yz * 1.7 + 0.4).r * 0.4;
-          vec3 pos = position * (1.0 + (w - 0.5) * (0.26 + 0.14 * uT));
-          vec4 wp = modelMatrix * vec4(pos, 1.0);
+          vec4 wp = modelMatrix * vec4(position, 1.0);
           vN = normalize(mat3(modelMatrix) * normal);
           vV = cameraPosition - wp.xyz;
           gl_Position = projectionMatrix * viewMatrix * wp;
@@ -2917,7 +2913,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       const frag = `
         uniform sampler2D uNoise;
         uniform vec3 uSunDir;
-        uniform float uOpacity, uT, uSeed, uMist, uNight, uBrightness, uSunGlow, uDay;
+        uniform float uOpacity, uT, uSeed, uMist, uNight, uBrightness, uSunGlow, uDay, uVeil;
         varying vec3 vN, vV, vL;
         #include <common>
         #include <logdepthbuf_pars_fragment>
@@ -2925,27 +2921,32 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
         void main() {
           #include <logdepthbuf_fragment>
           vec3 n = normalize(vN), v = normalize(vV);
-          float ndv = abs(dot(n, v));
-          // fBm с трёх сторон (без полос и шва) и волокна, расходящиеся от центра с ростом uT
-          vec3 q = vL * 2.4 + vec3(uSeed, uSeed * 0.37, uSeed * 0.71) + vec3(0.0, 0.0, uT * 0.35);
-          float f = 0.6 * 0.5 * (tex(q.xy) + tex(q.yz + 0.31)) + 0.4 * tex(q.zx * 1.7 + q.y * 0.4);
-          f = clamp((f - 0.45) * 2.4 + 0.5, 0.0, 1.0);
-          float fib = tex(vL.xz * 0.9 + vL.y * 0.35 + vec2(uSeed * 0.11, -uT * 0.6));
-          // Шум сдвигает профиль: кромка рваная, ровного круга не видно
-          float nd = clamp(ndv + (f - 0.5) * 0.6 + (fib - 0.5) * 0.3, 0.0, 1.0);
-          // Двойной мягкий спад: к силуэту плотность падает в 0 (smoothstep от края), к центру — до лёгкой дымки
-          float rim = (1.0 - nd) * smoothstep(0.12, 0.7, nd) * smoothstep(0.0, 0.45, ndv);
-          float mist = uMist * pow(ndv, 1.2) * (1.0 - 0.6 * uT);
-          float body = rim * (0.2 + 1.4 * f) * (0.6 + 0.8 * fib) + mist * (0.5 + 1.0 * f);
-          // Газ рвётся на клочья к концу жизни
-          body *= smoothstep(uT * 0.55 - 0.25, uT * 0.55 + 0.35, f);
-          float lit = clamp(dot(n, uSunDir) * 0.5 + 0.5, 0.0, 1.0);
-          vec3 warm = mix(vec3(1.0, 0.98, 0.95), vec3(1.0, 0.93, 0.82), uSunGlow);
-          vec3 cool = vec3(0.70, 0.79, 0.94);
-          vec3 col = mix(cool, warm, smoothstep(0.35, 0.95, lit)) * 1.35; // газ рассеивает солнечный свет
-          float a = clamp(body * uOpacity * uBrightness * mix(uDay, 1.0, uNight), 0.0, 1.0);
+          float ndv = clamp(abs(dot(n, v)), 0.0, 1.0);
+          // Мягкий шум и радиальные волокна — только яркость в узком диапазоне, дыр нет
+          vec3 q = vL * 1.3 + vec3(uSeed, uSeed * 0.37, uSeed * 0.71);
+          float softFbm = 0.5 * (tex(q.xy + uT * 0.05) + tex(q.yz * 1.7 + 0.31));
+          float streaks = tex(vec2(atan(vL.z, vL.x) * 1.6, vL.y * 1.2) + vec2(uSeed * 0.11, -uT * 0.3));
+          float cloudMod = mix(0.72, 1.0, softFbm) * mix(0.82, 1.0, streaks);
+          float prof;
+          if (uVeil > 0.5) {
+            // Вуаль: плотность к середине, у края сферы ровно 0
+            prof = pow(ndv, 2.2);
+          } else {
+            // Оболочка: светящийся пик внутри силуэта (ndv ≈ 0.42), край обнулён задолго до кромки, центр заполнен
+            float edgeFade = smoothstep(0.0, 0.48, ndv);
+            float ringGlow = pow(clamp(1.0 - abs(ndv - 0.42) / 0.58, 0.0, 1.0), 2.0);
+            float centerFill = uMist * pow(ndv, 1.2);
+            prof = edgeFade * (0.65 * ringGlow + centerFill);
+          }
+          // Молочно-белый / серебристо-голубой, со стороны Солнца мягкий тёплый опаловый отлив; тень не уходит в чёрное
+          float lit = smoothstep(-0.2, 0.9, dot(n, uSunDir));
+          vec3 cool = uVeil > 0.5 ? vec3(0.74, 0.84, 1.0) : vec3(0.84, 0.9, 1.0);
+          vec3 warm = mix(cool, vec3(1.0, 0.93, 0.84), uSunGlow);
+          vec3 col = mix(cool, warm, lit * 0.7);
+          // Днём над яркой Землёй — приглушено, чтобы аддитивный газ не стал глухим белым кругом
+          float a = prof * cloudMod * uOpacity * uBrightness * mix(uDay, 1.0, uNight);
           if (a < 0.002) discard;
-          gl_FragColor = vec4(col * a, a);
+          gl_FragColor = vec4(col, a);
         }`;
       const coreVert = `
         uniform float uCoreSize;
@@ -2985,7 +2986,8 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
         uNight: shared.uNight,
         uBrightness: { value: cfg.brightnessScale },
         uSunGlow: { value: cfg.sunGlowStrength },
-        uDay: { value: cfg.dayOpacityMul }
+        uDay: { value: cfg.dayOpacityMul },
+        uVeil: { value: 0 }
       });
 
       // Обломки: один общий THREE.Points на весь пул, у каждого события свой отрезок
@@ -3058,8 +3060,10 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
         group.visible = false;
         const shellU = gasU();
         const veilU = gasU();
-        const veil = new THREE.Mesh(sphere, new THREE.ShaderMaterial({ uniforms: veilU, vertexShader: vert, fragmentShader: frag, side: THREE.FrontSide, ...blend }));
-        const shell = new THREE.Mesh(sphere, new THREE.ShaderMaterial({ uniforms: shellU, vertexShader: vert, fragmentShader: frag, side: THREE.FrontSide, ...blend }));
+        veilU.uVeil.value = 1;
+        const glow = { ...blend, blending: THREE.AdditiveBlending }; // свет газа складывается с фоном, не затемняя его
+        const veil = new THREE.Mesh(sphere, new THREE.ShaderMaterial({ uniforms: veilU, vertexShader: vert, fragmentShader: frag, side: THREE.FrontSide, ...glow }));
+        const shell = new THREE.Mesh(sphere, new THREE.ShaderMaterial({ uniforms: shellU, vertexShader: vert, fragmentShader: frag, side: THREE.FrontSide, ...glow }));
         const coreU = { uOpacity: { value: 0 }, uCoreSize: { value: 0.001 } };
         const core = new THREE.Mesh(plane, new THREE.ShaderMaterial({ uniforms: coreU, vertexShader: coreVert, fragmentShader: coreFrag, side: THREE.DoubleSide, ...blend, blending: THREE.AdditiveBlending }));
         veil.renderOrder = cfg.renderOrder;

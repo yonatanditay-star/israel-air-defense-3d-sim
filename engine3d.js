@@ -625,16 +625,21 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
     transitionEndAltKm: 55,     // 22–55 км: раскрытие конуса и смещение цвета к опаловому
     vacuumFullAltKm: 80,        // 55–80 км: полный широкий веер «медузы»
     lengthDenseKm: 0.05,        // км: длина факела в плотном воздухе
-    lengthTransitionKm: 2.5,    // км: длина в переходном слое (~55 км)
-    lengthVacuumKm: 8.0,        // км: длина веера в вакууме (80 км)
-    lengthHighKm: 12.0,         // км: длина выше highAltKm
+    // Длина/радиус — внешней вуали (меш); плотная внутренняя часть — доля innerLenFrac/innerWidthFrac от неё
+    lengthTransitionKm: 6.0,    // км: вуаль на 55 км (ядро ~2,7 км)
+    lengthVacuumKm: 14.0,       // км: вуаль на 80 км (ядро ~6,3 км)
+    lengthHighKm: 18.0,         // км: вуаль выше highAltKm (ядро ~8 км)
     highAltKm: 120,
     radiusDenseKm: 0.0035,      // км: радиус среза факела в плотном воздухе
-    radiusTransitionKm: 0.5,    // км: ширина ~1 км на 55 км
-    radiusVacuumKm: 1.1,        // км: ширина веера ~2,2 км в вакууме
-    radiusHighKm: 1.4,          // км: ширина ~2,8 км выше highAltKm
+    radiusTransitionKm: 1.3,    // км: вуаль ~2,6 км в ширину на 55 км (ядро ~1,2 км)
+    radiusVacuumKm: 2.0,        // км: вуаль ~4 км на 80 км (ядро ~1,8 км)
+    radiusHighKm: 2.4,          // км: вуаль ~4,8 км выше highAltKm (ядро ~2,2 км)
+    innerLenFrac: 0.45,         // плотная часть: доля длины вуали
+    innerWidthFrac: 0.45,       // плотная часть: доля ширины вуали
+    veilStrength: 0.55,         // плотность внешней вуали ночью/с орбиты
+    veilDayMul: 0.18,           // днём вуаль едва намечена и тает в голубом небе
     dayLengthMul: 0.6,          // днём видимая длина ~60%: внешняя вуаль тает раньше
-    trailHideMul: 0.75,         // тонкая линия траектории прячется за веером на эту долю длины факела
+    trailHideMul: 0.6,          // тонкая линия траектории прячется за веером на эту долю длины вуали
     nozzleOffsetKm: { ballistic: 0.0075, ghadr: 0.0067 }, // км: от центра корпуса до среза сопла
     coreRadiusKm: 0.004,        // км: яркая точка сопла
     denseOpacity: 0.55,         // чистый тонкий выхлоп (менее дымный, чем у РДТТ)
@@ -3292,7 +3297,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
         uniform float uColorMix;
         uniform float uCore;
         uniform float uBell;
-        uniform float uDayLen;
+        uniform float uDayLen, uInL, uInW, uVeil, uVeilDay;
         varying vec3 vP;
         #include <common>
         #include <logdepthbuf_pars_fragment>
@@ -3313,9 +3318,23 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
           for (int i = 0; i < STEPS; i++) {
             vec3 p = uCam + rd * (ta + (float(i) + dither) * dt);
             float u = clamp(-p.z, 0.0, 1.0), ro = length(p.xy);
-            float R = mix(0.035, 1.0, pow(u, uBell));
+            // Внешняя вуаль: широкий мягкий колокол на всю длину, гауссов спад к краю; днём едва видна
+            float Rv = mix(0.10, 1.0, pow(u, 0.45));
+            float xv = ro / Rv;
+            float nv = tex(p.xy * 0.45 + vec2(u * 0.8 - uScroll * 0.05, uSeed * 0.3));
+            float veil = uVeil * mix(uVeilDay, 1.0, uNight) * exp(-xv * xv * 2.0) * exp(-u * 1.3) * (1.0 - smoothstep(0.5 + 0.3 * nv, 1.0, u)) * (0.6 + 0.8 * nv) / (0.15 + Rv);
+            // Плотная часть: своя длина и ширина внутри вуали, колокол раскрывается сразу за соплом
+            float ui = u / uInL;
+            u = clamp(ui, 0.0, 1.0);
+            float R = uInW * mix(0.06, 1.0, pow(u, uBell));
             float x = ro / R;
-            if (x > 1.7) continue;
+            if (x > 1.7 || ui > 1.0) {
+              float alv = 1.0 - exp(-veil * 1.9 * dt);
+              float litv = clamp(dot(normalize(vec3(p.xy, 0.12)), uSun) * 0.5 + 0.5, 0.0, 1.0);
+              sum += tr * alv * mix(cool * 0.9, rimWarm * 1.1, smoothstep(0.5, 1.0, litv));
+              tr *= 1.0 - alv;
+              continue;
+            }
             vec2 dir = p.xy / max(ro, 1e-4);
             float n = (tex(dir * 0.35 + vec2(uSeed, u * 0.5 * uNoiseScale * 0.33 - uScroll * 0.11)) + tex(p.xy * 0.5 + vec2(u * 0.6 - uScroll * 0.07, uSeed * 0.7))) * 0.5;
             n = clamp((n - 0.5) * 1.5 + 0.5, 0.0, 1.0);
@@ -3324,7 +3343,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
             float w1 = 0.5 + 0.5 * cos(phi * 9.0 + (n - 0.5) * 7.0 + uSeed);
             float w2 = 0.5 + 0.5 * cos(phi * 20.0 - (n - 0.5) * 9.0 + uSeed * 2.0);
             float thread = w1 * w1 * 0.8 + w2 * w2 * w2 * 0.7;
-            float s = (x - 0.80) / (x > 0.80 ? 0.22 : 0.30);
+            float s = (x - 0.80) / (x > 0.80 ? 0.34 : 0.30); // боковая граница мягче
             float wall = exp(-s * s) * mix(0.8, 0.30 + 1.15 * thread, smoothstep(0.05, 0.4, u) * uColorMix) * mix(0.55, 1.0, uNight);
             float inner = 0.40 * exp(-x * x * 2.2);
             // Мягкий продольный градиент: плотность плавно убывает по всей длине, хвост тает с шумом (без обреза).
@@ -3332,7 +3351,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
             float along = exp(-u * 1.5) * (1.0 - 0.55 * u);
             float tipEnd = mix(uDayLen, 1.0, uNight);
             float tip = 1.0 - smoothstep(tipEnd * (0.35 + 0.3 * n), tipEnd, u);
-            float den = (wall + inner) * along * tip * (0.45 + 1.1 * n) * 0.55 / (0.10 + R);
+            float den = (wall + inner) * along * tip * (0.45 + 1.1 * n) * 0.55 / (0.10 + R / max(uInW, 0.05)) + veil;
             float core = uCore * exp(-u * 15.0) * exp(-x * x * 2.0) * 5.0;
             float lit = clamp(dot(normalize(vec3(p.xy, 0.12)), uSun) * 0.5 + 0.5, 0.0, 1.0);
             vec3 hot = mix(vec3(1.0, 0.93, 0.80), vec3(1.0, 0.72, 0.38), smoothstep(0.0, 0.6, u));
@@ -3419,7 +3438,11 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
           uColorMix: { value: 0 },
           uCore: { value: 1 },
           uBell: { value: 0.7 },
-          uDayLen: { value: cfg.dayLengthMul }
+          uDayLen: { value: cfg.dayLengthMul },
+          uInL: { value: 1 },
+          uInW: { value: 1 },
+          uVeil: { value: 0 },
+          uVeilDay: { value: cfg.veilDayMul }
         };
         const coneMat = makeMat(coneU, coneVert, coneFrag);
         coneMat.defines = { STEPS: VACUUM_HALO_VFX_CONFIG.steps[this.touchUi ? 1 : 0] };
@@ -3605,7 +3628,11 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
         u.uOpacity.value = baseOpacity * fade * nearMul * vis;
         u.uScroll.value = p.scroll;
         u.uColorMix.value = Math.min(1, widen * 0.6 + vac * 0.4);
-        u.uBell.value = lerp(0.8, 0.42, Math.max(widen * 0.5, vac));
+        u.uBell.value = lerp(0.8, 0.32, Math.max(widen * 0.6, vac)); // колокол раскрывается сразу за соплом
+        // Ниже 22 км — как раньше (одна плотная часть на весь меш); выше — ядро внутри широкой вуали
+        u.uInL.value = lerp(1, cfg.innerLenFrac, widen);
+        u.uInW.value = lerp(1, cfg.innerWidthFrac, widen);
+        u.uVeil.value = cfg.veilStrength * widen;
         u.uCore.value = fade * fade; // яркое ядро гаснет быстрее оболочки — без «огненного шара»
 
         p.coreU.uCoreSize.value = cfg.coreRadiusKm * K; // точка сопла тоже в мировом масштабе

@@ -473,6 +473,38 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
     poolSize: 12
   };
 
+  // ── Тип C (EXO_INTERCEPT_HALO_CONFIG): газовое гало высотного/космического перехвата. Чисто визуальный эффект,
+  // свой пул (не VACUUM_HALO, не _spawnParticle). Радиусы в км (× KM_TO_UNITS), время — секунды симуляции (simDt).
+  // Таблица по высоте: значения в опорных точках alt, между ними плавно (smoothstep). Ниже 28 км гало нет.
+  const EXO_INTERCEPT_HALO_CONFIG = {
+    poolSize: 8, // событий одновременно; при переполнении берётся самое старое
+    minAltKm: 28,
+    alt: [28, 40, 65, 100, 160],
+    shellMaxKm: [0, 1.6, 5.2, 11, 17], // плотная паровая оболочка
+    shellLifeSec: [0, 3.2, 5.8, 6.8, 8.0],
+    veilMaxKm: [0, 3.2, 11, 24, 34], // разреженная вуаль: она даёт масштаб с орбиты
+    veilLifeSec: [0, 4.0, 7.5, 9.5, 11.5],
+    strength: [0, 0.45, 0.75, 1.0, 1.0], // общая видимость слоя по высоте
+    // Старые клубы дыма и оранжевый шар в _spawnExplosionFX гаснут с высотой: 1 → 0 между этими высотами
+    oldFxFadeKm: [28, 80],
+    shell: { initialRadiusKm: 0.05, peakOpacity: 0.45, expandPow: 2.2, thinning: 2.2, mist: 0.24 },
+    veil: { initialRadiusKm: 0.12, peakOpacity: 0.22, expandPow: 1.8, thinning: 1.6, mist: 0.18, stretchMax: 1.22 },
+    coreFlash: { peakSec: 0.08, fadeSec: 0.45, radiusKm: 0.5, radiusHighKm: 0.8, minScreenFrac: 0.004, maxScreenFrac: 0.04 },
+    debris: {
+      count: 100, // на одно космическое событие (выше ~60 км, плавно)
+      fromAltKm: [55, 80],
+      speedKmS: [1.8, 4.2], // выше 120 км до 5
+      speedHighKmS: 5.0,
+      lifeSec: [6, 14],
+      coneShare: 0.55, // доля обломков, летящих конусом по суммарному импульсу
+      sizeKm: 0.06
+    },
+    dayOpacityMul: 0.55, // над яркой дневной Землёй / низкая камера
+    brightnessScale: 1.0, // общая подстройка яркости
+    sunGlowStrength: 0.8, // тёплый опаловый оттенок со стороны Солнца
+    renderOrder: 21
+  };
+
   // ── Стартовые облака (LAUNCH_PLUME_VFX_CONFIG): рисует solid-plume.js в своём пуле, все размеры в км ──
   // Опора облаков — низ 3D-модели ПУ (видимая земля), клубы обволакивания расставлены по всему её габариту.
   // jet — струя по −launchDir до земли и веер вдоль неё (у наклонных ПУ назад, у вертикальных во все стороны);
@@ -713,6 +745,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       this._buildMapLayers();
       this._buildAtmosphere();
       this._buildVacuumHaloPool();
+      this._buildExoHaloPool(); // Тип C: гало высотного перехвата
       this._buildLiquidPlumePool();
       this._buildClouds3D();
       this._loadRealCountryBorders();
@@ -2834,6 +2867,337 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       h.coreU.uOpacity.value = Math.pow(1 - coreT, 2) * Math.min(1, h.opacityMul * 1.6) * (0.6 + 0.4 * night);
     }
 
+    // ── Тип C: гало высотного перехвата (EXO_INTERCEPT_HALO_CONFIG) — оболочка, вуаль, вспышка, обломки; свой пул ──
+    _buildExoHaloPool() {
+      const cfg = EXO_INTERCEPT_HALO_CONFIG;
+      const shared = this.haloSharedUniforms;
+      const noise = this._gasNoise;
+      // Сфера с мягким краем: прозрачность падает в 0 ДО силуэта (rim · smoothstep(0, 0.34, n·v)), центр слегка
+      // затянут дымкой, плотность рвёт многочастотный шум и радиальные волокна, газ разрежается с расширением
+      const vert = `
+        uniform sampler2D uNoise;
+        uniform float uSeed, uT;
+        varying vec3 vN, vV, vL;
+        #include <common>
+        #include <logdepthbuf_pars_vertex>
+        void main() {
+          vL = normalize(position);
+          // Рваный силуэт: радиус меняется по крупному шуму (±18%), неровности растут с возрастом
+          vec3 q = vL * 0.9 + vec3(uSeed * 0.21, uSeed * 0.13, uT * 0.2);
+          float w = texture2D(uNoise, q.xy + q.z * 0.5).r * 0.6 + texture2D(uNoise, q.yz * 1.7 + 0.4).r * 0.4;
+          vec3 pos = position * (1.0 + (w - 0.5) * (0.26 + 0.14 * uT));
+          vec4 wp = modelMatrix * vec4(pos, 1.0);
+          vN = normalize(mat3(modelMatrix) * normal);
+          vV = cameraPosition - wp.xyz;
+          gl_Position = projectionMatrix * viewMatrix * wp;
+          #include <logdepthbuf_vertex>
+        }`;
+      const frag = `
+        uniform sampler2D uNoise;
+        uniform vec3 uSunDir;
+        uniform float uOpacity, uT, uSeed, uMist, uNight, uBrightness, uSunGlow, uDay;
+        varying vec3 vN, vV, vL;
+        #include <common>
+        #include <logdepthbuf_pars_fragment>
+        float tex(vec2 p) { return texture2D(uNoise, p).r; }
+        void main() {
+          #include <logdepthbuf_fragment>
+          vec3 n = normalize(vN), v = normalize(vV);
+          float ndv = abs(dot(n, v));
+          // fBm с трёх сторон (без полос и шва) и волокна, расходящиеся от центра с ростом uT
+          vec3 q = vL * 2.4 + vec3(uSeed, uSeed * 0.37, uSeed * 0.71) + vec3(0.0, 0.0, uT * 0.35);
+          float f = 0.6 * 0.5 * (tex(q.xy) + tex(q.yz + 0.31)) + 0.4 * tex(q.zx * 1.7 + q.y * 0.4);
+          f = clamp((f - 0.45) * 2.4 + 0.5, 0.0, 1.0);
+          float fib = tex(vL.xz * 0.9 + vL.y * 0.35 + vec2(uSeed * 0.11, -uT * 0.6));
+          // Шум сдвигает профиль: кромка рваная, ровного круга не видно
+          float nd = clamp(ndv + (f - 0.5) * 0.6 + (fib - 0.5) * 0.3, 0.0, 1.0);
+          // Двойной мягкий спад: к силуэту плотность падает в 0 (smoothstep от края), к центру — до лёгкой дымки
+          float rim = (1.0 - nd) * smoothstep(0.12, 0.7, nd) * smoothstep(0.0, 0.45, ndv);
+          float mist = uMist * pow(ndv, 1.2) * (1.0 - 0.6 * uT);
+          float body = rim * (0.2 + 1.4 * f) * (0.6 + 0.8 * fib) + mist * (0.5 + 1.0 * f);
+          // Газ рвётся на клочья к концу жизни
+          body *= smoothstep(uT * 0.55 - 0.25, uT * 0.55 + 0.35, f);
+          float lit = clamp(dot(n, uSunDir) * 0.5 + 0.5, 0.0, 1.0);
+          vec3 warm = mix(vec3(1.0, 0.98, 0.95), vec3(1.0, 0.93, 0.82), uSunGlow);
+          vec3 cool = vec3(0.70, 0.79, 0.94);
+          vec3 col = mix(cool, warm, smoothstep(0.35, 0.95, lit)) * 1.35; // газ рассеивает солнечный свет
+          float a = clamp(body * uOpacity * uBrightness * mix(uDay, 1.0, uNight), 0.0, 1.0);
+          if (a < 0.002) discard;
+          gl_FragColor = vec4(col * a, a);
+        }`;
+      const coreVert = `
+        uniform float uCoreSize;
+        varying vec2 vUv;
+        #include <common>
+        #include <logdepthbuf_pars_vertex>
+        void main() {
+          vUv = uv;
+          vec4 mv = modelViewMatrix * vec4(0.0, 0.0, 0.0, 1.0);
+          mv.xy += position.xy * uCoreSize;
+          gl_Position = projectionMatrix * mv;
+          #include <logdepthbuf_vertex>
+        }`;
+      const coreFrag = `
+        uniform float uOpacity;
+        varying vec2 vUv;
+        #include <common>
+        #include <logdepthbuf_pars_fragment>
+        void main() {
+          #include <logdepthbuf_fragment>
+          vec2 p = vUv * 2.0 - 1.0;
+          float r2 = dot(p, p);
+          float a = (exp(-r2 * 6.0) * 0.8 + exp(-r2 * 45.0) * 0.7) * uOpacity * (1.0 - smoothstep(0.7, 1.0, r2));
+          if (a < 0.003) discard;
+          gl_FragColor = vec4(vec3(0.86, 0.93, 1.0) * a, a); // холодная бело-голубая ионизация
+        }`;
+      const sphere = new THREE.SphereGeometry(1, 40, 24);
+      const plane = new THREE.PlaneGeometry(2, 2);
+      const blend = { transparent: true, depthWrite: false, depthTest: true, blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, blendDst: THREE.OneMinusSrcAlphaFactor };
+      const gasU = () => ({
+        uNoise: { value: noise },
+        uSunDir: this.haloSunDirUniform, // живая ссылка на atmosphereUniforms.uSunDir
+        uOpacity: { value: 0 },
+        uT: { value: 0 },
+        uSeed: { value: 0 },
+        uMist: { value: 0.2 },
+        uNight: shared.uNight,
+        uBrightness: { value: cfg.brightnessScale },
+        uSunGlow: { value: cfg.sunGlowStrength },
+        uDay: { value: cfg.dayOpacityMul }
+      });
+
+      // Обломки: один общий THREE.Points на весь пул, у каждого события свой отрезок
+      const D = cfg.debris;
+      const nPts = cfg.poolSize * D.count;
+      const dg = new THREE.BufferGeometry();
+      dg.setAttribute('position', new THREE.Float32BufferAttribute(new Float32Array(nPts * 3), 3)); // место события
+      const aVel = new THREE.Float32BufferAttribute(new Float32Array(nPts * 4), 4); // скорость (ед./с), время рождения
+      const aLife = new THREE.Float32BufferAttribute(new Float32Array(nPts * 2), 2); // срок жизни, случайное
+      aVel.setUsage(THREE.DynamicDrawUsage);
+      aLife.setUsage(THREE.DynamicDrawUsage);
+      dg.getAttribute('position').setUsage(THREE.DynamicDrawUsage);
+      dg.setAttribute('aVel', aVel);
+      dg.setAttribute('aLife', aLife);
+      this.exoDebrisU = { uClock: { value: 0 }, uPx: { value: 1000 }, uSize: { value: D.sizeKm * window.KM_TO_UNITS }, uNight: shared.uNight, uBrightness: { value: cfg.brightnessScale } };
+      const debris = new THREE.Points(
+        dg,
+        new THREE.ShaderMaterial({
+          uniforms: this.exoDebrisU,
+          vertexShader: `
+            attribute vec4 aVel; attribute vec2 aLife;
+            uniform float uClock, uPx, uSize;
+            varying vec3 vC; varying float vA;
+            #include <common>
+            #include <logdepthbuf_pars_vertex>
+            void main() {
+              float age = uClock - aVel.w, t = age / max(aLife.x, 1e-3);
+              if (t < 0.0 || t >= 1.0 || aLife.x <= 0.0) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); gl_PointSize = 0.0; return; }
+              vec3 wp = position + aVel.xyz * age; // выше ~80 км торможения нет
+              vec4 mv = viewMatrix * vec4(wp, 1.0);
+              gl_Position = projectionMatrix * mv;
+              gl_PointSize = clamp(uSize * uPx / max(-mv.z, 1e-5), 1.2, 4.5);
+              // Бело-голубой → тёпло-янтарный → тускло-серый
+              vec3 c0 = mix(vec3(0.88, 0.94, 1.0), vec3(1.0, 0.96, 0.82), aLife.y);
+              vC = mix(mix(c0, vec3(1.0, 0.68, 0.32), smoothstep(0.05, 0.35, t)), vec3(0.55, 0.56, 0.6), smoothstep(0.35, 0.8, t));
+              vA = (1.0 - smoothstep(0.55, 1.0, t)) * smoothstep(0.0, 0.01, t) * (0.55 + 0.45 * aLife.y);
+              #include <logdepthbuf_vertex>
+            }`,
+          fragmentShader: `
+            uniform float uBrightness;
+            varying vec3 vC; varying float vA;
+            #include <common>
+            #include <logdepthbuf_pars_fragment>
+            void main() {
+              #include <logdepthbuf_fragment>
+              vec2 p = gl_PointCoord * 2.0 - 1.0;
+              float a = vA * uBrightness * exp(-dot(p, p) * 2.5);
+              if (a < 0.004) discard;
+              gl_FragColor = vec4(vC * a, a);
+            }`,
+          ...blend,
+          blending: THREE.AdditiveBlending
+        })
+      );
+      debris.frustumCulled = false;
+      debris.renderOrder = cfg.renderOrder + 2;
+      debris.visible = false;
+      this.scene.add(debris);
+      this.exoDebris = debris;
+      this.exoClock = 0;
+
+      this.exoGroup = new THREE.Group();
+      this.scene.add(this.exoGroup);
+      this.exoPool = [];
+      this.activeExo = [];
+      for (let i = 0; i < cfg.poolSize; i++) {
+        const group = new THREE.Group();
+        group.visible = false;
+        const shellU = gasU();
+        const veilU = gasU();
+        const veil = new THREE.Mesh(sphere, new THREE.ShaderMaterial({ uniforms: veilU, vertexShader: vert, fragmentShader: frag, side: THREE.FrontSide, ...blend }));
+        const shell = new THREE.Mesh(sphere, new THREE.ShaderMaterial({ uniforms: shellU, vertexShader: vert, fragmentShader: frag, side: THREE.FrontSide, ...blend }));
+        const coreU = { uOpacity: { value: 0 }, uCoreSize: { value: 0.001 } };
+        const core = new THREE.Mesh(plane, new THREE.ShaderMaterial({ uniforms: coreU, vertexShader: coreVert, fragmentShader: coreFrag, side: THREE.DoubleSide, ...blend, blending: THREE.AdditiveBlending }));
+        veil.renderOrder = cfg.renderOrder;
+        shell.renderOrder = cfg.renderOrder + 0.5;
+        core.renderOrder = cfg.renderOrder + 3;
+        for (const m of [veil, shell, core]) m.frustumCulled = false;
+        group.add(veil, shell, core);
+        this.exoGroup.add(group);
+        this.exoPool.push({ i, group, veil, shell, core, veilU, shellU, coreU, origin: new THREE.Vector3(), dir: new THREE.Vector3(0, 1, 0), age: 0, p: {} });
+      }
+      this._exoQ = new THREE.Quaternion();
+      this._exoY = new THREE.Vector3(0, 1, 0);
+    }
+
+    // Значение из таблицы по высоте: плавно (smoothstep) между опорными точками
+    _exoAt(table, altKm) {
+      const A = EXO_INTERCEPT_HALO_CONFIG.alt;
+      if (altKm <= A[0]) return table[0];
+      for (let i = 1; i < A.length; i++) {
+        if (altKm <= A[i]) {
+          const x = (altKm - A[i - 1]) / (A[i] - A[i - 1]);
+          return table[i - 1] + (table[i] - table[i - 1]) * x * x * (3 - 2 * x);
+        }
+      }
+      return table[table.length - 1];
+    }
+
+    // Гало перехвата в точке встречи: мировая точка фиксирована; impulse — направление суммарного импульса (или null)
+    _spawnExoInterceptHalo(pos, impulse) {
+      const cfg = EXO_INTERCEPT_HALO_CONFIG;
+      const altKm = pos.y / window.KM_TO_UNITS;
+      if (!this.exoPool || altKm < cfg.minAltKm) return;
+      const strength = this._exoAt(cfg.strength, altKm);
+      if (strength < 0.01) return;
+      let h = this.exoPool.pop();
+      if (!h) {
+        h = this.activeExo.shift(); // пул исчерпан — самое старое событие
+        if (!h) return;
+      }
+      const sm = (a, b, x) => {
+        const k = Math.min(1, Math.max(0, (x - a) / (b - a)));
+        return k * k * (3 - 2 * k);
+      };
+      const P = h.p;
+      P.strength = strength;
+      P.shellMax = this._exoAt(cfg.shellMaxKm, altKm);
+      P.shellLife = this._exoAt(cfg.shellLifeSec, altKm);
+      P.veilMax = this._exoAt(cfg.veilMaxKm, altKm);
+      P.veilLife = this._exoAt(cfg.veilLifeSec, altKm);
+      P.coreR = cfg.coreFlash.radiusKm + (cfg.coreFlash.radiusHighKm - cfg.coreFlash.radiusKm) * sm(100, 130, altKm);
+      P.stretch = impulse ? 1 + (cfg.veil.stretchMax - 1) * sm(50, 100, altKm) : 1;
+      h.origin.copy(pos);
+      if (impulse && impulse.lengthSq() > 1e-12) h.dir.copy(impulse).normalize();
+      else h.dir.set(0, 1, 0);
+      h.age = 0;
+      h.group.position.copy(pos);
+      h.group.quaternion.copy(this._exoQ.setFromUnitVectors(this._exoY, h.dir));
+      h.shellU.uSeed.value = Math.random() * 17;
+      h.veilU.uSeed.value = Math.random() * 17;
+      h.shellU.uMist.value = cfg.shell.mist;
+      h.veilU.uMist.value = cfg.veil.mist;
+      h.group.visible = true;
+      this.activeExo.push(h);
+
+      // Обломки: часть конусом по импульсу, остальные почти сферически; без торможения
+      const D = cfg.debris;
+      const k = sm(D.fromAltKm[0], D.fromAltKm[1], altKm);
+      const g = this.exoDebris.geometry;
+      const pa = g.getAttribute('position');
+      const va = g.getAttribute('aVel');
+      const la = g.getAttribute('aLife');
+      const base = h.i * D.count;
+      const n = Math.round(D.count * k);
+      const vHi = D.speedKmS[1] + (D.speedHighKmS - D.speedKmS[1]) * sm(120, 150, altKm);
+      const U = window.KM_TO_UNITS;
+      const life0 = D.lifeSec[0] + (D.lifeSec[1] - D.lifeSec[0]) * sm(60, 150, altKm) * 0.6;
+      const d = this._haloTmp.v;
+      for (let j = 0; j < D.count; j++) {
+        const idx = base + j;
+        if (j >= n) {
+          la.setXY(idx, 0, 0);
+          continue;
+        }
+        d.set(Math.random() * 2 - 1, Math.random() * 2 - 1, Math.random() * 2 - 1);
+        if (d.lengthSq() < 1e-4) d.set(0, 1, 0);
+        d.normalize();
+        if (impulse && Math.random() < D.coneShare) d.multiplyScalar(0.45).add(h.dir).normalize();
+        const sp = (D.speedKmS[0] + (vHi - D.speedKmS[0]) * Math.random()) * U;
+        pa.setXYZ(idx, pos.x, pos.y, pos.z);
+        va.setXYZW(idx, d.x * sp, d.y * sp, d.z * sp, this.exoClock);
+        la.setXY(idx, life0 + (D.lifeSec[1] - life0) * Math.random() * 0.7, Math.random());
+      }
+      pa.needsUpdate = va.needsUpdate = la.needsUpdate = true;
+      this.exoDebrisDeath = Math.max(this.exoDebrisDeath || 0, this.exoClock + D.lifeSec[1]);
+      this.exoDebris.visible = n > 0 || this.exoDebris.visible;
+    }
+
+    _updateExoHalos(simDt) {
+      if (!this.exoPool) return;
+      if (simDt > 0) this.exoClock += simDt;
+      for (let i = this.activeExo.length - 1; i >= 0; i--) {
+        const h = this.activeExo[i];
+        if (simDt > 0) h.age += simDt;
+        if (h.age >= Math.max(h.p.shellLife, h.p.veilLife)) {
+          this.activeExo.splice(i, 1);
+          h.group.visible = false;
+          this.exoPool.push(h);
+        }
+      }
+      if (this.exoDebris.visible && this.exoClock > (this.exoDebrisDeath || 0)) this.exoDebris.visible = false;
+    }
+
+    _resetExoHalos() {
+      if (!this.exoPool) return;
+      for (const h of this.activeExo) {
+        h.group.visible = false;
+        this.exoPool.push(h);
+      }
+      this.activeExo = [];
+      const la = this.exoDebris.geometry.getAttribute('aLife');
+      la.array.fill(0);
+      la.needsUpdate = true;
+      this.exoDebris.visible = false;
+      this.exoClock = 0;
+      this.exoDebrisDeath = 0;
+    }
+
+    // После установки камеры: размеры (только физические, без раздувания), прозрачность и вспышка
+    _drawExoHalos() {
+      if (!this.exoPool) return;
+      const cfg = EXO_INTERCEPT_HALO_CONFIG;
+      const U = window.KM_TO_UNITS;
+      const cam = this.camera;
+      this.exoDebrisU.uClock.value = this.exoClock;
+      this.exoDebrisU.uPx.value = this.renderer.domElement.height / (2 * Math.tan((cam.fov * Math.PI) / 360));
+      this.exoDebrisU.uBrightness.value = cfg.brightnessScale;
+      const layer = (mesh, u, L, maxKm, life, age, stretch, P) => {
+        const tn = Math.min(1, age / Math.max(life, 1e-3));
+        const e = 1 - Math.pow(1 - tn, L.expandPow); // быстрый старт, плавный выход на потолок
+        const r = Math.max(1e-6, (L.initialRadiusKm + (maxKm - L.initialRadiusKm) * e) * U);
+        mesh.scale.set(r, r * stretch, r);
+        const fadeIn = Math.min(1, age / 0.12);
+        const fadeOut = 1 - (tn < 0.6 ? 0 : ((tn - 0.6) / 0.4) ** 2 * (3 - 2 * ((tn - 0.6) / 0.4)));
+        u.uOpacity.value = (L.peakOpacity * P.strength * fadeIn * fadeOut) / (1 + L.thinning * tn * tn);
+        u.uT.value = tn;
+        u.uBrightness.value = cfg.brightnessScale;
+        mesh.visible = tn < 1;
+      };
+      for (const h of this.activeExo) {
+        const P = h.p;
+        layer(h.shell, h.shellU, cfg.shell, P.shellMax, P.shellLife, h.age, 1, P);
+        layer(h.veil, h.veilU, cfg.veil, P.veilMax, P.veilLife, h.age, P.stretch, P);
+        const C = cfg.coreFlash;
+        const camDist = cam.position.distanceTo(h.origin);
+        const rise = Math.min(1, h.age / C.peakSec);
+        const fall = h.age <= C.peakSec ? 1 : Math.exp(-((h.age - C.peakSec) / (C.fadeSec / 3)));
+        h.coreU.uCoreSize.value = Math.min(camDist * C.maxScreenFrac, Math.max(camDist * C.minScreenFrac, P.coreR * U * (0.5 + 0.5 * rise)));
+        h.coreU.uOpacity.value = rise * fall * Math.min(1, P.strength * 1.3) * cfg.brightnessScale;
+        h.core.visible = h.age < C.peakSec + C.fadeSec;
+      }
+    }
+
     // Обновление от simDt (стабильно на любом Time-Warp и при кинематографичном замедлении)
     _updateVacuumHalos(simDt) {
       // Первые кадры рисуем пустое гало: шейдеры собираются заранее, а не в миг отделения
@@ -3317,8 +3681,15 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
 
     // Реалистичная вспышка перехвата в небе: вблизи компактна и соразмерна самим 3D-ракетам,
     // а из космоса/издалека остаётся чётко видимой вспышкой!
-    _spawnExplosionFX(pos, colorHex, isMiss, modelType = 'rocket') {
+    // impulse — направление суммарного импульса двух тел (для гало перехвата Типа C), если известно
+    _spawnExplosionFX(pos, colorHex, isMiss, modelType = 'rocket', impulse = null) {
       this._playInterceptExplosionSound(pos, isMiss);
+      // Тип C: выше 28 км — газовое гало перехвата; плотный дым и оранжевый шар гаснут с высотой и к 80 км исчезают
+      const exo = EXO_INTERCEPT_HALO_CONFIG;
+      const altKm = pos.y / window.KM_TO_UNITS;
+      const fx = Math.min(1, Math.max(0, (altKm - exo.oldFxFadeKm[0]) / (exo.oldFxFadeKm[1] - exo.oldFxFadeKm[0])));
+      const keep = 1 - fx * fx * (3 - 2 * fx); // 1 ниже 28 км — эффект как раньше
+      if (!isMiss) this._spawnExoInterceptHalo(pos, impulse);
       const camDist = this.camera ? this.camera.position.distanceTo(pos) : 10;
       const caliber =
         modelType === 'ballistic' || modelType === 'ghadr'
@@ -3333,10 +3704,11 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       const spreadVel = Math.max(0.012, s * 0.55);
 
       this._spawnParticle(pos, new THREE.Vector3(), 0xffffff, 0.06 * s, 0.36 * s, 0.3, true, 1.0);
-      this._spawnParticle(pos, new THREE.Vector3(), isMiss ? 0xff4444 : 0xff9f1c, 0.1 * s, 0.68 * s, 0.55, true, 0.9);
-      this._spawnParticle(pos, new THREE.Vector3(), colorHex, 0.08 * s, 0.85 * s, 0.7, true, 0.6);
+      if (keep < 0.02) return; // экзоатмосфера: только белая вспышка и гало перехвата
+      this._spawnParticle(pos, new THREE.Vector3(), isMiss ? 0xff4444 : 0xff9f1c, 0.1 * s, 0.68 * s, 0.55, true, 0.9 * keep);
+      this._spawnParticle(pos, new THREE.Vector3(), colorHex, 0.08 * s, 0.85 * s, 0.7, true, 0.6 * keep);
 
-      for (let i = 0; i < 12; i++) {
+      for (let i = 0; i < Math.round(12 * keep); i++) {
         const vel = new THREE.Vector3(
           (Math.random() - 0.5) * spreadVel,
           (Math.random() - 0.5) * spreadVel,
@@ -3350,7 +3722,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
           spreadVel * (0.1 + Math.random() * 0.2),
           (Math.random() - 0.5) * spreadVel * 0.35
         );
-        this._spawnParticle(pos, vel, 0xcbd5e1, 0.09 * s, 0.42 * s, 1.3 + Math.random() * 0.6, false, 0.36);
+        this._spawnParticle(pos, vel, 0xcbd5e1, 0.09 * s, 0.42 * s, 1.3 + Math.random() * 0.6, false, 0.36 * keep * keep);
       }
     }
 
@@ -11805,6 +12177,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       this.spentStages.clear();
       this.solidPlume.clear();
       this._resetVacuumHalos();
+      this._resetExoHalos();
       this._resetLiquidPlumes();
       this._clearGroup(this.trailsGroup);
       this.threats = [];
@@ -12076,7 +12449,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       }
     }
 
-    _killThreat(threat, pos, colorStr, colorHex, systemName, isMiss) {
+    _killThreat(threat, pos, colorStr, colorHex, systemName, isMiss, impulse = null) {
       threat.alive = false;
       // Фиксируем конечную точку шлейфа и оставляем шлейф видимым постоянно (до кнопки «Очистить небо»)!
       threat.pts.push(pos.clone());
@@ -12094,7 +12467,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
         this.focusedThreatId = null;
       }
 
-      this._spawnExplosionFX(pos, colorHex, isMiss, threat.modelType);
+      this._spawnExplosionFX(pos, colorHex, isMiss, threat.modelType, impulse);
 
       if (isMiss) {
         if (!threat.openArea) {
@@ -12595,13 +12968,20 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
                   this.slowMoFocusPos = impactPoint.clone();
                   stopSubStepsForCinematic = true;
                 }
+                // Суммарный импульс для формы гало перехвата: направление перехватчика плюс направление цели (только чтение)
+                const imp = ic.velDir ? ic.velDir.clone().normalize() : null;
+                if (imp && ic.threat.currentPos) {
+                  const ahead = this._threatPosAt(ic.threat, Math.min(1, ic.threat.t + 0.002)).sub(ic.threat.currentPos);
+                  if (ahead.lengthSq() > 1e-14) imp.add(ahead.normalize());
+                }
                 this._killThreat(
                   ic.threat,
                   impactPoint,
                   ic.system.color,
                   ic.system.colorHex,
                   ic.system.name,
-                  false
+                  false,
+                  imp
                 );
               } else {
                 // Промах по заданному КПД — малая вспышка самоликвидации в стороне и передача цели дальше (без двойного взрыва в кадре!)
@@ -12828,6 +13208,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       this.spentStages.update(simDt);
       this._updateLiquidPlumes(simDt);
       this._updateVacuumHalos(simDt); // газовое гало «космическая медуза», возраст по simDt
+      this._updateExoHalos(simDt); // Тип C: гало высотного перехвата
       if (this._stageCam) focusedPos = this._updateStageCam(dt, simDt);
       const stagesNow = this.spentStages.list().length;
       if (stagesNow !== this._stagesListed) {
@@ -13096,6 +13477,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       this.camera.lookAt(targetX, lookY, targetZ);
       this.spentStages.draw();
       this._drawVacuumHalos();
+      this._drawExoHalos();
       this._drawLiquidPlumes();
       this.solidPlume.draw();
 

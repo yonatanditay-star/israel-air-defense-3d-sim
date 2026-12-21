@@ -22,6 +22,19 @@
   // Осмотр с места (ЛКМ / 1 палец): камера стоит, крутится только взгляд. 1 — «тащу панораму» (как Street View),
   // −1 — как в шутере (мышь вправо — взгляд вправо)
   const CAMERA_LOOK_DRAG_SIGN = 1;
+  // Авто-отъезд камеры при замедленном перехвате с гало Типа C: дистанция по текущему размеру гало и роя обломков
+  const EXO_DOLLY_CONFIG = {
+    fillFactor: 0.66, // доля половины меньшего угла обзора, которую занимает кадрируемое облако (остальное — тёмный космос)
+    minDistKm: 6, // стартовая дистанция кинокадра (вспышка и первые обломки видны вблизи)
+    maxDistKm: 220,
+    pullBackLambda: 1.4, // 1/с реального времени: плавность отъезда (экспоненциальный фильтр)
+    veilWeight: 1.3, // вуаль учитывается не дальше 1,3× текущей оболочки (видимая плотная часть, а не край 26-км дымки)
+    impactHoldSimSec: 0.35, // первые секунды симуляции после удара — почти на месте, отъезд набирает ход плавно
+    centerShift: 0.3, // сдвиг центра кадра по импульсу, доля текущего разлёта обломков
+    growthFrac: 0.85, // отъезд идёт, пока оболочка не прожила эту долю жизни; затем плавная остановка и выход из замедления
+    timeScale: 0.5 // темп симуляции во время отъезда (гало растёт 6–8 с симуляции ≈ 12–16 с на экране)
+  };
+
   // Управление камерой: дефолты (пользовательские множители и инверсия сохраняются в localStorage[storageKey])
   const CAMERA_CONTROL_CONFIG = {
     storageKey: 'pvoCameraControls',
@@ -3232,6 +3245,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       P.veilLife = this._exoAt(cfg.veilLifeSec, altKm);
       P.coreR = cfg.coreFlash.radiusKm + (cfg.coreFlash.radiusHighKm - cfg.coreFlash.radiusKm) * sm(60, 110, altKm);
       P.stretch = impulse ? 1 + (cfg.veil.stretchMax - 1) * (0.5 + 0.5 * sm(40, 100, altKm)) : 1;
+      P.debrisVmax = cfg.debris.speedKmS[1] + (cfg.debris.speedHighKmS[1] - cfg.debris.speedKmS[1]) * sm(60, 100, altKm);
       h.origin.copy(pos);
       if (impulse && impulse.lengthSq() > 1e-12) h.dir.copy(impulse).normalize();
       else h.dir.set(0, 1, 0);
@@ -3244,6 +3258,18 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       h.veilU.uMist.value = cfg.veil.mist;
       h.group.visible = true;
       this.activeExo.push(h);
+      // Замедленный перехват (кинокадр уже держит точку удара) — камера плавно отъезжает вместе с ростом гало
+      if (this.cinematicIntercept && this.slowMoHoldTimer > 0 && !this.trailerRunning) {
+        const dl = this._dolly || (this._dolly = { h: null, peak: 0, center: new THREE.Vector3(), userAim: false });
+        dl.h = h;
+        dl.peak = EXO_DOLLY_CONFIG.minDistKm * window.KM_TO_UNITS;
+        dl.userAim = false;
+        dl.ending = false;
+        dl.on = true;
+        dl.center.copy(pos);
+        // Чуть сверху и наискось — за гало виден голубой лимб, а не только чёрный космос
+        this.slowMoPitch = 0.14;
+      }
 
       // Обломки: часть конусом по импульсу, остальные почти сферически; без торможения
       const D = cfg.debris;
@@ -7582,6 +7608,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
     setCinematicIntercept(val) {
       this.cinematicIntercept = !!val;
       if (!this.cinematicIntercept) {
+        if (this._dolly) this._dolly.on = false;
         this.slowMoHoldTimer = 0;
         this.slowMoFocusPos = null;
         this.savedCamBeforeSlowMo = null;
@@ -8867,6 +8894,73 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       P.y = Math.max(this.getTerrainY(P.x, P.z) + C.minAltKm * K2U, Math.min(C.maxAltKm * K2U, P.y + v.y * dt));
     }
 
+    // Шаг авто-отъезда (реальный dt): framingRadius по ТЕКУЩЕМУ размеру оболочки (с вытяжением), видимой части вуали
+    // и разлёта обломков; дистанция — по меньшему углу обзора; «храповик» — только назад, без возврата вперёд
+    _stepExoDolly(dt) {
+      const dl = this._dolly;
+      const h = dl.h;
+      const cfg = EXO_INTERCEPT_HALO_CONFIG;
+      const D = EXO_DOLLY_CONFIG;
+      const U = window.KM_TO_UNITS;
+      if (!h || !h.group.visible) {
+        this._endExoDolly(false);
+        return;
+      }
+      // Пока длится рост — замедление не кончается; после — ещё ~0,8 с плавного торможения к последней цели и выход на месте
+      if (!dl.ending && h.age < h.p.shellLife * D.growthFrac) this.slowMoHoldTimer = Math.max(this.slowMoHoldTimer, 0.5);
+      else if (!dl.ending) {
+        dl.ending = true;
+        this.slowMoHoldTimer = Math.min(this.slowMoHoldTimer, 0.8);
+      }
+      if (dl.ending && this.slowMoHoldTimer < 0.03) {
+        this._endExoDolly(false);
+        return;
+      }
+      const P = h.p;
+      const shellKm = this._exoLayerKm(cfg.shell, P.shellMax, P.shellLife, h.age);
+      const veilKm = Math.min(this._exoLayerKm(cfg.veil, P.veilMax, P.veilLife, h.age), shellKm * D.veilWeight);
+      const drag = cfg.debris.dragSec;
+      const debrisKm = (P.debrisVmax || 0) * cfg.debris.coneSpeedMul * drag * (1 - Math.exp(-h.age / drag));
+      const shift = debrisKm * D.centerShift;
+      const R = (Math.max(shellKm * (1 + (P.stretch - 1) * 0.85), veilKm * P.stretch, debrisKm, P.coreR) + shift) * U;
+      // Центр кадра плавно смещается по импульсу — туда, куда уходит основная масса обломков
+      dl.center.copy(h.origin).addScaledVector(h.dir, shift * U);
+      const cam = this.camera;
+      const vHalf = (cam.fov * Math.PI) / 360;
+      const hHalf = Math.atan(Math.tan(vHalf) * cam.aspect);
+      const raw = R / (Math.sin(Math.min(vHalf, hHalf)) * D.fillFactor);
+      if (!dl.ending) dl.peak = Math.min(D.maxDistKm * U, Math.max(dl.peak, raw));
+      if (this.timeScale === 0) return; // пауза: отъезд стоит, ручной осмотр работает
+      // Первые доли секунды удара — почти на месте: темп отъезда нарастает по smoothstep от возраста гало
+      const s = Math.min(1, h.age / D.impactHoldSimSec);
+      // Ближе стартовой дистанции (кинокадр стоял в 100 м от точки встречи) — быстро, но плавно выходим на неё,
+      // чтобы не оказаться внутри вспышки; дальше — медленный отъезд
+      const near = this.camState.distance < D.minDistKm * U;
+      const lam = near ? 6 : D.pullBackLambda * s * s * (3 - 2 * s) * (dl.ending ? 2.5 : 1);
+      const k = 1 - Math.exp(-lam * Math.min(dt, 0.05));
+      this.camState.distance += (dl.peak - this.camState.distance) * k;
+      this.targetCam.distance = this.camState.distance;
+    }
+
+    // Текущий радиус слоя гало (км) — та же кривая расширения, что в _drawExoHalos
+    _exoLayerKm(L, maxKm, life, age) {
+      const tn = Math.min(1, age / Math.max(life, 1e-3));
+      return L.initialRadiusKm + (maxKm - L.initialRadiusKm) * (1 - Math.pow(1 - tn, L.expandPow));
+    }
+
+    // Выход из авто-отъезда: камера остаётся там, где стоит (замедление возвращает её не в старую точку, а сюда)
+    _endExoDolly(byUser) {
+      const dl = this._dolly;
+      if (!dl || !dl.on) return;
+      dl.on = false;
+      dl.h = null;
+      if (this.savedCamBeforeSlowMo) {
+        const s = this.camState;
+        this.savedCamBeforeSlowMo = { yaw: s.yaw, pitch: s.pitch, distance: s.distance, targetX: s.targetX, targetY: s.targetY, targetZ: s.targetZ };
+        this.slowMoHoldTimer = Math.min(this.slowMoHoldTimer, 1e-4);
+      }
+    }
+
     _camLambda() {
       const C = this.camCtl;
       return C.lambdaFast * Math.pow(C.lambdaSlow / C.lambdaFast, Math.max(0, Math.min(1, C.damping)));
@@ -8977,6 +9071,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
         }
         if (this.activePointers.size === 2 && this.dragMode === 'pinch') {
           this._lookOn = false;
+          this._endExoDolly(true);
           const pts = Array.from(this.activePointers.values());
           const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
           const mid = { x: (pts[0].x + pts[1].x) * 0.5, y: (pts[0].y + pts[1].y) * 0.5 };
@@ -9029,6 +9124,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
           );
         } else if (this.dragMode === 'pan') {
           this._lookOn = false;
+          this._endExoDolly(true);
           this.unfollowThreat();
           // На телефоне карта идёт ровно за пальцем: мировых единиц на CSS-пиксель при угле обзора 48°
           const slow = this.keys.has('AltLeft') || this.keys.has('AltRight') ? this.camCtl.slowMultiplier : 1;
@@ -9135,6 +9231,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
           if (this.menuLocked) return;
           e.preventDefault();
           this._lookOn = false; // зум — от текущей точки взгляда (она уже согласована с позицией камеры)
+          this._endExoDolly(true);
           // deltaMode: 0 — пиксели, 1 — строки (~16 px), 2 — страницы; тачпад даёт мелкие шаги, мышь — ~100 px
           const C = this.camCtl;
           const px = e.deltaY * (e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? this.canvas.clientHeight : 1);
@@ -9194,6 +9291,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
 
     setCameraPreset(preset) {
       this._lookOn = false;
+      this._endExoDolly(true);
       this.unfollowThreat();
       if (preset === 'batteries') {
         // Крупный план всех 4 реальных 3D-установок ПВО и РЛС в центре Тель-Авива (масштаб 1:10)
@@ -9399,6 +9497,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
 
     followThreat(id, smooth = false) {
       this._lookOn = false;
+      this._endExoDolly(true);
       if (this.spentStages.find(id)) {
         this.followStage(id);
         return;
@@ -12487,6 +12586,10 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
     }
 
     clearSimulation() {
+      if (this._dolly) {
+        this._dolly.on = false;
+        this._dolly.h = null;
+      }
       this._pendingLaunchTimers.forEach((id) => clearTimeout(id));
       this._pendingLaunchTimers = [];
       this._simSchedule = [];
@@ -12909,6 +13012,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
         // Осмотр ЛКМ / пальцем идёт прямо сейчас — клавиши двигают камеру, не мешая повороту, но медленнее
         const looking = this.dragMode === 'orbit' && this._lookOn;
         if (f || str || vert) this.unfollowThreat();
+        if (f || str || vert || zoomIn || zoomOut) this._endExoDolly(true);
         if ((f || str || vert) && !zoomIn && !zoomOut && this._canLookInPlace()) {
           // Свободный полёт: двигается сама позиция камеры, направление взгляда не меняется ни при каком наклоне
           // (раньше двигалась точка взгляда, и у земли при взгляде вверх камеру перекидывало через ограничение по рельефу).
@@ -13036,6 +13140,16 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
             cinematicYaw = this.slowMoYaw !== undefined ? this.slowMoYaw : null;
             cinematicPitch = this.slowMoPitch !== undefined ? this.slowMoPitch : -0.06;
             cinematicScale = 0.32;
+            const dl = this._dolly;
+            if (dl && dl.on) {
+              // Авто-отъезд: центр и дистанцию ведёт _stepExoDolly, взгляд — кинокадр, пока пользователь не повернул его сам
+              if (this.dragMode) dl.userAim = true;
+              cinematicMid = dl.center;
+              cinematicDist = null;
+              if (dl.userAim) cinematicYaw = null;
+              cinematicScale = EXO_DOLLY_CONFIG.timeScale;
+              this._stepExoDolly(dt);
+            }
           }
         }
       }

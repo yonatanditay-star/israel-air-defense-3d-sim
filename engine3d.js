@@ -554,6 +554,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       this._tileCacheMax = this.touchUi ? 420 : 4800;
 
       this.simGroup = new THREE.Group();
+      this.spentStages = new window.SpentStageManager(this);
       this.scene.add(this.simGroup);
 
       // Отдельная группа для всех шлейфов (сохраняются на карте и после перехвата, управляются кнопкой «Шлейфы»)
@@ -10674,6 +10675,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
         p.sprite.material.dispose();
       });
       this.detachedStages.forEach((st) => this.simGroup.remove(st.mesh));
+      this.spentStages.clear();
       this._clearGroup(this.trailsGroup);
       this.threats = [];
       this.interceptors = [];
@@ -11556,43 +11558,8 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
           threat.mesh.userData.boosterGroup
         ) {
           threat.stageSeparated = true;
-          const booster = threat.mesh.userData.boosterGroup;
-          const plume = threat.mesh.userData.plumeGroup;
-          if (plume) plume.visible = false;
-
-          threat.mesh.updateMatrixWorld(true);
-          const fwd = nextPos.clone().sub(pos).normalize();
-          threat.mesh.remove(booster);
-          booster.position.copy(pos);
-          booster.quaternion.copy(threat.mesh.quaternion);
-          booster.scale.setScalar(threatScale);
-          booster.visible = show3D;
-          this.simGroup.add(booster);
-
-          // Пиротехническая вспышка и облачко газа в момент разделения ступени и ГЧ (в реальном масштабе)
-          this._spawnParticle(pos, fwd.clone().multiplyScalar(-0.006), 0xfff3b0, 0.0012, 0.0065, 0.45, true, 0.95);
-          for (let i = 0; i < 6; i++) {
-            const puffV = fwd
-              .clone()
-              .multiplyScalar(-0.003 - Math.random() * 0.004)
-              .add(new THREE.Vector3((Math.random() - 0.5) * 0.0035, (Math.random() - 0.5) * 0.0035, (Math.random() - 0.5) * 0.0035));
-            this._spawnParticle(pos, puffV, 0xdbe2ea, 0.0011, 0.006, 1.2 + Math.random() * 0.8, false, 0.45);
-          }
-
-          // Сдвигаем отделённую боевую часть в центр узла ракеты
-          if (threat.mesh.userData.warheadGroup) {
-            threat.mesh.userData.warheadGroup.position.z = -1.7;
-          }
-
-          // Отделившийся разгонный блок отстаёт от ГЧ, кувыркается и падает вниз
-          const baseVel = fwd.clone().multiplyScalar(threat.currentSpeedKmS * window.KM_TO_UNITS * 0.72);
-          this.detachedStages.push({
-            mesh: booster,
-            vel: baseVel.add(new THREE.Vector3(0, -0.02, 0)),
-            rotVel: new THREE.Vector3(0.45 + Math.random() * 0.4, 0.25, 0.35),
-            age: 0,
-            maxAge: 22
-          });
+          // Ракета остаётся той же; ступень, газ, нагрев и обломки ведёт отдельный модуль staging3d.js
+          this.spentStages.separate(threat, pos, threatScale, simDt);
 
           const altKm = Math.max(1, Math.round(pos.y / window.KM_TO_UNITS));
           this._log(
@@ -11722,6 +11689,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
         }
       }
       this.detachedStages = this.detachedStages.filter((st) => !st.dead);
+      this.spentStages.update(simDt);
 
       for (const ic of this.interceptors) {
         if (!ic.alive) continue;

@@ -239,7 +239,7 @@
       const t = String(entry.title || '');
       const isIntercept = t.includes('ПЕРЕХВАТ');
       const isMiss = t.includes('ПРОРЫВ');
-      const isWarn = t.includes('ПЕРЕДАЧА') || t.includes('БОЕКОМПЛЕКТ') || t.includes('ВНЕЗАПНАЯ');
+      const isWarn = t.includes('ПЕРЕДАЧА') || t.includes('БОЕКОМПЛЕКТ') || t.includes('ВНЕЗАПНАЯ') || t.includes('НЕТ ЦЕЛИ');
       const dotColor = isIntercept ? '#34d399' : isMiss ? '#ef4444' : isWarn ? '#fbbf24' : entry.color || '#38bdf8';
 
       const item = document.createElement('div');
@@ -259,7 +259,7 @@
       }
 
       // Тост-уведомления критических событий, когда правая панель свёрнута
-      if (document.body.classList.contains('right-collapsed') && (isMiss || isWarn)) {
+      if ((document.body.classList.contains('right-collapsed') && (isMiss || isWarn)) || t.includes('НЕТ ЦЕЛИ')) {
         const toastStack = document.getElementById('toastStack');
         if (toastStack) {
           const toast = document.createElement('div');
@@ -865,19 +865,19 @@
         </div>
         <div class="detail-actions" style="--def-c: ${selectedItem.color}">
           <button class="detail-action-btn detail-action-primary" id="btnPuFly">К установке</button>
-          <button class="detail-action-btn detail-action-primary" id="btnPuFire">Выполнить пуск</button>
+          <button class="detail-action-btn detail-action-primary" id="btnPuFire" ${selectedItem.hasTarget ? '' : 'disabled title="Сначала укажите цель"'}>${selectedItem.hasTarget ? 'Выполнить пуск' : 'Нет цели'}</button>
           <button class="detail-action-btn" id="btnPuMove">Перенести ПУ</button>
-          <button class="detail-action-btn" id="btnPuTarget">Изменить цель</button>
+          <button class="detail-action-btn ${selectedItem.hasTarget ? '' : 'detail-action-primary'}" id="btnPuTarget">${selectedItem.hasTarget ? 'Изменить цель' : 'Указать цель'}</button>
           ${selectedItem.canDelete ? `<button class="detail-action-btn detail-action-danger" id="btnPuDelete" style="grid-column: 1 / -1;">Удалить ПУ</button>` : ''}
         </div>
         <div class="spec-grid">
           <div class="spec-cell">
             <div class="spec-cell-label">Текущая цель</div>
-            <div class="spec-cell-val">${selectedItem.targetName}</div>
+            <div class="spec-cell-val ${selectedItem.hasTarget ? '' : 'no-target'}">${selectedItem.targetName}</div>
           </div>
           <div class="spec-cell">
             <div class="spec-cell-label">Дистанция</div>
-            <div class="spec-cell-val">${selectedItem.distanceKm} км</div>
+            <div class="spec-cell-val">${selectedItem.hasTarget ? `${selectedItem.distanceKm} км` : '—'}</div>
           </div>
         </div>
       `;
@@ -927,9 +927,9 @@
         <div class="layer-info">
           <div class="layer-title-row">
             <div class="layer-title">${item.label} #${item.index}</div>
-            <span class="layer-tier-pill">${item.distanceKm} км</span>
+            <span class="layer-tier-pill ${item.hasTarget ? '' : 'no-target'}">${item.hasTarget ? `${item.distanceKm} км` : 'Нет цели'}</span>
           </div>
-          <div class="layer-meta">${item.locationName} → ${item.targetName}</div>
+          <div class="layer-meta">${item.locationName}${item.hasTarget ? ` → ${item.targetName}` : ' · не стреляет'}</div>
         </div>
         <span class="layer-chevron" aria-hidden="true">›</span>
       `;

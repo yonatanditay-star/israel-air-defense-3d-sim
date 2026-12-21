@@ -3116,3 +3116,13 @@ body.trailer-active .toast-stack {
 .map-attribution[data-style="tactical"] .attr-satellite {
   display: none;
 }
+
+/* ПУ без назначенной цели: не стреляет */
+.spec-cell-val.no-target,
+.layer-tier-pill.no-target {
+  color: #fbbf24;
+}
+.detail-action-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}

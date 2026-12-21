@@ -4453,25 +4453,9 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
 
     cancelPlacementMode() {
       if (!this.placementMode) return;
-      // Если отменяем на шаге выбора цели — гарантируем, что у ПУ цель не превышает её реальную maxRangeKm!
-      if (this.placementMode.category === 'threat-target' && this.placementMode.launcher) {
-        const { launcher, presetKey, maxRangeKm, minRangeKm } = this.placementMode;
-        const preset = window.THREAT_PRESETS && window.THREAT_PRESETS[presetKey];
-        const defLatLon = preset ? preset.targetLatLon : [32.085, 34.781];
-        const defXZ = window.latLonToXZ(defLatLon[0], defLatLon[1]);
-        const distToDefKm = Math.hypot(defXZ.x - launcher.basePos.x, defXZ.z - launcher.basePos.z) / window.KM_TO_UNITS;
-        if (distToDefKm > maxRangeKm || distToDefKm < minRangeKm) {
-          // Клэмпим цель по направлению к Тель-Авиву строго внутрь реальной дальности ПУ
-          const clampDistKm = Math.min(maxRangeKm * 0.78, Math.max(minRangeKm * 1.4, distToDefKm));
-          const dx = defXZ.x - launcher.basePos.x;
-          const dz = defXZ.z - launcher.basePos.z;
-          const len = Math.hypot(dx, dz) || 1;
-          const tx = launcher.basePos.x + (dx / len) * clampDistKm * window.KM_TO_UNITS;
-          const tz = launcher.basePos.z + (dz / len) * clampDistKm * window.KM_TO_UNITS;
-          const clampedLL = window.xzToLatLon(tx, tz);
-          this._aimLauncherAt(launcher, clampedLL.lat, clampedLL.lon);
-        }
-      }
+      // Отмена выбора цели ничего не назначает: новая ПУ остаётся без цели и не стреляет, прежняя цель сохраняется
+      const pm = this.placementMode;
+      if (pm.category === 'threat-target' && pm.launcher && !pm.launcher.targetLatLon) this._logNoTarget(pm.presetKey);
       this._clearRangeRingPreview();
       this.placementMode = null;
       if (this.callbacks.onPlacementChange) {
@@ -4581,6 +4565,19 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
 
       this.scene.add(group);
       this.placementRangePreview = group;
+    }
+
+    _dropLauncherTarget(launcher) {
+      launcher.targetLatLon = null;
+      launcher.targetName = null;
+      if (launcher.targetOverlay && this.threatLauncherMarkersGroup) {
+        this.threatLauncherMarkersGroup.remove(launcher.targetOverlay);
+        launcher.targetOverlay.traverse((o) => {
+          if (o.geometry) o.geometry.dispose();
+          if (o.material) o.material.dispose();
+        });
+        launcher.targetOverlay = null;
+      }
     }
 
     _aimLauncherAt(launcher, tLat, tLon) {
@@ -4695,10 +4692,9 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
         const preset = window.THREAT_PRESETS && window.THREAT_PRESETS[presetKey];
         if (!preset) return;
         list.forEach((l, i) => {
-          const tPt = l.customTarget || { x: 0, z: 0 };
-          const distKm = Math.round(
-            Math.hypot((tPt.x || 0) - l.basePos.x, (tPt.z || 0) - l.basePos.z) / window.KM_TO_UNITS
-          );
+          const hasTarget = !!l.targetLatLon;
+          const tPt = hasTarget ? window.latLonToXZ(l.targetLatLon[0], l.targetLatLon[1]) : l.basePos;
+          const distKm = Math.round(Math.hypot(tPt.x - l.basePos.x, tPt.z - l.basePos.z) / window.KM_TO_UNITS);
           result.push({
             id: l.id,
             presetKey,
@@ -4707,7 +4703,8 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
             label: preset.label,
             color: preset.color,
             locationName: l.locationName || this._guessLocationName(l.lat, l.lon),
-            targetName: l.targetName || 'Гуш-Дан',
+            hasTarget,
+            targetName: hasTarget ? l.targetName || 'Цель назначена' : 'Нет цели',
             distanceKm: distKm,
             minRangeKm: preset.minRangeKm || 4,
             maxRangeKm: preset.maxRangeKm || 2000
@@ -4772,9 +4769,9 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       }
 
       // Проверяем, попадает ли текущая цель в реальный диапазон [minRangeKm, maxRangeKm] с нового места
-      const curTgt = launcher.targetLatLon || (preset ? preset.targetLatLon : [32.085, 34.781]);
-      const tgtXZ = window.latLonToXZ(curTgt[0], curTgt[1]);
-      const distKm = Math.hypot(tgtXZ.x - newXZ.x, tgtXZ.z - newXZ.z) / window.KM_TO_UNITS;
+      const curTgt = launcher.targetLatLon;
+      const tgtXZ = curTgt && window.latLonToXZ(curTgt[0], curTgt[1]);
+      const distKm = curTgt ? Math.hypot(tgtXZ.x - newXZ.x, tgtXZ.z - newXZ.z) / window.KM_TO_UNITS : Infinity;
       const minR = (preset && preset.minRangeKm) || 4;
       const maxR = (preset && preset.maxRangeKm) || 2000;
 
@@ -4792,7 +4789,8 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
           this.callbacks.onPlacementChange(null);
         }
       } else {
-        // Если старая цель теперь вне диапазона — сразу открываем выбор новой цели с кругом дальности!
+        // Цели нет или старая теперь вне диапазона (тогда она снимается) — сразу открываем выбор новой цели с кругом дальности!
+        this._dropLauncherTarget(launcher);
         this.startThreatTargetMode(presetKey, launcher);
       }
 
@@ -9619,6 +9617,15 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       return null;
     }
 
+    _logNoTarget(presetKey) {
+      const now = performance.now();
+      this._noTargetLogAt = this._noTargetLogAt || {};
+      if (now - (this._noTargetLogAt[presetKey] || -1e9) < 1500) return; // залп не засыпает журнал повторами
+      this._noTargetLogAt[presetKey] = now;
+      const preset = window.THREAT_PRESETS && window.THREAT_PRESETS[presetKey];
+      this._log(`НЕТ ЦЕЛИ [${preset ? preset.label : presetKey}]`, 'ПУ не стреляет, пока ей не указана цель', '#fbbf24');
+    }
+
     // Точечный пуск ракеты строго из конкретной пусковой установки по её ID (вкладка «ПУ угроз»)
     launchFromThreatLauncher(id) {
       const found = this._findThreatLauncherById(id);
@@ -9634,17 +9641,30 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
 
       // Если передана конкретная ПУ (кнопка «Пуск» в «ПУ угроз») — стреляем строго из неё; иначе выбираем случайную!
       const useFixed = !customRoute;
-      const mlrsList = useFixed && presetKey === 'rocket' ? this.mlrsLaunchers || [] : [];
+      // Стреляют только ПУ с назначенной целью (в трейлере маршруты свои)
+      const armed = (list) => (this.trailerRunning ? list : list.filter((l) => l.targetLatLon));
+      if (useFixed && !this.trailerRunning) {
+        const all = forcedLauncher
+          ? [forcedLauncher]
+          : presetKey === 'rocket'
+            ? this.mlrsLaunchers || []
+            : (this.shahabLaunchers && this.shahabLaunchers[presetKey]) || (this.padLaunchers && this.padLaunchers[presetKey]) || [];
+        if (all.length && !armed(all).length) {
+          this._logNoTarget(presetKey);
+          return;
+        }
+      }
+      const mlrsList = useFixed && presetKey === 'rocket' ? armed(this.mlrsLaunchers || []) : [];
       const mlrsLauncher =
         useFixed && presetKey === 'rocket'
           ? forcedLauncher || (mlrsList.length ? mlrsList[Math.floor(Math.random() * mlrsList.length)] : null)
           : null;
-      const shahabList = useFixed && this.shahabLaunchers ? this.shahabLaunchers[presetKey] || [] : [];
+      const shahabList = useFixed && this.shahabLaunchers ? armed(this.shahabLaunchers[presetKey] || []) : [];
       const shahabTel =
         useFixed && (presetKey === 'ballisticMid' || presetKey === 'ballisticSpace')
           ? forcedLauncher || (shahabList.length ? shahabList[Math.floor(Math.random() * shahabList.length)] : null)
           : null;
-      const padList = useFixed && this.padLaunchers ? this.padLaunchers[presetKey] || [] : [];
+      const padList = useFixed && this.padLaunchers ? armed(this.padLaunchers[presetKey] || []) : [];
       const padLauncher =
         useFixed && (presetKey === 'drone' || presetKey === 'cruise')
           ? forcedLauncher || (padList.length ? padList[Math.floor(Math.random() * padList.length)] : null)
@@ -9975,6 +9995,11 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
 
     // Загрузка стандартного шаблона (4 батареи ПВО в Тель-Авиве аккуратной дугой + 5 базовых ПУ угроз) по кнопке пользователя
     loadDefaultTemplate() {
+      // ПУ шаблона сразу готовы: цель назначена явно
+      const aim = (l) => {
+        const pr = l && window.THREAT_PRESETS[l.kind];
+        if (pr) this._aimLauncherAt(l, pr.targetLatLon[0], pr.targetLatLon[1]);
+      };
       // 1. Стандартные 4 эшелона ПВО в Тель-Авиве (разнесены дугой, не накладываются друг на друга!)
       this._setupScenarioBatteries([
         { typeId: 'iron-dome', lat: 32.0849, lon: 34.7805, locationLabel: 'Тель-Авив' },
@@ -9986,16 +10011,16 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       // 2. Если базовые ПУ угроз ещё не стоят — добавляем по одной стандартной ПУ каждого из 5 типов
       const presets = window.THREAT_PRESETS || {};
       if (!this.mlrsLaunchers || this.mlrsLaunchers.length === 0) {
-        if (presets.rocket) this._createMlrsLauncherAt(presets.rocket.originLatLon[0], presets.rocket.originLatLon[1]);
+        if (presets.rocket) aim(this._createMlrsLauncherAt(presets.rocket.originLatLon[0], presets.rocket.originLatLon[1]));
       }
       ['ballisticMid', 'ballisticSpace'].forEach((k) => {
         if (!this.shahabLaunchers[k] || this.shahabLaunchers[k].length === 0) {
-          if (presets[k]) this._createShahabLauncherAt(k, presets[k].originLatLon[0], presets[k].originLatLon[1]);
+          if (presets[k]) aim(this._createShahabLauncherAt(k, presets[k].originLatLon[0], presets[k].originLatLon[1]));
         }
       });
       ['drone', 'cruise'].forEach((k) => {
         if (!this.padLaunchers[k] || this.padLaunchers[k].length === 0) {
-          if (presets[k]) this._createPadLauncherAt(k, presets[k].originLatLon[0], presets[k].originLatLon[1]);
+          if (presets[k]) aim(this._createPadLauncherAt(k, presets[k].originLatLon[0], presets[k].originLatLon[1]));
         }
       });
 

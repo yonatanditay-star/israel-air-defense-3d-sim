@@ -27,7 +27,7 @@
   const COMMON = `
     #include <common>
     #include <logdepthbuf_pars_vertex>
-    uniform float uClock, uPx, uPass, uHazeOn;
+    uniform float uClock, uPx, uPass, uHazeOn, uOnePass, uPush;
     varying float vHaze; varying vec3 vRay;
     vec3 drift(vec3 p, float age) {
       float a = max(age, 0.0), km = p.y * 4.0;
@@ -39,6 +39,7 @@
     }
     // С высоты низкий дым рисуется до облаков (они его закрывают), остальной — после них; снизу наоборот
     float passWeight(float y) {
+      if (uOnePass > 0.5) return 1.0; // стартовый дым: один проход строго после моделей ПУ
       float km = y * 4.0, cam = cameraPosition.y * 4.0;
       float under = max((1.0 - smoothstep(4.5, 8.0, km)) * smoothstep(6.0, 10.0, cam), smoothstep(6.0, 9.0, km) * (1.0 - smoothstep(1.5, 3.0, cam)));
       return mix(1.0 - under, under, uPass);
@@ -153,7 +154,7 @@
     _meshes(geo, vertexShader, fragmentShader, orders) {
       return orders.map((order, i) => {
         const mat = new THREE.ShaderMaterial({
-          uniforms: { ...this.u, uPass: { value: orders.length > 1 && i === 0 ? 1 : 0 } },
+          uniforms: { ...this.u, uPass: { value: orders.length > 1 && i === 0 ? 1 : 0 }, uOnePass: { value: 0 }, uPush: { value: 0 } },
           vertexShader,
           fragmentShader,
           transparent: true,
@@ -243,6 +244,19 @@
       // Стартовые облака: те же клубы в отдельном кольце, при залпе переиспользуются самые старые
       this.lpuf = this._ring(this.maxLaunchPuffs, ['iA', 'iV', 'iP', 'iG']);
       this.lpufMeshes = this._puffMeshes(this.lpuf.g);
+      // Стартовый дым рисуется одним проходом ПОСЛЕ моделей ПУ (renderOrder 22) и клубы выдвинуты к камере:
+      // клуб с центром внутри корпуса честно ложится поверх кузова, колёс и контейнера
+      for (const m of this.lpufMeshes) {
+        m.material.uniforms.uOnePass.value = 1;
+        m.material.uniforms.uPush.value = 0.85;
+      }
+      // three.js r128 сортирует прозрачное сначала по renderOrder РОДИТЕЛЬСКОЙ группы (groupOrder), потом по своему.
+      // Модели ПУ сидят в группах с renderOrder 18–20, поэтому дым из сцены (groupOrder 0) рисовался ДО них
+      // и кузов ложился поверх. Своя группа с renderOrder 30 ставит стартовый дым строго после моделей
+      this.lpufGroup = new THREE.Group();
+      this.lpufGroup.renderOrder = 30;
+      this.e.scene.add(this.lpufGroup);
+      for (const m of this.lpufMeshes) this.lpufGroup.add(m);
     }
     _puffMeshes(g) {
       g.setAttribute('position', new THREE.Float32BufferAttribute([-1, -1, 0, 1, -1, 0, 1, 1, 0, -1, 1, 0], 3));
@@ -254,7 +268,8 @@
         attribute vec4 iA; // место, время рождения
         attribute vec4 iV; // скорость, срок жизни
         attribute vec4 iP; // r0, r1 (м), плотность, вид: дробь — случайное число, целая часть — флаги
-        // Флаги: 1 — пыль, 2 — приплюснутый вал у земли, 4 — подсвечен факелом снизу, 8 — дальнее пятно старта
+        // Флаги: 1 — пыль, 2 — приплюснутый вал у земли, 4 — подсвечен факелом снизу, 8 — дальнее пятно старта,
+        // 16 — плоское пятно, лежащее на земле (закрывает поверхность, прямой линии среза не бывает)
         attribute vec4 iG; // высота земли под клубом, 1 — гасить у земли, время подсветки факелом (с)
         uniform float uH;
         varying vec2 vQ; varying vec4 vR; varying vec3 vX, vY, vZ; varying float vGlow, vDust, vHot, vGY, vGH, vGOn;
@@ -262,7 +277,7 @@
           float age = uClock - iA.w, t = age / iV.w;
           if (t < 0.0 || t >= 1.0) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }
           float fl = floor(iP.w);
-          float dust = mod(fl, 2.0), squash = mod(floor(fl / 2.0), 2.0), hot = mod(floor(fl / 4.0), 2.0), far = step(8.0, fl);
+          float dust = mod(fl, 2.0), squash = mod(floor(fl / 2.0), 2.0), hot = mod(floor(fl / 4.0), 2.0), far = mod(floor(fl / 8.0), 2.0), lie = step(16.0, fl);
           vec3 c = iA.xyz + iV.xyz * 1.6 * (1.0 - exp(-age / 1.6)) + drift(iA.xyz, age);
           vec3 to = cameraPosition - c;
           float dist = length(to), seed = fract(iP.w), km = c.y * 4.0;
@@ -288,7 +303,22 @@
           vHot = hot * exp(-age / max(iG.z, 0.2)); // подсветка факелом снизу, время — по классу ПУ
           vec3 off = (vX * position.x + vY * position.y) * r;
           off.y *= 1.0 - 0.6 * squash; // вал у земли приплюснут: сверху круглый, сбоку низкий
-          vGY = c.y + off.y - iG.x; vGH = hy * 0.55; vGOn = iG.y;
+          // Широкое рваное затухание у земли (шум добавляется во фрагменте): ровной ступеньки нет
+          vGY = c.y + off.y - iG.x; vGH = max(hy * 0.9, r * 0.6); vGOn = iG.y;
+          if (lie > 0.5) {
+            // Пятно на земле: горизонтальный квад чуть выше опоры, повернут случайно; освещается сверху
+            vec2 q = vQ * r;
+            c.y = iG.x + 0.25 * ${M};
+            off = vec3(q.x, 0.0, q.y);
+            vX = vec3(1.0, 0.0, 0.0); vY = vec3(0.0, 0.0, 1.0); vZ = vec3(0.0, 1.0, 0.0);
+            vR.xy = vQ;
+            vGOn = 0.0;
+          } else if (uPush > 0.0) {
+            // Квад клуба выдвинут к камере на долю радиуса, экранный размер тот же: глубина — по передней стороне клуба
+            float push = min(r * uPush, dist * 0.5);
+            off *= (dist - push) / dist;
+            c += (to / dist) * push;
+          }
           vec4 mvPosition = viewMatrix * vec4(c + off, 1.0);
           gl_Position = projectionMatrix * mvPosition;
           #include <logdepthbuf_vertex>
@@ -303,7 +333,7 @@
           float n = texture2D(uNoise, vQ * 0.17 + vR.z * 7.3).r * 0.65 + texture2D(uNoise, vQ * 0.42 + vR.z * 3.1).r * 0.35;
           float a = vR.w * smoothstep(0.0, 0.5, 1.0 - d - 0.55 * (1.0 - n));
           // У самой земли клуб мягко тает, поэтому карта не режет его прямой линией
-          a *= mix(1.0, smoothstep(0.0, vGH, vGY + vGH * 0.25 * (n - 0.5)), vGOn);
+          a *= mix(1.0, smoothstep(0.0, vGH, vGY + vGH * 0.6 * (n - 0.5)), vGOn);
           if (a < 0.01) discard;
           vec3 nrm = normalize(vX * vR.x + vY * vR.y + vZ * sqrt(1.0 - d * d) + (n - 0.5) * vec3(0.5, 1.1, 0.4));
           float glow = vGlow + vHot * (0.55 - 0.45 * vR.y) * (0.7 + 0.6 * n); // снизу теплее
@@ -556,10 +586,22 @@
       return b;
     }
 
+    // Габарит пускового блока на момент пуска (он может быть повёрнут); общий Box3, без аллокаций
+    _blockBox(block) {
+      const b = (this._blk = this._blk || new THREE.Box3()).makeEmpty();
+      block.updateMatrixWorld(true);
+      block.traverse((o) => {
+        if (!o.isMesh || !o.visible || !o.geometry) return;
+        if (!o.geometry.boundingBox) o.geometry.computeBoundingBox();
+        b.union(this._box.copy(o.geometry.boundingBox).applyMatrix4(o.matrixWorld));
+      });
+      return b;
+    }
+
     // Старт по слоям LAUNCH_PLUME_VFX_CONFIG (engine3d.js), все размеры в км. Опора — низ модели ПУ (unit):
     // струя по −launchDir до земли и веер вдоль неё, вал газа, облако вокруг всего габарита ПУ, столб к следу,
     // кольцо пыли, тёплое пятно на земле и одно мягкое пятно для дальнего вида
-    launch(kind, origin, dir, unit = null) {
+    launch(kind, origin, dir, unit = null, block = null) {
       const C = window.LAUNCH_PLUME_VFX_CONFIG;
       const P = C && C.profiles[kind];
       if (!P) return;
@@ -569,11 +611,13 @@
       const box = this._unitBox(unit, origin);
       const ground = box.min.y + C.groundLiftKm * 1000 * U;
       const G = { y: ground, hot: rnd(P.glow.sec[0], P.glow.sec[1]) * 0.6 };
-      const cx = (box.min.x + box.max.x) / 2;
-      const cz = (box.min.z + box.max.z) / 2;
-      const hx = Math.max(2 * U, (box.max.x - box.min.x) / 2);
-      const hz = Math.max(2 * U, (box.max.z - box.min.z) / 2);
-      const top = Math.max(box.max.y, ground + 3 * U);
+      // Обволакивание — вокруг пускового блока (у ПВО — контейнер, а не мачты и радар узла)
+      const bb = block ? this._blockBox(block) : box;
+      const cx = (bb.min.x + bb.max.x) / 2;
+      const cz = (bb.min.z + bb.max.z) / 2;
+      const hx = Math.max(2 * U, (bb.max.x - bb.min.x) / 2);
+      const hz = Math.max(2 * U, (bb.max.z - bb.min.z) / 2);
+      const top = Math.max(bb.max.y, ground + 3 * U);
       const m = (km) => km * 1000; // км → м
       const rr = (a) => rnd(a[0], a[1]);
       // Куда уходит струя у земли: назад по −launchDir; у вертикальных ПУ — во все стороны
@@ -606,7 +650,9 @@
         p.y = Math.max(p.y, ground);
         const f = fan(0.8);
         v.set(f.x, 0.1, f.z).multiplyScalar(w * 0.6);
-        this._puff(p, v, now + k * 0.08, rr(J.lifeSec), w * 0.35, w, J.alpha, 4 | (k > 0.6 ? 2 : 0) | (Math.random() < P.dustShare ? 1 : 0), R, G);
+        this._puff(p, v, now + k * 0.08, rr(J.lifeSec), w * 0.35, w, J.alpha, 4 | (Math.random() < P.dustShare ? 1 : 0), R, G);
+        // Хвост струи у земли — плоское пятно на грунте
+        if (k > 0.5 && s > down) this._puff(p, v, now + k * 0.08, rr(J.lifeSec), w * 0.6, w * 1.6, Math.max(J.alpha, 0.85), 16 | 4 | (Math.random() < P.dustShare ? 1 : 0), R, G);
       }
       // 2. Вал газа по земле: приплюснутый, растекается и тормозит (путь проходит за ~1,6 с), сносится ветром
       // Центр вала — там, где струя касается земли (или где она кончается, если не достаёт)
@@ -619,20 +665,40 @@
         const r1 = m(rr(P.roll.puffKm));
         v.set(f.x, 0, f.z).multiplyScalar(dist / 1.6);
         p.set(jx, ground, jz);
-        this._puff(p, v, now + rnd(0, P.roll.lateSec || 0.2), rr(P.roll.lifeSec), r1 * 0.55, r1, P.roll.alpha, 2 | 4 | (Math.random() < P.dustShare ? 1 : 0), R, G);
+        const fl = 4 | (Math.random() < P.dustShare ? 1 : 0);
+        const late = now + rnd(0, P.roll.lateSec || 0.2);
+        // Плотное пятно на земле: закрывает текстуру поверхности, край рваный и мягкий
+        this._puff(p, v, late, rr(P.roll.lifeSec), r1 * 0.9, r1 * 1.8, Math.max(P.roll.alpha, 0.88), 16 | fl, R, G);
+        // Объём над ним: круглый клуб, опирается на землю с мягким затуханием
+        if (i % 2 === 0) this._puff(p, v, late, rr(P.roll.lifeSec), r1 * 0.55, r1, P.roll.alpha, fl, R, G);
+      }
+      // Пятно под самой ПУ: земля под машиной и вокруг колёс тонет в дыму
+      for (let i = 0; i < 4; i++) {
+        p.set(cx + rnd(-0.6, 0.6) * hx, ground, cz + rnd(-0.6, 0.6) * hz);
+        v.set(rnd(-1, 1), 0, rnd(-1, 1)).multiplyScalar(hx * 0.2);
+        const r1 = Math.max(hx, hz) * rnd(1.0, 1.3) / U;
+        this._puff(p, v, now + rnd(0, 0.1), rr(P.engulf.sec) / 0.45, r1 * 0.6, r1, 0.9, 16 | 4, R, G);
       }
       // 3. Обволакивание: клубы по всему габариту ПУ — спереди, сзади, по бокам и над крышей; густо, затем рассеиваются
       const E = P.engulf;
       const pad = m(E.padKm) * U;
+      const back = inclined ? 0.35 : 0; // у наклонных ПУ дым гуще у кормы (по −launchDir)
       for (let i = 0; i < E.count; i++) {
-        p.set(cx + rnd(-1, 1) * (hx + pad), ground + rnd(0, 1) * (top - ground + pad * 0.6), cz + rnd(-1, 1) * (hz + pad));
+        // Оболочка вокруг блока: спереди, по бокам, сзади, у колёс и над контейнером (не только внутри корпуса)
+        const an = Math.random() * Math.PI * 2;
+        const sh = rnd(0.75, 1.15);
+        p.set(
+          cx + Math.cos(an) * (hx + pad) * sh + bx * back * hx,
+          ground + Math.pow(Math.random(), 0.8) * (top - ground + pad * 0.6),
+          cz + Math.sin(an) * (hz + pad) * sh + bz * back * hz
+        );
         const ox = p.x - cx;
         const oz = p.z - cz;
         const ol = Math.hypot(ox, oz) || 1;
         const sw = m(E.swirlKm) * U;
         v.set((ox / ol) * sw - (oz / ol) * sw * 0.6, m(E.riseKm) * U * rnd(0.4, 1), (oz / ol) * sw + (ox / ol) * sw * 0.6).multiplyScalar(1 / 1.6);
         // Клуб не меньше заданной доли габарита ПУ, иначе крупную установку он не прикроет
-        const r1 = Math.max(m(rr(E.puffKm)), (E.boxFrac || 0) * ((hx + hz) / 2 / U) * rnd(0.8, 1.2));
+        const r1 = Math.max(m(rr(E.puffKm)), (E.boxFrac || 0) * ((hx + hz) / 2 / U) * rnd(0.9, 1.3));
         // Плотная фаза длится E.sec, потом клубы тают: alpha начинает падать с 35% жизни
         this._puff(p, v, now + rnd(0, 0.12), rr(E.sec) / 0.45, r1 * 0.7, r1, E.alpha, 4 | (Math.random() < P.dustShare * 0.5 ? 1 : 0), R, G);
       }
@@ -654,7 +720,7 @@
         v.set(f.x, 0, f.z).multiplyScalar(dist / 1.6);
         p.set(jx, ground, jz);
         const r1 = m(rr(P.dust.puffKm));
-        this._puff(p, v, now + rnd(0.05, 0.2), rr(P.dust.lifeSec), r1 * 0.4, r1, P.dust.alpha * rnd(0.6, 1), 1 | 2, R, G);
+        this._puff(p, v, now + rnd(0.05, 0.2), rr(P.dust.lifeSec), r1 * 0.5, r1 * 1.4, P.dust.alpha * rnd(0.6, 1), 1 | 16, R, G);
       }
       // 6. Дальний вид: одно мягкое пятно, проявляется только издалека
       p.set(cx, ground, cz);
@@ -912,7 +978,7 @@
       for (const [ring, list] of [[this.rib, this.ribMeshes], [this.puf, this.pufMeshes], [this.lpuf, this.lpufMeshes]]) {
         ring.g.instanceCount = ring.used;
         const on = alive && ring.used > 0;
-        list[0].visible = (on && early) || warm;
+        list[0].visible = ((on && early) || warm) && list !== this.lpufMeshes;
         list[1].visible = on || warm;
       }
       if (!alive && !this.tracked.length && this.clock > 300) this.clear(); // счётчик не растёт без конца: точности float хватает всегда

@@ -511,6 +511,35 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
   // ПУ остаётся в дыму); column — компактный столб вдоль оси пуска до
   // начала следа; dust — кольцо пыли; glow — тёплое пятно на земле и подсветка нижних клубов (sec — время, с);
   // far — пятно для дальнего вида; dustShare — доля пыльных клубов. Время — секунды симуляции (simDt)
+  // Мягкая подложка под ПУ: радиальный спад с рваным краем, альфа в ноль задолго до края CircleGeometry (одна текстура на всех)
+  let softPadTex = null;
+  function softPadAlphaMap() {
+    if (softPadTex) return softPadTex;
+    const N = 128;
+    const cv = document.createElement('canvas');
+    cv.width = cv.height = N;
+    const ctx = cv.getContext('2d');
+    const img = ctx.createImageData(N, N);
+    const ph = [Math.random() * 6.3, Math.random() * 6.3, Math.random() * 6.3];
+    for (let y = 0; y < N; y++) {
+      for (let x = 0; x < N; x++) {
+        const u = (x + 0.5) / N - 0.5;
+        const v = (y + 0.5) / N - 0.5;
+        const r = Math.hypot(u, v) * 2;
+        const an = Math.atan2(v, u);
+        const n = 0.5 * Math.sin(an * 3 + ph[0]) + 0.3 * Math.sin(an * 7 + ph[1] + r * 4) + 0.2 * Math.sin(an * 13 + ph[2] - r * 9);
+        const e = Math.min(1, Math.max(0, (0.82 + 0.1 * n - r) / 0.5));
+        const g = Math.round(255 * e * e * (3 - 2 * e));
+        const i = (y * N + x) * 4;
+        img.data[i] = img.data[i + 1] = img.data[i + 2] = g;
+        img.data[i + 3] = 255;
+      }
+    }
+    ctx.putImageData(img, 0, 0);
+    softPadTex = new THREE.CanvasTexture(cv);
+    return softPadTex;
+  }
+
   const LAUNCH_PLUME_VFX_CONFIG = {
     poolSize: 1500, // клубов на все стартовые облака; при залпе переиспользуются самые старые
     poolSizeMobile: 600,
@@ -521,7 +550,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
         dustShare: 0.55,
         jet: { count: 12, lengthKm: [0.01, 0.018], widthKm: [0.003, 0.006], lifeSec: [2.5, 4], alpha: 0.72 },
         roll: { count: 12, radiusKm: [0.008, 0.014], puffKm: [0.004, 0.007], lifeSec: [3, 5], alpha: 0.62 },
-        engulf: { boxFrac: 0.45, count: 22, padKm: 0.0015, swirlKm: 0.002, riseKm: 0.002, puffKm: [0.0038, 0.0065], sec: [0.6, 1.0], alpha: 0.8 },
+        engulf: { boxFrac: 0.45, count: 22, padKm: 0.0015, swirlKm: 0.002, riseKm: 0.002, puffKm: [0.0038, 0.0065], sec: [0.6, 1.0], alpha: 0.86 },
         column: { count: 6, heightKm: 0.03, sec: 0.3, puffKm: [0.003, 0.006], lifeSec: [2, 3], alpha: 0.5 },
         dust: { count: 14, radiusKm: [0.018, 0.025], puffKm: [0.003, 0.006], lifeSec: [1.2, 2], alpha: 0.45 },
         glow: { radiusKm: 0.008, sec: [0.2, 0.5], intensity: 0.8 },
@@ -531,7 +560,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
         dustShare: 0.25,
         jet: { count: 14, lengthKm: [0.014, 0.022], widthKm: [0.006, 0.012], lifeSec: [3, 5], alpha: 0.74 },
         roll: { count: 16, radiusKm: [0.012, 0.02], puffKm: [0.006, 0.01], lifeSec: [4, 6], alpha: 0.64 },
-        engulf: { boxFrac: 0.4, count: 22, padKm: 0.002, swirlKm: 0.003, riseKm: 0.003, puffKm: [0.0045, 0.008], sec: [0.6, 1.4], alpha: 0.8 },
+        engulf: { boxFrac: 0.4, count: 22, padKm: 0.002, swirlKm: 0.003, riseKm: 0.003, puffKm: [0.0045, 0.008], sec: [0.6, 1.4], alpha: 0.86 },
         column: { count: 8, heightKm: 0.05, sec: 0.4, puffKm: [0.004, 0.008], lifeSec: [3, 4.5], alpha: 0.55 },
         dust: { count: 16, radiusKm: [0.02, 0.025], puffKm: [0.004, 0.007], lifeSec: [1.6, 2.6], alpha: 0.45 },
         glow: { radiusKm: 0.012, sec: [0.4, 0.9], intensity: 0.85 },
@@ -541,7 +570,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
         dustShare: 0.2,
         jet: { count: 16, lengthKm: [0.03, 0.045], widthKm: [0.006, 0.01], lifeSec: [4, 6], alpha: 0.76 },
         roll: { count: 22, radiusKm: [0.018, 0.028], puffKm: [0.007, 0.012], lifeSec: [5, 8], alpha: 0.68 },
-        engulf: { boxFrac: 0.45, count: 28, padKm: 0.003, swirlKm: 0.004, riseKm: 0.004, puffKm: [0.006, 0.01], sec: [1.0, 1.8], alpha: 0.82 },
+        engulf: { boxFrac: 0.45, count: 28, padKm: 0.003, swirlKm: 0.004, riseKm: 0.004, puffKm: [0.006, 0.01], sec: [1.0, 1.8], alpha: 0.88 },
         column: { count: 10, heightKm: 0.07, sec: 0.5, puffKm: [0.005, 0.01], lifeSec: [4, 6], alpha: 0.58 },
         dust: { count: 18, radiusKm: [0.03, 0.04], puffKm: [0.005, 0.009], lifeSec: [1.8, 2.8], alpha: 0.45 },
         glow: { radiusKm: 0.016, sec: [0.5, 1.2], intensity: 0.9 },
@@ -551,7 +580,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
         dustShare: 0.2,
         jet: { count: 18, lengthKm: [0.045, 0.07], widthKm: [0.008, 0.014], lifeSec: [5, 8], alpha: 0.78 },
         roll: { count: 28, radiusKm: [0.025, 0.045], puffKm: [0.009, 0.016], lifeSec: [7, 11], alpha: 0.72 },
-        engulf: { boxFrac: 0.55, count: 46, padKm: 0.004, swirlKm: 0.005, riseKm: 0.006, puffKm: [0.009, 0.015], sec: [1.5, 2.5], alpha: 0.88 },
+        engulf: { boxFrac: 0.55, count: 46, padKm: 0.004, swirlKm: 0.005, riseKm: 0.006, puffKm: [0.009, 0.015], sec: [1.5, 2.5], alpha: 0.92 },
         column: { count: 12, heightKm: 0.1, sec: 0.8, puffKm: [0.008, 0.016], lifeSec: [5, 8], alpha: 0.62 },
         dust: { count: 22, radiusKm: [0.04, 0.06], puffKm: [0.006, 0.011], lifeSec: [2, 3.2], alpha: 0.45 },
         glow: { radiusKm: 0.022, sec: [0.8, 1.4], intensity: 1.0 },
@@ -561,7 +590,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
         dustShare: 0.45,
         jet: { count: 20, lengthKm: [0.035, 0.06], widthKm: [0.01, 0.018], lifeSec: [6, 9], alpha: 0.8 },
         roll: { count: 34, radiusKm: [0.035, 0.06], puffKm: [0.012, 0.022], lifeSec: [9, 14], alpha: 0.74, lateSec: 2.5 },
-        engulf: { boxFrac: 0.5, count: 32, padKm: 0.005, swirlKm: 0.006, riseKm: 0.008, puffKm: [0.008, 0.014], sec: [2.0, 4.0], alpha: 0.86 },
+        engulf: { boxFrac: 0.5, count: 32, padKm: 0.005, swirlKm: 0.006, riseKm: 0.008, puffKm: [0.008, 0.014], sec: [2.0, 4.0], alpha: 0.9 },
         column: { count: 16, heightKm: 0.3, sec: 3.2, puffKm: [0.015, 0.035], lifeSec: [7, 11], alpha: 0.64 },
         dust: { count: 26, radiusKm: [0.06, 0.09], puffKm: [0.008, 0.014], lifeSec: [2.4, 3.6], alpha: 0.45 },
         glow: { radiusKm: 0.03, sec: [1.8, 2.5], intensity: 1.2 },
@@ -571,7 +600,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
         dustShare: 0.4,
         jet: { count: 8, lengthKm: [0.008, 0.014], widthKm: [0.003, 0.005], lifeSec: [2.5, 4], alpha: 0.62 },
         roll: { count: 10, radiusKm: [0.008, 0.014], puffKm: [0.004, 0.007], lifeSec: [3, 5], alpha: 0.56 },
-        engulf: { boxFrac: 0.4, count: 10, padKm: 0.0015, swirlKm: 0.002, riseKm: 0.002, puffKm: [0.0025, 0.004], sec: [0.6, 1.0], alpha: 0.66 },
+        engulf: { boxFrac: 0.4, count: 10, padKm: 0.0015, swirlKm: 0.002, riseKm: 0.002, puffKm: [0.0025, 0.004], sec: [0.6, 1.0], alpha: 0.78 },
         column: { count: 5, heightKm: 0.03, sec: 0.4, puffKm: [0.003, 0.006], lifeSec: [2, 3], alpha: 0.45 },
         dust: { count: 10, radiusKm: [0.015, 0.022], puffKm: [0.003, 0.005], lifeSec: [1.2, 2], alpha: 0.4 },
         glow: { radiusKm: 0.008, sec: [0.2, 0.4], intensity: 0.6 },
@@ -3611,7 +3640,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
 
     // Реалистичная объёмная вспышка старта, выхлоп и клубы дыма у пускового контейнера (масштаб 1:10 под реальные дула)
     // unit — 3D-модель ПУ: по её габариту стелется и обволакивает стартовое облако
-    _spawnLaunchFX(origin, dir, solidKind = null, unit = null) {
+    _spawnLaunchFX(origin, dir, solidKind = null, unit = null, block = null) {
       const k = 0.12;
       // 1. Яркое бело-горячее ядро вспышки (быстро вспыхивает и гаснет)
       this._spawnParticle(origin, dir.clone().multiplyScalar(0.015 * k), 0xffffff, 0.015 * k, 0.075 * k, 0.28, true, 1.0);
@@ -3639,7 +3668,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
 
       // 3. Дым старта: вал по земле, облако вокруг установки, пыль и подсветка — пул в solid-plume.js
       // (LAUNCH_PLUME_VFX_CONFIG); у твердотопливных там же и долгий дымный след
-      this.solidPlume.launch(solidKind || 'pad', origin, dir, unit);
+      this.solidPlume.launch(solidKind || 'pad', origin, dir, unit, block);
     }
 
     // Мощный старт баллистической ракеты «Шахаб-3» / «Гадр»: столб огня + клубы песчано-серого дыма в реальном масштабе
@@ -5223,6 +5252,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       padGeo.rotateX(-Math.PI / 2);
       const padMat = new THREE.MeshBasicMaterial({
         color: 0x0f172a,
+        alphaMap: softPadAlphaMap(), // мягкий край с шумом, в ноль до края круга
         transparent: true,
         opacity: 0.62,
         depthWrite: false
@@ -5348,6 +5378,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
           localPadGeo,
           new THREE.MeshBasicMaterial({
             color: 0x0f172a,
+            alphaMap: softPadAlphaMap(), // мягкий край с шумом, в ноль до края круга
             transparent: true,
             opacity: 0.62,
             depthWrite: false
@@ -6643,6 +6674,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       padGeo.rotateX(-Math.PI / 2);
       const padMat = new THREE.MeshBasicMaterial({
         color: 0x0f172a,
+        alphaMap: softPadAlphaMap(), // мягкий край с шумом, в ноль до края круга
         transparent: true,
         opacity: 0.55,
         depthWrite: false
@@ -6902,6 +6934,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
         padGeo.rotateX(-Math.PI / 2);
         const padMat = new THREE.MeshBasicMaterial({
           color: 0x0f172a,
+          alphaMap: softPadAlphaMap(), // мягкий край с шумом, в ноль до края круга
           transparent: true,
           opacity: 0.58,
           depthWrite: false
@@ -7058,6 +7091,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
         padGeo,
         new THREE.MeshBasicMaterial({
           color: 0x0f172a,
+          alphaMap: softPadAlphaMap(), // мягкий край с шумом, в ноль до края круга
           transparent: true,
           opacity: 0.55,
           depthWrite: false
@@ -12339,7 +12373,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       const dir = sys.launchDir ? sys.launchDir.clone() : new THREE.Vector3(0, 1, 0);
 
       // Объёмная реалистичная вспышка, искры и клубы дыма из конкретного пускового дула
-      this._spawnLaunchFX(launchOrigin, dir, { 'iron-dome': 'tamir', 'davids-sling': 'stunner', 'arrow-2': 'arrow2', 'arrow-3': 'arrow3' }[sid], sys.unitGroup || null);
+      this._spawnLaunchFX(launchOrigin, dir, { 'iron-dome': 'tamir', 'davids-sling': 'stunner', 'arrow-2': 'arrow2', 'arrow-3': 'arrow3' }[sid], sys.unitGroup || null, sys.podGroup || null);
       if (sid === 'arrow-3' || sid === 'arrow-2') {
         this._playBallisticIgnitionSound(launchOrigin);
       } else if (sid === 'davids-sling') {

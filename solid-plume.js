@@ -230,6 +230,8 @@
           float edge = 1.0 - abs(v) - vRag * 1.05 * (1.0 - n);
           // Широкий мягкий край с шумом: вблизи лента не режет небо прямой линией
           float a = vA * smoothstep(0.0, 0.85, edge + 0.25 * (n - 0.5)) * mix(1.0, 0.62 + 0.62 * n, min(1.0, vRag * 1.6));
+          // У трубы лента проявляется по пути (~20 м, рваный край): прямого торца и угла над ПУ нет
+          a *= smoothstep(2.0, 24.0, vS.x + 14.0 * (n - 0.5));
           if (a < 0.008) discard;
           vec3 nrm = normalize(vSide + vView * sqrt(max(0.0, 1.0 - v * v)) + (n - 0.5) * vec3(0.8, 1.9, 0.6));
           a = min(a, 0.96);
@@ -272,7 +274,7 @@
         // 16 — плоское пятно, лежащее на земле (закрывает поверхность, прямой линии среза не бывает)
         attribute vec4 iG; // высота земли под клубом, 1 — гасить у земли, время подсветки факелом (с)
         uniform float uH;
-        varying vec2 vQ; varying vec4 vR; varying vec3 vX, vY, vZ; varying float vGlow, vDust, vHot, vGY, vGH, vGOn;
+        varying vec2 vQ; varying vec4 vR; varying vec3 vX, vY, vZ; varying float vGlow, vDust, vHot, vGY, vGH, vGOn, vLie;
         void main() {
           float age = uClock - iA.w, t = age / iV.w;
           if (t < 0.0 || t >= 1.0) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }
@@ -299,6 +301,7 @@
           vZ = to / dist;
           vR = vec4(position.xy, seed, a);
           vDust = dust;
+          vLie = lie;
           vGlow = 0.5 * exp(-age / 0.1) * (1.0 - vDust);
           vHot = hot * exp(-age / max(iG.z, 0.2)); // подсветка факелом снизу, время — по классу ПУ
           vec3 off = (vX * position.x + vY * position.y) * r;
@@ -313,6 +316,8 @@
             vX = vec3(1.0, 0.0, 0.0); vY = vec3(0.0, 0.0, 1.0); vZ = vec3(0.0, 1.0, 0.0);
             vR.xy = vQ;
             vGOn = 0.0;
+            // Ребром к камере пятно не показываем: с низкого ракурса его плоскость дала бы линию по низу колёс
+            vR.w *= smoothstep(0.1, 0.5, abs(to.y) / dist);
           } else if (uPush > 0.0) {
             // Квад клуба выдвинут к камере на долю радиуса, экранный размер тот же: глубина — по передней стороне клуба
             float push = min(r * uPush, dist * 0.5);
@@ -325,7 +330,7 @@
         }`,
         `${this.haze.GLSL}
         ${FRAG}
-        varying vec2 vQ; varying vec4 vR; varying vec3 vX, vY, vZ; varying float vGlow, vDust, vHot, vGY, vGH, vGOn;
+        varying vec2 vQ; varying vec4 vR; varying vec3 vX, vY, vZ; varying float vGlow, vDust, vHot, vGY, vGH, vGOn, vLie;
         void main() {
           #include <logdepthbuf_fragment>
           float d = length(vR.xy);
@@ -335,9 +340,16 @@
           // У самой земли клуб мягко тает, поэтому карта не режет его прямой линией
           a *= mix(1.0, smoothstep(0.0, vGH, vGY + vGH * 0.6 * (n - 0.5)), vGOn);
           if (a < 0.01) discard;
-          vec3 nrm = normalize(vX * vR.x + vY * vR.y + vZ * sqrt(1.0 - d * d) + (n - 0.5) * vec3(0.5, 1.1, 0.4));
+          // Нормаль ближе к «вверх» и к краю клуба: центр не темнеет против Солнца (без «бубликов»)
+          vec3 nrm = normalize(vX * vR.x * 0.7 + vY * vR.y * 0.7 + vZ * 0.35 * sqrt(1.0 - d * d) + vec3(0.0, 0.55, 0.0) + (n - 0.5) * vec3(0.5, 1.1, 0.4));
           float glow = vGlow + vHot * (0.55 - 0.45 * vR.y) * (0.7 + 0.6 * n); // снизу теплее
-          gl_FragColor = vec4(smokeColor(nrm, n, glow, vDust) * a, a);
+          vec3 col = smokeColor(nrm, n, glow, vDust);
+          if (vLie > 0.5) {
+            // Пятно на земле: не белая «лужа», а тёплый пыльно-серо-охристый слой, рваный по шуму; отсвет факела сильнее
+            a *= 0.6 + 0.55 * n;
+            col = mix(col, col * vec3(0.86, 0.8, 0.7), 0.6 + 0.4 * vDust) + vec3(1.0, 0.5, 0.15) * vHot * (1.0 - d) * 0.45;
+          }
+          gl_FragColor = vec4(col * a, a);
         }`,
         [13.95, 23.1]
       );
@@ -668,16 +680,16 @@
         const fl = 4 | (Math.random() < P.dustShare ? 1 : 0);
         const late = now + rnd(0, P.roll.lateSec || 0.2);
         // Плотное пятно на земле: закрывает текстуру поверхности, край рваный и мягкий
-        this._puff(p, v, late, rr(P.roll.lifeSec), r1 * 0.9, r1 * 1.8, Math.max(P.roll.alpha, 0.88), 16 | fl, R, G);
-        // Объём над ним: круглый клуб, опирается на землю с мягким затуханием
-        if (i % 2 === 0) this._puff(p, v, late, rr(P.roll.lifeSec), r1 * 0.55, r1, P.roll.alpha, fl, R, G);
+        this._puff(p, v, late, rr(P.roll.lifeSec), r1 * 0.9, r1 * 1.8, 0.78, 16 | fl, R, G);
+        // Объём над ним: круглый клуб, опирается на землю с мягким рваным затуханием (стена вала, а не плоская подложка)
+        this._puff(p, v, late, rr(P.roll.lifeSec), r1 * 0.55, r1, P.roll.alpha, 4, R, G); // объём белёсый: пыль — в пятнах и ободе, без песочных «блинов»
       }
       // Пятно под самой ПУ: земля под машиной и вокруг колёс тонет в дыму
       for (let i = 0; i < 4; i++) {
         p.set(cx + rnd(-0.6, 0.6) * hx, ground, cz + rnd(-0.6, 0.6) * hz);
         v.set(rnd(-1, 1), 0, rnd(-1, 1)).multiplyScalar(hx * 0.2);
         const r1 = Math.max(hx, hz) * rnd(1.0, 1.3) / U;
-        this._puff(p, v, now + rnd(0, 0.1), rr(P.engulf.sec) / 0.45, r1 * 0.6, r1, 0.9, 16 | 4, R, G);
+        this._puff(p, v, now + rnd(0, 0.1), rr(P.engulf.sec) / 0.45, r1 * 0.6, r1, 0.8, 16 | 4, R, G);
       }
       // 3. Обволакивание: клубы по всему габариту ПУ — спереди, сзади, по бокам и над крышей; густо, затем рассеиваются
       const E = P.engulf;
@@ -710,7 +722,10 @@
         p.y = Math.max(p.y, ground);
         const r1 = m(col.puffKm[0] + (col.puffKm[1] - col.puffKm[0]) * k) * rnd(0.85, 1.15);
         v.set(rnd(-1, 1), rnd(-0.2, 0.4), rnd(-1, 1)).multiplyScalar(r1 * 0.25 * U);
-        this._puff(p, v, now + Math.sqrt(k) * col.sec, rr(col.lifeSec), r1 * 0.5, r1, col.alpha * (1 - 0.35 * k), k < 0.35 ? 4 : 0, R, k < 0.35 ? G : null);
+        // Клуб на высоте h появляется, когда ракета туда поднялась (h = a·t²/2): столб не обгоняет нос ракеты
+        const h = k * m(col.heightKm);
+        const tUp = Math.sqrt((2 * h) / (col.accel || 30));
+        this._puff(p, v, now + tUp + 0.05, rr(col.lifeSec), r1 * 0.5, r1, col.alpha * (1 - 0.35 * k), k < 0.35 ? 4 : 0, R, k < 0.35 ? G : null);
       }
       // 5. Кольцо пыли: тонкий быстрый песчаный обод по краю вала, рваный от шума клубов
       for (let i = 0; i < P.dust.count; i++) {

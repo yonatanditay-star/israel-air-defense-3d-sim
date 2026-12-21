@@ -45,6 +45,7 @@
     wheelZoomPerPx: 0.00113, // зум: exp(px·k), 100 px (одна «ступенька» мыши) ≈ ×1.12
     shiftMultiplier: 3.5,
     slowMultiplier: 0.25, // Alt
+    lookingMoveMultiplier: 0.45, // WASD / стрелки / E, Q, C, пока зажата ЛКМ или идёт поворот пальцем
     lookPitchLimitDeg: 86
   };
 
@@ -12822,67 +12823,58 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
     _update(dt) {
       // Плавное движение камеры с клавиатуры (пропорционально текущему зуму вплоть до уровня земли!)
       if (this.keys.size > 0 && !this.menuLocked) {
-        this._lookOn = false;
+        const K = this.keys;
         const C = this.camCtl;
-        // Скорость — от высоты камеры над рельефом: у ПУ метры в секунду, с орбиты сотни километров
-        const boost = this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') ? C.shiftMultiplier : this.keys.has('AltLeft') || this.keys.has('AltRight') ? C.slowMultiplier : 1.0;
+        const f = (K.has('KeyW') || K.has('ArrowUp') ? 1 : 0) - (K.has('KeyS') || K.has('ArrowDown') ? 1 : 0); // вперёд / назад
+        const str = (K.has('KeyD') || K.has('ArrowRight') ? 1 : 0) - (K.has('KeyA') || K.has('ArrowLeft') ? 1 : 0); // вправо / влево
+        const vert = (K.has('KeyE') ? 1 : 0) - (K.has('KeyQ') || K.has('KeyC') ? 1 : 0); // E — вверх, Q / C — вниз
+        const zoomIn = K.has('Equal') || K.has('NumpadAdd');
+        const zoomOut = K.has('Minus') || K.has('NumpadSubtract');
+        // Скорость — от высоты камеры над рельефом: у ПУ метры в секунду, с орбиты сотни километров. Пробел — только пауза
+        const boost = K.has('ShiftLeft') || K.has('ShiftRight') ? C.shiftMultiplier : K.has('AltLeft') || K.has('AltRight') ? C.slowMultiplier : 1.0;
         const altRef = this._camAltRef();
         const moveSpeed = altRef * C.moveSpeedPerAlt * C.moveSensitivity * boost * dt;
         const vertSpeed = altRef * C.vertSpeedPerAlt * C.moveSensitivity * boost * dt;
         const sinY = Math.sin(this.camState.yaw);
         const cosY = Math.cos(this.camState.yaw);
-
-        let moved = false;
-        // Вперёд / назад по направлению взгляда камеры
-        if (this.keys.has('KeyW') || this.keys.has('ArrowUp')) {
-          this.targetCam.targetX -= sinY * moveSpeed;
-          this.targetCam.targetZ -= cosY * moveSpeed;
-          moved = true;
-        }
-        if (this.keys.has('KeyS') || this.keys.has('ArrowDown')) {
-          this.targetCam.targetX += sinY * moveSpeed;
-          this.targetCam.targetZ += cosY * moveSpeed;
-          moved = true;
-        }
-        // Влево / вправо
-        if (this.keys.has('KeyA') || this.keys.has('ArrowLeft')) {
-          this.targetCam.targetX -= cosY * moveSpeed;
-          this.targetCam.targetZ += sinY * moveSpeed;
-          moved = true;
-        }
-        if (this.keys.has('KeyD') || this.keys.has('ArrowRight')) {
-          this.targetCam.targetX += cosY * moveSpeed;
-          this.targetCam.targetZ -= sinY * moveSpeed;
-          moved = true;
-        }
-        // Вверх / вниз по высоте (строго >= 0 над землёй). Пробел — только пауза, камеру не двигает
-        // E / Q, C — подъём и спуск по всему диапазону: от потолка maxAltKm до minAltKm у самой земли. Скорость ∝ высоте,
-        // поэтому весь путь 15 м ↔ 2500 км занимает ~9 с (с Shift ~3 с), у земли движение точное
-        if (this.keys.has('KeyE')) {
-          this.targetCam.targetY = Math.min(C.maxAltKm * window.KM_TO_UNITS, this.targetCam.targetY + vertSpeed);
-          moved = true;
-        }
-        if (this.keys.has('KeyQ') || this.keys.has('KeyC')) {
-          const ty = this.targetCam.targetY - vertSpeed;
-          this.targetCam.targetY = Math.max(0, ty);
-          // Точка взгляда уже на земле, а камера ещё выше неё — спускаемся дальше, сокращая дистанцию вдоль взгляда
-          if (ty < 0 && this.targetCam.pitch > 0.02) {
-            this.targetCam.distance = Math.max(0.0015, this.targetCam.distance - -ty / Math.max(0.2, Math.sin(this.targetCam.pitch)));
-          }
-          moved = true;
-        }
-        // Зум клавишами + / -
-        if (this.keys.has('Equal') || this.keys.has('NumpadAdd')) {
-          this.targetCam.distance = Math.max(0.0015, this.targetCam.distance * Math.pow(0.45, dt * this.camCtl.zoomSensitivity * boost));
-        }
-        if (this.keys.has('Minus') || this.keys.has('NumpadSubtract')) {
-          this.targetCam.distance = Math.min(620, this.targetCam.distance * Math.pow(2.2, dt * this.camCtl.zoomSensitivity * boost));
-        }
-
-        if (moved) {
+        // Осмотр ЛКМ / пальцем идёт прямо сейчас — клавиши двигают камеру, не мешая повороту, но медленнее
+        const looking = this.dragMode === 'orbit' && this._lookOn;
+        // Только E / Q, C — чистый вертикальный лифт: камера идёт строго по Y, направление взгляда не меняется
+        const lift = vert !== 0 && f === 0 && str === 0;
+        if ((f || str || vert) && !zoomIn && !zoomOut && (looking || lift)) {
           this.unfollowThreat();
-          this.targetCam.targetX = Math.max(-420, Math.min(480, this.targetCam.targetX));
-          this.targetCam.targetZ = Math.max(-360, Math.min(380, this.targetCam.targetZ));
+          if (this._canLookInPlace()) {
+            // Двигается сама прибитая позиция камеры (точка взгляда пересчитывается из неё): по горизонтали —
+            // по курсу взгляда, по высоте — строго по Y, от minAltKm над рельефом до потолка maxAltKm
+            if (!this._lookOn) this._startLook();
+            const P = this._lookP;
+            const mul = looking ? C.lookingMoveMultiplier : 1;
+            const K2U = window.KM_TO_UNITS;
+            P.x = Math.max(-420, Math.min(480, P.x + (-sinY * f + cosY * str) * moveSpeed * mul));
+            P.z = Math.max(-360, Math.min(380, P.z + (-cosY * f - sinY * str) * moveSpeed * mul));
+            P.y = Math.max(this.getTerrainY(P.x, P.z) + C.minAltKm * K2U, Math.min(C.maxAltKm * K2U, P.y + vert * vertSpeed * mul));
+          }
+        } else if (f || str || vert || zoomIn || zoomOut) {
+          this._lookOn = false;
+          let moved = false;
+          if (f || str) {
+            this.targetCam.targetX += (-sinY * f + cosY * str) * moveSpeed;
+            this.targetCam.targetZ += (-cosY * f - sinY * str) * moveSpeed;
+            moved = true;
+          }
+          if (vert) {
+            // Вместе с WASD: точка взгляда сдвигается по высоте, дистанция и наклон прежние
+            this.targetCam.targetY = Math.max(0, Math.min(C.maxAltKm * window.KM_TO_UNITS, this.targetCam.targetY + vert * vertSpeed));
+            moved = true;
+          }
+          // Зум клавишами + / -
+          if (zoomIn) this.targetCam.distance = Math.max(0.0015, this.targetCam.distance * Math.pow(0.45, dt * C.zoomSensitivity * boost));
+          if (zoomOut) this.targetCam.distance = Math.min(620, this.targetCam.distance * Math.pow(2.2, dt * C.zoomSensitivity * boost));
+          if (moved) {
+            this.unfollowThreat();
+            this.targetCam.targetX = Math.max(-420, Math.min(480, this.targetCam.targetX));
+            this.targetCam.targetZ = Math.max(-360, Math.min(380, this.targetCam.targetZ));
+          }
         }
       }
 

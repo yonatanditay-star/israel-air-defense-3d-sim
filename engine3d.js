@@ -624,11 +624,16 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
     transitionEndAltKm: 55,     // 22–55 км: раскрытие конуса и смещение цвета к опаловому
     vacuumFullAltKm: 80,        // 55–80 км: полный широкий веер «медузы»
     lengthDenseKm: 0.05,        // км: длина факела в плотном воздухе
-    lengthTransitionKm: 0.6,   // км: длина в переходном слое
-    lengthVacuumKm: 4.0,        // км: длина веера в вакууме
+    lengthTransitionKm: 2.5,    // км: длина в переходном слое (~55 км)
+    lengthVacuumKm: 8.0,        // км: длина веера в вакууме (80 км)
+    lengthHighKm: 12.0,         // км: длина выше highAltKm
+    highAltKm: 120,
     radiusDenseKm: 0.0035,      // км: радиус среза факела в плотном воздухе
-    radiusTransitionKm: 0.08,   // км
-    radiusVacuumKm: 2.2,        // км: радиус веера/купола в вакууме
+    radiusTransitionKm: 0.5,    // км: ширина ~1 км на 55 км
+    radiusVacuumKm: 1.1,        // км: ширина веера ~2,2 км в вакууме
+    radiusHighKm: 1.4,          // км: ширина ~2,8 км выше highAltKm
+    dayLengthMul: 0.6,          // днём видимая длина ~60%: внешняя вуаль тает раньше
+    trailHideMul: 0.75,         // тонкая линия траектории прячется за веером на эту долю длины факела
     nozzleOffsetKm: { ballistic: 0.0075, ghadr: 0.0067 }, // км: от центра корпуса до среза сопла
     coreRadiusKm: 0.004,        // км: яркая точка сопла
     denseOpacity: 0.55,         // чистый тонкий выхлоп (менее дымный, чем у РДТТ)
@@ -3286,6 +3291,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
         uniform float uColorMix;
         uniform float uCore;
         uniform float uBell;
+        uniform float uDayLen;
         varying vec3 vP;
         #include <common>
         #include <logdepthbuf_pars_fragment>
@@ -3318,10 +3324,13 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
             float w2 = 0.5 + 0.5 * cos(phi * 20.0 - (n - 0.5) * 9.0 + uSeed * 2.0);
             float thread = w1 * w1 * 0.8 + w2 * w2 * w2 * 0.7;
             float s = (x - 0.80) / (x > 0.80 ? 0.22 : 0.30);
-            float wall = exp(-s * s) * mix(0.8, 0.30 + 1.15 * thread, smoothstep(0.05, 0.4, u) * uColorMix);
+            float wall = exp(-s * s) * mix(0.8, 0.30 + 1.15 * thread, smoothstep(0.05, 0.4, u) * uColorMix) * mix(0.55, 1.0, uNight);
             float inner = 0.40 * exp(-x * x * 2.2);
-            float along = exp(-u * 2.6) + 0.22 * (1.0 - u);
-            float tip = 1.0 - smoothstep(0.45 + 0.35 * n, 1.0, u); // конец тает клочьями, без среза
+            // Мягкий продольный градиент: плотность плавно убывает по всей длине, хвост тает с шумом (без обреза).
+            // Днём (uNight → 0) внешняя вуаль приглушена и хвост гаснет раньше (~60% длины)
+            float along = exp(-u * 1.5) * (1.0 - 0.55 * u);
+            float tipEnd = mix(uDayLen, 1.0, uNight);
+            float tip = 1.0 - smoothstep(tipEnd * (0.35 + 0.3 * n), tipEnd, u);
             float den = (wall + inner) * along * tip * (0.45 + 1.1 * n) * 0.55 / (0.10 + R);
             float core = uCore * exp(-u * 15.0) * exp(-x * x * 2.0) * 5.0;
             float lit = clamp(dot(normalize(vec3(p.xy, 0.12)), uSun) * 0.5 + 0.5, 0.0, 1.0);
@@ -3408,7 +3417,8 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
           uBrightness: shared.uBrightness,
           uColorMix: { value: 0 },
           uCore: { value: 1 },
-          uBell: { value: 0.7 }
+          uBell: { value: 0.7 },
+          uDayLen: { value: cfg.dayLengthMul }
         };
         const coneMat = makeMat(coneU, coneVert, coneFrag);
         coneMat.defines = { STEPS: VACUUM_HALO_VFX_CONFIG.steps[this.touchUi ? 1 : 0] };
@@ -3564,14 +3574,17 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
         const altKm = p.origin.y / K;
         const widen = ss(cfg.denseMaxAltKm, cfg.transitionEndAltKm, altKm);
         const vac = ss(cfg.transitionEndAltKm, cfg.vacuumFullAltKm, altKm);
-        const lenKm = lerp(lerp(cfg.lengthDenseKm, cfg.lengthTransitionKm, widen), cfg.lengthVacuumKm, vac);
-        const radKm = lerp(lerp(cfg.radiusDenseKm, cfg.radiusTransitionKm, widen), cfg.radiusVacuumKm, vac);
+        const hi = ss(cfg.vacuumFullAltKm, cfg.highAltKm, altKm);
+        const lenKm = lerp(lerp(lerp(cfg.lengthDenseKm, cfg.lengthTransitionKm, widen), cfg.lengthVacuumKm, vac), cfg.lengthHighKm, hi);
+        const radKm = lerp(lerp(lerp(cfg.radiusDenseKm, cfg.radiusTransitionKm, widen), cfg.radiusVacuumKm, vac), cfg.radiusHighKm, hi);
 
         p.group.position.copy(p.origin);
         p.group.quaternion.setFromUnitVectors(this._plumeTmp.zAxis, p.axis);
 
         // Мировой масштаб: длина и радиус только в км по KM_TO_UNITS, без поправки на дистанцию камеры
         const len = lenKm * K;
+        // Тонкая линия траектории не торчит из короткого конуса: её конец прячется внутри веера (в _updateTrailLine)
+        p.hideLen = altKm > cfg.denseMaxAltKm ? len * cfg.trailHideMul * fade * widen : 0;
         const aspect = radKm / lenKm;
         const thin = p.state === 'cutoff' ? 0.45 + 0.55 * fade : 1; // истончение конуса при отсечке
         p.cone.scale.set(len * aspect * thin, len * aspect * thin, len * (0.8 + 0.2 * fade));
@@ -12450,6 +12463,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
         m.opacity = obj._lineOp0 * (1 - (1 - L.minMul) * near * young);
       }
       const minStep = camDist < 1.5 ? 0.004 : baseStep;
+      this._hideTrailInPlume(obj);
       if (obj.pts.length === 0) {
         obj.pts.push(pos.clone(), pos.clone());
         obj.line.geometry.setFromPoints(obj.pts);
@@ -12477,11 +12491,29 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       }
     }
 
+    // Пока горит ЖРД выше плотных слоёв, конец тонкой линии траектории спрятан внутри веера «медузы»:
+    // линия начинается там, где веер уже широкий и мягкий, а не торчит сразу за соплом (без аллокаций)
+    _hideTrailInPlume(obj) {
+      const g = obj.line.geometry;
+      const pl = obj.liquidPlume;
+      const hide = pl && obj.alive !== false ? pl.hideLen || 0 : 0;
+      const n = obj.pts.length;
+      if (hide <= 0 || n < 3) {
+        if (g.drawRange.count !== Infinity) g.setDrawRange(0, Infinity);
+        return;
+      }
+      const end = obj.pts[n - 1];
+      let k = n - 1;
+      while (k > 1 && obj.pts[k - 1].distanceTo(end) < hide) k--;
+      g.setDrawRange(0, k);
+    }
+
     _killThreat(threat, pos, colorStr, colorHex, systemName, isMiss, impulse = null) {
       threat.alive = false;
       // Фиксируем конечную точку шлейфа и оставляем шлейф видимым постоянно (до кнопки «Очистить небо»)!
       threat.pts.push(pos.clone());
       threat.line.geometry.setFromPoints(threat.pts);
+      threat.line.geometry.setDrawRange(0, Infinity);
 
       this.simGroup.remove(threat.mesh, threat.dot, threat.tag);
       if (threat.flare) this.simGroup.remove(threat.flare);

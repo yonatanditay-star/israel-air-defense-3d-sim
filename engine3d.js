@@ -519,8 +519,16 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
     strength: [0.35, 0.6, 0.75, 0.9, 1.0, 1.0, 1.0], // общая видимость по высоте
     // Старые клубы дыма и оранжевый шар в _spawnExplosionFX гаснут с высотой: 1 → 0 между этими высотами
     oldFxFadeKm: [28, 80],
-    shell: { initialRadiusKm: 0.05, peakOpacity: 0.46, expandPow: 2.2, thinning: 1.4, mist: 0.46 },
-    veil: { initialRadiusKm: 0.12, peakOpacity: 0.24, expandPow: 1.8, thinning: 1.4, mist: 0, stretchMax: 1.22 },
+    shell: { initialRadiusKm: 0.05, peakOpacity: 0.5, expandPow: 2.2, thinning: 1.4, mist: 0.46 },
+    veil: { initialRadiusKm: 0.12, peakOpacity: 0.2, expandPow: 1.8, thinning: 1.4, mist: 0, stretchMax: 1.22 },
+    // Потолок вклада слоя (аддитив): даже где оболочка и вуаль наложились, фон под ними не выжигается в плоское белое
+    alphaCap: { shell: 0.42, veil: 0.18 },
+    // Приглушение над яркой дневной Землёй/облаками (луч упирается в освещённую сторону) и над светящимся лимбом
+    // (луч проходит в атмосфере 0–limbKm над поверхностью); нижняя полусфера газа, обращённая к Земле, — ещё на underMul
+    overLitMul: 0.5,
+    limbMul: 0.55,
+    limbKm: 110,
+    underMul: 0.8,
     coreFlash: { peakSec: 0.08, fadeSec: 0.55, radiusKm: 0.5, radiusHighKm: 1.6 }, // R: «Хец-2» ~0,5 км, «Хец-3» до 1,6 км
     debris: {
       count: 100, // на одно событие; с 28 км (у «Хец-2» тоже)
@@ -533,6 +541,10 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       lifeHighSec: [5, 8],
       coneShare: 0.55, // доля обломков, летящих конусом по суммарному импульсу
       sizeKm: 0.06,
+      sizeMul: [0.5, 1.8], // разброс размера (мелких больше: 0.5 + 1.3·r²)
+      peakMul: [0.6, 1.4], // разброс пиковой яркости
+      coldShare: 0.3, // доля «холодных» обломков: бледно-серебристые, без янтарного каления
+      coneSpeedMul: 1.25, // обломки конусом по импульсу летят быстрее, остальные — на 15% медленнее
       minPx: 2.0 // раскалённый обломок — точечный источник: не тоньше 2 px и не гаснет из-за субпиксельного размера
     },
     dayOpacityMul: 0.5, // над яркой дневной Землёй / низкая камера (аддитивный газ приглушается)
@@ -2976,6 +2988,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
         uniform sampler2D uNoise;
         uniform vec3 uSunDir;
         uniform float uOpacity, uT, uSeed, uMist, uNight, uBrightness, uSunGlow, uDay, uVeil, uEarthR;
+        uniform float uCap, uOverLitMul, uLimbMul, uLimbH, uUnderMul;
         uniform vec3 uSphereCenter;
         varying vec3 vN, vV, vL;
         #include <common>
@@ -2990,8 +3003,8 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
           // 2 октавы, по три плоскости каждая: мягкие газовые пряди без дыр (контраст только по яркости)
           float o1 = (tex(q.xy) + tex(q.yz + 0.31) + tex(q.zx + 0.67)) / 3.0;
           float o2 = (tex(q.xy * 2.3 + 0.13) + tex(q.yz * 2.3 + 0.52) + tex(q.zx * 2.3 + 0.91)) / 3.0;
-          float softFbm = clamp((0.65 * o1 + 0.35 * o2 - 0.5) * 2.2 + 0.5, 0.0, 1.0);
-          float cloudMod = mix(0.68, 1.0, softFbm);
+          float softFbm = clamp((0.65 * o1 + 0.35 * o2 - 0.5) * 2.5 + 0.5, 0.0, 1.0);
+          float cloudMod = mix(0.66, 1.0, softFbm);
           float prof;
           if (uVeil > 0.5) {
             // Вуаль: степенной спад, у кромки сферы почти гауссово в 0
@@ -3015,7 +3028,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
           // чтобы не выбивать облака в белое; на чёрном космосе — полная сила
           vec3 rd = -v, oc = cameraPosition - uSphereCenter;
           float bq = dot(oc, rd), hq = bq * bq - (dot(oc, oc) - uEarthR * uEarthR);
-          float overLit = 0.0;
+          float overLit = 0.0, limb = 0.0;
           if (hq > 0.0) {
             float th = -bq - sqrt(hq);
             if (th > 0.0) {
@@ -3023,7 +3036,21 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
               overLit = smoothstep(-0.05, 0.35, dot(hp, uSunDir)) * smoothstep(0.0, 0.03, hq / (uEarthR * uEarthR)); // мягко у лимба
             }
           }
-          float a = prof * cloudMod * uOpacity * uBrightness * mix(uDay, 1.0, uNight) * mix(1.0, 0.6, overLit);
+          if (bq < 0.0) {
+            // Луч мимо Земли: высота его ближайшей точки над поверхностью; 0…uLimbH — светящийся дневной лимб
+            vec3 tp = oc - rd * bq;
+            float hT = length(tp) - uEarthR;
+            limb = (1.0 - smoothstep(0.0, uLimbH, max(hT, 0.0))) * smoothstep(-0.2, 0.3, dot(normalize(tp), uSunDir)) * (1.0 - overLit);
+          }
+          // Сцена плоская: видимая дневная Земля и полоса лимба лежат там, где луч из камеры уходит ниже горизонтали
+          // (с орбиты горизонт на 4–8° ниже) — там аддитивный газ тоже приглушаем, на тёмном космосе выше — полная сила
+          float slope = rd.y / max(length(rd.xz), 1e-3);
+          overLit = max(overLit, smoothstep(-0.02, -0.09, slope) * smoothstep(-0.1, 0.25, uSunDir.y));
+          // Нижняя полусфера газа (нормаль к центру Земли) над яркой поверхностью/лимбом — ещё мягче
+          float under = smoothstep(0.0, 0.7, -dot(n, normalize(vV + cameraPosition - uSphereCenter))) * max(overLit, limb);
+          float a = prof * cloudMod * uOpacity * uBrightness * mix(uDay, 1.0, uNight);
+          a *= mix(1.0, uOverLitMul, overLit) * mix(1.0, uLimbMul, limb) * mix(1.0, uUnderMul, under);
+          a = min(a, uCap);
           if (a < 0.002) discard;
           gl_FragColor = vec4(col, a);
         }`;
@@ -3067,6 +3094,11 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
         uSunGlow: { value: cfg.sunGlowStrength },
         uDay: { value: cfg.dayOpacityMul },
         uVeil: { value: 0 },
+        uCap: { value: cfg.alphaCap.shell },
+        uOverLitMul: { value: cfg.overLitMul },
+        uLimbMul: { value: cfg.limbMul },
+        uLimbH: { value: cfg.limbKm * window.KM_TO_UNITS },
+        uUnderMul: { value: cfg.underMul },
         uSphereCenter: this.atmosphereUniforms.uSphereCenter, // живая ссылка: центр Земли
         uEarthR: this.atmosphereUniforms.uEarthRadius
       });
@@ -3077,7 +3109,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       const dg = new THREE.BufferGeometry();
       dg.setAttribute('position', new THREE.Float32BufferAttribute(new Float32Array(nPts * 3), 3)); // место события
       const aVel = new THREE.Float32BufferAttribute(new Float32Array(nPts * 4), 4); // скорость (ед./с), время рождения
-      const aLife = new THREE.Float32BufferAttribute(new Float32Array(nPts * 2), 2); // срок жизни, случайное
+      const aLife = new THREE.Float32BufferAttribute(new Float32Array(nPts * 4), 4); // срок жизни, случайное, размер, яркость (<0 — холодный)
       aVel.setUsage(THREE.DynamicDrawUsage);
       aLife.setUsage(THREE.DynamicDrawUsage);
       dg.getAttribute('position').setUsage(THREE.DynamicDrawUsage);
@@ -3089,7 +3121,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
         new THREE.ShaderMaterial({
           uniforms: this.exoDebrisU,
           vertexShader: `
-            attribute vec4 aVel; attribute vec2 aLife;
+            attribute vec4 aVel; attribute vec4 aLife;
             uniform float uClock, uPx, uSize, uDrag, uMinPx;
             varying vec3 vC; varying float vA;
             #include <common>
@@ -3101,12 +3133,15 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
               vec4 mv = viewMatrix * vec4(wp, 1.0);
               gl_Position = projectionMatrix * mv;
               // Перспектива: размер ∝ 1/дистанция; меньше пикселя — не раздуваем, а гасим яркость
-              float px = uSize * uPx / max(-mv.z, 1e-5);
-              gl_PointSize = clamp(px, uMinPx, 64.0);
-              // Бело-голубой → тёпло-янтарный → тускло-серый
-              vec3 c0 = mix(vec3(0.88, 0.94, 1.0), vec3(1.0, 0.96, 0.82), aLife.y);
-              vC = mix(mix(c0, vec3(1.0, 0.72, 0.36), smoothstep(0.15, 0.45, t)), vec3(0.5, 0.42, 0.36), smoothstep(0.5, 0.9, t));
-              vA = (1.0 - smoothstep(0.6, 1.0, t)) * smoothstep(0.0, 0.01, t) * (0.7 + 0.5 * aLife.y);
+              float px = uSize * aLife.z * uPx / max(-mv.z, 1e-5);
+              gl_PointSize = clamp(px, uMinPx, 48.0);
+              float cold = step(aLife.w, 0.0), peak = abs(aLife.w);
+              // Горячие: бело-голубой / ярко-белый → тёпло-янтарный → тусклый; холодные — бледно-серебристые до конца
+              vec3 c0 = mix(vec3(0.88, 0.94, 1.0), vec3(1.0, 0.98, 0.94), aLife.y);
+              vec3 hot = mix(mix(c0, vec3(1.0, 0.74, 0.4), smoothstep(0.18, 0.5, t)), vec3(0.55, 0.46, 0.38), smoothstep(0.55, 0.95, t));
+              vC = mix(hot, mix(vec3(0.8, 0.85, 0.92), vec3(0.62, 0.66, 0.72), t), cold);
+              // Отчётливо видны первую половину жизни, затем плавно гаснут (холодные тусклее, но дольше)
+              vA = (1.0 - smoothstep(mix(0.55, 0.65, cold), 1.0, t)) * smoothstep(0.0, 0.01, t) * peak * mix(1.0, 0.7, cold);
               #include <logdepthbuf_vertex>
             }`,
           fragmentShader: `
@@ -3142,6 +3177,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
         const shellU = gasU();
         const veilU = gasU();
         veilU.uVeil.value = 1;
+        veilU.uCap.value = cfg.alphaCap.veil;
         const glow = { ...blend, blending: THREE.AdditiveBlending }; // свет газа складывается с фоном, не затемняя его
         const veil = new THREE.Mesh(sphere, new THREE.ShaderMaterial({ uniforms: veilU, vertexShader: vert, fragmentShader: frag, side: THREE.FrontSide, ...glow }));
         const shell = new THREE.Mesh(sphere, new THREE.ShaderMaterial({ uniforms: shellU, vertexShader: vert, fragmentShader: frag, side: THREE.FrontSide, ...glow }));
@@ -3228,17 +3264,21 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       for (let j = 0; j < D.count; j++) {
         const idx = base + j;
         if (j >= n) {
-          la.setXY(idx, 0, 0);
+          la.setXYZW(idx, 0, 0, 1, 1);
           continue;
         }
         d.set(Math.random() * 2 - 1, Math.random() * 2 - 1, Math.random() * 2 - 1);
         if (d.lengthSq() < 1e-4) d.set(0, 1, 0);
         d.normalize();
-        if (impulse && Math.random() < D.coneShare) d.multiplyScalar(0.45).add(h.dir).normalize();
-        const sp = (vLo + (vHi - vLo) * Math.random()) * U;
+        const cone = impulse && Math.random() < D.coneShare;
+        if (cone) d.multiplyScalar(0.45).add(h.dir).normalize();
+        const sp = (vLo + (vHi - vLo) * Math.random()) * U * (cone ? D.coneSpeedMul : impulse ? 0.85 : 1);
         pa.setXYZ(idx, pos.x, pos.y, pos.z);
         va.setXYZW(idx, d.x * sp, d.y * sp, d.z * sp, this.exoClock);
-        la.setXY(idx, lifeA + (lifeB - lifeA) * Math.random(), Math.random());
+        const rs = Math.random();
+        const size = D.sizeMul[0] + (D.sizeMul[1] - D.sizeMul[0]) * rs * rs;
+        const peak = D.peakMul[0] + (D.peakMul[1] - D.peakMul[0]) * Math.random();
+        la.setXYZW(idx, lifeA + (lifeB - lifeA) * Math.random(), Math.random(), size, Math.random() < D.coldShare ? -peak : peak);
       }
       pa.needsUpdate = va.needsUpdate = la.needsUpdate = true;
       this.exoDebrisDeath = Math.max(this.exoDebrisDeath || 0, this.exoClock + D.lifeHighSec[1]);

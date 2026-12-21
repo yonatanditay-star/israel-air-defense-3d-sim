@@ -298,7 +298,7 @@
         attribute vec4 iA; // срез сопла, яркость
         attribute vec4 iB; // куда бьёт струя, случайное число
         attribute vec4 iP; // длина, радиус, разрежённость воздуха
-        varying vec3 vQ; varying vec4 vF; varying float vL;
+        varying vec3 vQ; varying vec4 vF; varying float vL; varying vec3 vN;
         void main() {
           vL = iP.w;
           vec3 to = cameraPosition - iA.xyz;
@@ -306,10 +306,18 @@
           to /= dist;
           vec3 p;
           float dim = 1.0;
+          // Радиус сопла в долях ширины грани, вытянутость струи и скруглённый заход внутрь сопла: в разрежённом воздухе
+          // грань в несколько раз шире сопла, и без этого струя начиналась бы ровным срезом во всю ширину
+          float noz = 0.36 / (1.0 + mix(2.2, 7.0, step(0.5, iP.w)) * iP.z);
+          float asp = iP.x / iP.y;
+          float cap = 0.9 * noz / asp;
+          vN = vec3(noz, asp, cap);
+          vQ = position;
           if (position.z < 0.5) {
+            vQ.x = mix(-cap, 1.0, position.x);
             vec3 side = cross(iB.xyz, to);
             side /= max(length(side), 1e-4);
-            p = iA.xyz + iB.xyz * position.x * iP.x + side * position.y * max(iP.y, 0.7 / px);
+            p = iA.xyz + iB.xyz * vQ.x * iP.x + side * position.y * max(iP.y, 0.7 / px);
           } else {
             // Издалека факел остаётся яркой точкой, а за сотни километров плавно гаснет
             // У жидкостной струи раздувается только облако газа, само яркое пятно остаётся размером с сопло
@@ -320,7 +328,7 @@
             vec3 Y = vec3(viewMatrix[0][1], viewMatrix[1][1], viewMatrix[2][1]);
             p = iA.xyz + iB.xyz * spot * 0.7 + (X * position.x + Y * position.y) * w + to * r;
           }
-          vQ = position; vF = vec4(iA.w * dim, iB.w, iP.z, 0.0);
+          vF = vec4(iA.w * dim, iB.w, iP.z, 0.0);
           vec4 mvPosition = viewMatrix * vec4(p, 1.0);
           gl_Position = projectionMatrix * mvPosition;
           #include <logdepthbuf_vertex>
@@ -328,7 +336,7 @@
         `#include <common>
         #include <logdepthbuf_pars_fragment>
         uniform sampler2D uNoise; uniform float uClock;
-        varying vec3 vQ; varying vec4 vF; varying float vL;
+        varying vec3 vQ; varying vec4 vF; varying float vL; varying vec3 vN;
         void main() {
           #include <logdepthbuf_fragment>
           vec3 c; float a;
@@ -341,7 +349,7 @@
           } else if (vL > 0.5) {
             // Жидкостный. У земли узкая полупрозрачная струя с ромбами; выше ромбы быстро исчезают, и в разрежённом
             // воздухе газ расширяется: крохотное яркое ядро у сопла и большое прозрачное облако без чётких краёв
-            float u = vQ.x, vac = vF.z, dia = vL - 1.0;
+            float u = max(vQ.x, 0.0), vac = vF.z, dia = vL - 1.0;
             float flow = fract(uClock * 0.37) * 10.0;
             float n = texture2D(uNoise, vec2(u * 0.8 - fract(uClock * 3.7) + vF.y, vQ.y * 0.2 + vF.y * 3.0)).r;
             float n2 = texture2D(uNoise, vec2(u * 0.42 - flow * 0.3 + vF.y, vQ.y * 0.31 + flow * 0.1)).r;
@@ -368,7 +376,7 @@
             float flick = 1.0 + 0.10 * (texture2D(uNoise, vec2(uClock * 1.9 + vF.y, 0.3)).r - 0.5);
             a = clamp((mix(jet * 0.62, cloud * 1.0, vac) + core * mix(0.5, 1.0, vac)) * flick + diamond * 0.8, 0.0, 1.0);
           } else {
-            float u = vQ.x, v = abs(vQ.y);
+            float u = max(vQ.x, 0.0), v = abs(vQ.y);
             float n = texture2D(uNoise, vec2(u * 0.55 - fract(uClock * 5.3) + vF.y, vQ.y * 0.22 + vF.y * 3.0)).r;
             float n2 = texture2D(uNoise, vec2(u * 1.7 - fract(uClock * 9.1), vQ.y * 0.7 + vF.y)).r;
             float body = mix(0.42, 0.95, smoothstep(0.0, 0.3, u)) * mix(1.0, 0.35, u * u);
@@ -379,6 +387,11 @@
             c = mix(vec3(1.0, 0.36, 0.06), vec3(1.0, 0.72, 0.28), clamp(1.0 - u * 1.4 + 0.5 * (n - 0.5), 0.0, 1.0));
             c = mix(c, vec3(1.0, 0.98, 0.88), clamp(core * 1.5 + spark * 0.8, 0.0, 1.0));
             a = clamp(mantle * (0.72 + 0.4 * n) + core, 0.0, 1.0);
+          }
+          if (vQ.z < 0.5) {
+            // Струя выходит из сопла по его размеру и плавно раскрывается колоколом
+            float w = vQ.x < 0.0 ? vN.x * sqrt(max(0.0, 1.0 - vQ.x * vQ.x / (vN.z * vN.z))) : vN.x + 1.6 * (1.0 - exp(-vQ.x * vN.y * 0.55));
+            a *= 1.0 - smoothstep(0.35, 1.0, abs(vQ.y) / max(w, 1e-4));
           }
           a *= vF.x;
           if (a < 0.006) discard;

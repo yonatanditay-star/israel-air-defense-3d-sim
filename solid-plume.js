@@ -61,13 +61,17 @@
     uniform sampler2D uNoise; uniform vec3 uHazeSunDir;
     varying float vHaze; varying vec3 vRay;
     // Дым белый с серо-голубой тенью, у самого сопла чуть подсвечен факелом
-    vec3 smokeColor(vec3 n, float tex, float glow, float dust) {
+    // shade — насколько светлая теневая сторона: 0 — прежняя серо-голубая (клубы у земли), 1 — светлая молочная
+    // (лента следа днём: на светлом небе она не уходит в тёмный шифер, тень лишь деликатно прохладнее)
+    vec3 smokeColorS(vec3 n, float tex, float glow, float dust, float shade) {
       float lit = clamp(dot(n, uHazeSunDir) * 0.55 + 0.52, 0.0, 1.0) * (0.72 + 0.42 * tex);
-      vec3 c = mix(vec3(0.56, 0.61, 0.70), vec3(1.0, 0.99, 0.965), smoothstep(0.12, 0.82, lit));
+      vec3 sh = mix(vec3(0.56, 0.61, 0.70), vec3(0.80, 0.83, 0.88), shade);
+      vec3 c = mix(sh, vec3(1.0, 0.99, 0.965), smoothstep(0.12, 0.82, lit));
       c = mix(c, c * vec3(0.80, 0.68, 0.53), dust);
       c += vec3(1.0, 0.52, 0.16) * glow * 0.3 * (0.6 + 0.6 * tex);
       return mix(c, hazeAirColor(vRay, uHazeSunDir), vHaze);
-    }`;
+    }
+    vec3 smokeColor(vec3 n, float tex, float glow, float dust) { return smokeColorS(n, tex, glow, dust, 0.0); }`;
 
   class SolidPlumeManager {
     constructor(engine, haze) {
@@ -201,7 +205,8 @@
           a *= smoothstep(iP.x * 1.2, iP.x * 4.5, behind + age * 12.0);
           float solidK = mix(1.0, 0.45, smoothstep(18.0, 32.0, km)) * (1.0 - smoothstep(32.0, 45.0, km));
           // У жидкостных дым густой только в первые километры, выше полупрозрачный, за 35 км — едва заметная дымка
-          float liquidK = mix(1.0, 0.42, smoothstep(1.5, 9.0, km)) * mix(1.0, 0.30, smoothstep(14.0, 38.0, km)) * (1.0 - smoothstep(60.0, 90.0, km));
+          // Без провала у горизонта: плотность снижается плавно и неглубоко (было ×0,42 уже к 9 км)
+          float liquidK = mix(1.0, 0.7, smoothstep(2.0, 14.0, km)) * mix(1.0, 0.45, smoothstep(14.0, 38.0, km)) * (1.0 - smoothstep(60.0, 90.0, km));
           a *= mix(solidK, liquidK, liquid);
           if (iP.z < 0.0) a *= 1.0 - smoothstep(80.0, 125.0, dist);
           float r = mix(iP.x, iP.y, 1.0 - exp(-max(age, 0.0) / 5.0)) * (1.0 + 0.9 * liquid * (1.0 - smoothstep(0.1, 1.6, km))) * (1.0 + mix(1.4, 4.5, liquid) * smoothstep(16.0, mix(45.0, 70.0, liquid), km)) * (1.0 + 0.4 * t) * ${M};
@@ -227,15 +232,17 @@
           float v = vS.y;
           vec2 q = vec2(vS.x / (vS.z * 4.6), v * 0.2);
           float n = texture2D(uNoise, q).r * 0.55 + texture2D(uNoise, q * 3.1 + 0.37).r * 0.45;
-          float edge = 1.0 - abs(v) - vRag * 1.05 * (1.0 - n);
-          // Широкий мягкий край с шумом: вблизи лента не режет небо прямой линией
-          float a = vA * smoothstep(0.0, 0.85, edge + 0.25 * (n - 0.5)) * mix(1.0, 0.62 + 0.62 * n, min(1.0, vRag * 1.6));
+          // Рваный только край: шум сдвигает кромку не дальше 40% полуширины, сердцевина остаётся сплошной —
+          // раньше шум (×1,05) пробивал ленту насквозь и она распадалась на комки с просветами
+          float edge = 1.0 - abs(v) - vRag * 0.4 * (1.0 - n);
+          // Широкий мягкий край с шумом: вблизи лента не режет небо прямой линией; плотность «дышит» ±20%, без дыр
+          float a = vA * smoothstep(0.0, 0.85, edge + 0.2 * (n - 0.5)) * mix(1.0, 0.8 + 0.4 * n, min(1.0, vRag * 1.6));
           // У трубы лента проявляется по пути (~20 м, рваный край): прямого торца и угла над ПУ нет
           a *= smoothstep(2.0, 24.0, vS.x + 14.0 * (n - 0.5));
           if (a < 0.008) discard;
           vec3 nrm = normalize(vSide + vView * sqrt(max(0.0, 1.0 - v * v)) + (n - 0.5) * vec3(0.8, 1.9, 0.6));
           a = min(a, 0.96);
-          gl_FragColor = vec4(smokeColor(nrm, n, vS.w, 0.0) * a, a);
+          gl_FragColor = vec4(smokeColorS(nrm, n, vS.w, 0.0, 1.0) * a, a);
         }`,
         [13.9, 23]
       );
@@ -274,7 +281,7 @@
         // 16 — плоское пятно, лежащее на земле (закрывает поверхность, прямой линии среза не бывает)
         attribute vec4 iG; // высота земли под клубом, 1 — гасить у земли, время подсветки факелом (с)
         uniform float uH;
-        varying vec2 vQ; varying vec4 vR; varying vec3 vX, vY, vZ; varying float vGlow, vDust, vHot, vGY, vGH, vGOn, vLie;
+        varying vec2 vQ; varying vec4 vR; varying vec3 vX, vY, vZ; varying float vGlow, vDust, vHot, vGY, vGH, vGOn, vLie, vShade;
         void main() {
           float age = uClock - iA.w, t = age / iV.w;
           if (t < 0.0 || t >= 1.0) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }
@@ -309,6 +316,7 @@
           vR = vec4(position.xy, seed, a);
           vDust = dust;
           vLie = lie;
+          vShade = 1.0 - uOnePass; // клубы следа в полёте — светлая тень; стартовые облака у земли — прежний цвет
           vGlow = 0.5 * exp(-age / 0.1) * (1.0 - vDust);
           vHot = hot * exp(-age / max(iG.z, 0.2)); // подсветка факелом снизу, время — по классу ПУ
           vec3 off = (vX * position.x + vY * position.y) * r;
@@ -337,7 +345,7 @@
         }`,
         `${this.haze.GLSL}
         ${FRAG}
-        varying vec2 vQ; varying vec4 vR; varying vec3 vX, vY, vZ; varying float vGlow, vDust, vHot, vGY, vGH, vGOn, vLie;
+        varying vec2 vQ; varying vec4 vR; varying vec3 vX, vY, vZ; varying float vGlow, vDust, vHot, vGY, vGH, vGOn, vLie, vShade;
         void main() {
           #include <logdepthbuf_fragment>
           float d = length(vR.xy);
@@ -350,7 +358,7 @@
           // Нормаль ближе к «вверх» и к краю клуба: центр не темнеет против Солнца (без «бубликов»)
           vec3 nrm = normalize(vX * vR.x * 0.7 + vY * vR.y * 0.7 + vZ * 0.35 * sqrt(1.0 - d * d) + vec3(0.0, 0.55, 0.0) + (n - 0.5) * vec3(0.5, 1.1, 0.4));
           float glow = vGlow + vHot * (0.55 - 0.45 * vR.y) * (0.7 + 0.6 * n); // снизу теплее
-          vec3 col = smokeColor(nrm, n, glow, vDust);
+          vec3 col = smokeColorS(nrm, n, glow, vDust, vShade);
           if (vLie > 0.5) {
             // Пятно на земле: не белая «лужа», а тёплый пыльно-серо-охристый слой, рваный по шуму; отсвет факела сильнее
             a *= 0.6 + 0.55 * n;
@@ -966,11 +974,13 @@
       const K = st.K;
       // Клубы только у самой площадки (стык с валом), шаг не больше радиуса — без «бус» по трассе; дальше одна лента
       if ((was.s || 0) > (K.puffMaxM || 60)) return;
-      const gap = Math.min(K.gap * thin, K.r0 * 0.9) * M;
+      // Шаг по длине дуги — треть радиуса ядра клуба (непрозрачная середина ~60% квада): клубы перекрываются
+      // в 3+ слоя и сливаются в столб, а не в цепочку «бус»
+      const gap = Math.min(K.gap * thin, K.r0 * 0.33) * M;
       st.gap += L * end;
       let n = Math.floor(st.gap / gap);
       st.gap -= n * gap;
-      n = Math.min(n, 60);
+      n = Math.min(n, 240);
       const v = this._t;
       for (let i = 0; i < n; i++) {
         const c = this._curve(was, now, L, ((i + Math.random()) / n) * end, dt);
@@ -978,7 +988,10 @@
         v.x -= c.dx * 9 * M;
         v.y -= c.dy * 9 * M;
         v.z -= c.dz * 9 * M;
-        this._puff(this._p.set(c.x, c.y, c.z), v, c.t, st.life * rnd(0.55, 0.9), K.r0 * rnd(0.8, 1.2), K.r1 * rnd(0.8, 1.25), 0.62 * K.alpha, 0);
+        // Лёгкий боковой разброс и разный размер — столб неровный и турбулентный; плотность на клуб ниже, т.к. их втрое больше
+        const j = K.r0 * 0.35 * M;
+        this._p.set(c.x + rnd(-j, j), c.y + rnd(-j, j), c.z + rnd(-j, j));
+        this._puff(this._p, v, c.t, st.life * rnd(0.55, 0.9), K.r0 * rnd(0.7, 1.3), K.r1 * rnd(0.7, 1.35), 0.4 * K.alpha, 0);
       }
     }
 

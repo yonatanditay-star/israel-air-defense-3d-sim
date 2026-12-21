@@ -170,6 +170,18 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
     mat.customProgramCacheKey = () => 'dome_haze';
     return mat;
   }
+  // Рисунок облаков — один на всех высотах камеры: крупное очертание берётся из того же поля, что расставляет облачка
+  // (только плавная часть, без мелочи, иначе изгиб поля закручивал её в завитки), а края и рельеф лепят клубы
+  // всё меньшего размера. Мелкие издалека сливаются сами, вблизи проступают: детали добавляются, форма не меняется
+  const CLOUD_PATTERN_GLSL = `
+  float cloudBody(vec2 cp) {
+    vec4 w = texture2DLodEXT(uWeather, (cp - uRect.xy) / uRect.zw, 0.0);
+    vec2 q = cp + (w.zw - 0.5) * 46.0;
+    q += (texture2DLodEXT(uNoise, q / 34.0 + 0.21, 1.0).rg - vec2(0.48, 0.42)) * 7.0;
+    float ar = texture2DLodEXT(uNoise, vec2(0.82 * q.x + 0.57 * q.y, (0.82 * q.y - 0.57 * q.x) * 1.75) / 86.0, 2.0).r;
+    vec2 b = texture2DLodEXT(uNoise, (mat2(0.788, 0.616, -0.616, 0.788) * q + 11.3) / 23.0, 2.5).rg;
+    return mix(ar * 0.62 + b.r * 0.38, ar * 0.42 + b.r * 0.20 + b.g * 0.38, w.y) - (1.02 - w.x * 0.86) + uBias;
+  }`;
   // Море: отражение неба по Френелю, широкий блик солнца, рябь и голубая вуаль воздуха при взгляде с орбиты
   const SEA_FRAGMENT = `
   if (gSea > 0.01) {
@@ -1283,8 +1295,8 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
             vUv = vec2((mod(idx, 4.0) + uv0.x) * 0.25, 1.0 - (floor(idx * 0.25) + 1.0 - uv0.y) * 0.25);
             // Сверху видны освещённые вершины: облака белые, без серых теней (как на снимках с орбиты)
             vTint = mix(mix(aB.w, 1.0, above * 0.7), 1.0, cirrus);
-            // Вблизи у облачного слоя виден рельеф, издалека он ровный белый
-            vAbove = above * mix(0.25, 1.0, smoothstep(15.0, 90.0, dist));
+            // Рельеф слоя одинаков на любом расстоянии
+            vAbove = above * 0.6;
             // Дымка — тот же воздух, что и над землёй: толщина по лучу от камеры до облака с учётом высот,
             // у горизонта облака растворяются в белёсой пелене. От поворота камеры и зума не скачет
             float dKm = dist * 4.0;
@@ -1307,7 +1319,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
             // Перистый слой (12–16 км) с близкой высоты виден почти с ребра: волокна сжимались в прямую светлую черту
             // во весь экран. Гасим по углу луча в каждой точке; далеко над слоем такой черты нет, там он виден до горизонта
             vGraze = vec4(wp - cameraPosition, cirrus);
-            vTop = vec4(aA.y, uWind, smoothstep(0.40, 0.85, toCam.y / dist) * smoothstep(10.0, 45.0, dist) * (1.0 - cirrus), (dot(right, uHazeSunDir) * position.x * 1.1 + dot(up, uHazeSunDir) * position.y * 1.5) * (1.0 - cirrus));
+            vTop = vec4(aA.y, uWind, smoothstep(0.10, 0.40, toCam.y / dist) * (1.0 - cirrus), (dot(right, uHazeSunDir) * position.x * 1.1 + dot(up, uHazeSunDir) * position.y * 1.5) * (1.0 - cirrus));
             float flat1 = 1.0 - smoothstep(2.5, 9.0, abs(cameraPosition.y - 3.5));
             vGrazeLim = mix(vec2(0.012, 0.06), vec2(0.10, 0.32), flat1);
             gl_Position = projectionMatrix * viewMatrix * vec4(wp, 1.0);
@@ -1334,6 +1346,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
           ${HAZE_COLOR_GLSL}
           #include <common>
           #include <logdepthbuf_pars_fragment>
+          ${CLOUD_PATTERN_GLSL}
           void main() {
             vec4 tex = texture2D(uMap, vUv, vSoft); // мелкие рисунки берём на ступень мягче
             // Плотнее в теле облака, мягкий край остаётся: полупрозрачная белизна над тёмным морем выглядела серой
@@ -1343,21 +1356,17 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
             float ridge = 0.0;
             if (vTop.z > 0.01) {
               vec2 cp = cameraPosition.xz + vGraze.xz * ((vTop.x - cameraPosition.y) / min(vGraze.y, -1e-3)) - vec2(vTop.y, 0.0);
-              // Само поле облачности (та же формула, что расставляет облачка) плюс мелкие клубы и прожилки
-              vec4 w = texture2D(uWeather, (cp - uRect.xy) / uRect.zw);
-              vec2 q = cp + (w.zw - 0.5) * 46.0;
-              q += (texture2D(uNoise, q / 34.0 + 0.21).rg - vec2(0.48, 0.42)) * 7.0;
-              vec4 a = texture2D(uNoise, vec2(0.82 * q.x + 0.57 * q.y, (0.82 * q.y - 0.57 * q.x) * 1.75) / 86.0);
-              vec4 b = texture2D(uNoise, (mat2(0.788, 0.616, -0.616, 0.788) * q + 11.3) / 23.0);
-              vec4 n1 = texture2D(uNoise, (q + 4.7) / 9.7);
-              vec4 n2 = texture2D(uNoise, vec2(0.82 * q.x + 0.57 * q.y, (0.82 * q.y - 0.57 * q.x) * 1.5) / 4.3 + 0.4);
-              vec4 n3 = texture2D(uNoise, q.yx / 1.7);
-              float body = mix(a.r * 0.62 + b.r * 0.38, a.r * 0.42 + b.r * 0.20 + b.g * 0.38, w.y) + (n1.r - 0.5) * 0.42 - (1.02 - w.x * 0.86) + uBias;
-              body += (n1.g - 0.42) * 0.16 + (n2.g - 0.42) * 0.22 + (n3.r - 0.48) * 0.12;
-              // Переход между видами — не полупрозрачное наложение: рисунок постепенно «выедает» облачка с краёв
-              float s = smoothstep(-0.02, 0.13, body + (1.0 - vTop.z) * 0.5);
+              vec4 n1 = texture2D(uNoise, (cp + 4.7) / 9.7);
+              vec4 n2 = texture2D(uNoise, cp / 3.7 + 0.4);
+              vec4 n3 = texture2D(uNoise, cp / 1.33 + 0.17);
+              vec4 n4 = texture2D(uNoise, cp / 0.47 + 0.63);
+              float body = cloudBody(cp);
+              float puffs = (n1.r - 0.5) * 0.30 + (n1.g - 0.42) * 0.20 + (n2.g - 0.42) * 0.20 + (n3.g - 0.42) * 0.13 + (n4.g - 0.42) * 0.07;
+              body += puffs;
+              float s = smoothstep(-0.03, 0.15, body + (1.0 - vTop.z) * (1.0 - vTop.z) * 0.8 + (1.0 - vTop.z) * 0.12);
               ta = mix(ta, smoothstep(0.02, 0.45, sqrt(tex.a)), vTop.z) * s * (0.55 + 0.45 * s);
-              ridge = ((b.b - 0.5) * 0.5 + (n1.b - 0.5) * 1.1 + (n2.b - 0.5) * 1.0 + (n3.b - 0.5) * 0.5 - 0.10 * (1.0 - smoothstep(0.05, 0.4, body))) * vTop.z;
+              // Объём: склоны клубов к солнцу светлые, обратные в тени, у тонких краёв тень слабее
+              ridge = ((n1.b - 0.5) * 1.5 + (n2.b - 0.5) * 1.5 + (n3.b - 0.5) * 1.05 + (n4.b - 0.5) * 0.7 + puffs * 0.8 - 0.10) * smoothstep(-0.02, 0.22, body) * vTop.z;
             }
             float alpha = min(1.0, ta * vAlpha * (1.3 + 0.35 * vTop.z));
             if (vGraze.w > 0.5) alpha *= smoothstep(vGrazeLim.x, vGrazeLim.y, abs(vGraze.y) / length(vGraze.xyz));
@@ -1373,7 +1382,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
             // Облака белые: тень в основании только лёгкая, для объёма, без серых масс
             L = 0.45 + 0.55 * mix(L, 1.0, vAbove * 0.6) * mix(0.9, 1.0, vTint);
             // Сторона к солнцу светлее, обратная — прохладная серо-голубая; сверху то же делают гребни массива
-            L += uSelfShade * (vTop.w * 0.42 * (1.0 - 0.7 * vTop.z) + ridge * 0.95 - 0.16 * vTop.z);
+            L += uSelfShade * (vTop.w * 0.42 * (1.0 - 0.7 * vTop.z) + ridge * 1.25 - 0.16 * vTop.z);
             vec3 col = mix(vec3(0.74, 0.80, 0.90), vec3(1.0, 0.99, 0.96), smoothstep(0.42, 0.98, L));
             col = mix(col, hazeAirColor(vRay, uHazeSunDir), vHaze);
             gl_FragColor = vec4(col * alpha, alpha);
@@ -1679,6 +1688,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
           ${HAZE_COLOR_GLSL}
           #include <common>
           #include <logdepthbuf_pars_fragment>
+          ${CLOUD_PATTERN_GLSL}
           void main() {
             #include <logdepthbuf_fragment>
             vec3 rd = normalize(vPos - cameraPosition);
@@ -1687,14 +1697,8 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
             vec2 g = cameraPosition.xz - rd.xz * cameraPosition.y / rd.y - vec2(uWind, 0.0);
             float high = clamp((texture2D(uNoise, g / 260.0 + vec2(0.37, 0.11)).r - 0.25) * 2.0, 0.0, 1.0);
             g += uSunShift * mix(0.75, 1.75, high);
-            vec4 w = texture2D(uWeather, (g - uRect.xy) / uRect.zw);
-            if (1.02 - w.x * 0.86 - uBias > 0.93) discard;
-            vec2 q = g + (w.zw - 0.5) * 46.0;
-            q += (texture2D(uNoise, q / 34.0 + 0.21).rg - vec2(0.48, 0.42)) * 7.0;
-            vec4 a = texture2D(uNoise, vec2(0.82 * q.x + 0.57 * q.y, (0.82 * q.y - 0.57 * q.x) * 1.75) / 86.0);
-            vec4 b = texture2D(uNoise, (mat2(0.788, 0.616, -0.616, 0.788) * q + 11.3) / 23.0);
-            float c = texture2D(uNoise, (q + 4.7) / 9.7).r;
-            float body = mix(a.r * 0.62 + b.r * 0.38, a.r * 0.42 + b.r * 0.20 + b.g * 0.38, w.y) + (c - 0.5) * 0.42 - (1.02 - w.x * 0.86) + uBias;
+            vec4 c1 = texture2D(uNoise, (g + 4.7) / 9.7);
+            float body = cloudBody(g) + (c1.r - 0.5) * 0.30 + (c1.g - 0.42) * 0.20 + (texture2D(uNoise, g / 3.7 + 0.4).g - 0.42) * 0.20;
             float s = smoothstep(0.075, 0.21, body) * uOpacity;
             // Вдали тень тонет в воздухе вместе с землёй
             float camKm = max(cameraPosition.y, 0.0) * 4.0;

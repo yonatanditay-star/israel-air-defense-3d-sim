@@ -111,7 +111,10 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
   // скачок ровно на шве и сходит на нет вдали от него. Поле одно на все зумы, поэтому цвет не прыгает при смене
   // уровня детализации. Покрытие в глобальных пикселях Z7: x 19326–21276, y 12576–14176 (≈ 32–46° в. д., 23–37° с. ш.).
   const SEAM_RECT = { x0: 71 * 256 + 1150, y0: 46 * 256 + 800, w: 1950, h: 1600, z: 7, range: 0.6 };
-  const SEAM_UNIFORMS = { uSeamTex: { value: null } };
+  const SEAM_UNIFORMS = { uSeamTex: { value: null }, uBorderTex: { value: null } };
+  // Сезонный шов Голаны/Иордания — Сирия (зимняя зелень против летней бурой земли): поле с шагом Z9 точно по
+  // линии стыка, tools/border_correction.py. Координаты — те же глобальные пиксели Z7
+  const BORDER_RECT = { x0: 19526, y0: 13076, w: 360, h: 320, range: 0.7 };
   let seamTexRequested = false;
   function ensureSeamTexture() {
     if (seamTexRequested) return;
@@ -125,6 +128,15 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       tex.needsUpdate = true;
       SEAM_UNIFORMS.uSeamTex.value = tex;
     });
+    new THREE.TextureLoader().load('tiles/eox-border-correction.png', (tex) => {
+      tex.flipY = false;
+      tex.generateMipmaps = false;
+      tex.minFilter = THREE.LinearFilter;
+      tex.magFilter = THREE.LinearFilter;
+      tex.wrapS = tex.wrapT = THREE.ClampToEdgeWrapping;
+      tex.needsUpdate = true;
+      SEAM_UNIFORMS.uBorderTex.value = tex;
+    });
   }
   const SEAM_FRAGMENT = `
           #ifdef USE_MAP
@@ -135,6 +147,18 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
               float seamLand = 1.0 - smoothstep(0.03, 0.08, diffuseColor.b - diffuseColor.r);
               vec3 seamFixed = (diffuseColor.rgb + 0.03) * exp(seamC) - 0.03;
               diffuseColor.rgb = mix(diffuseColor.rgb, clamp(seamFixed, 0.0, 1.0), seamLand);
+            }
+          }
+          if (uBorderReady > 0.5) {
+            vec2 brUv = (uSeamTile.xy + vec2(vUv.x, 1.0 - vUv.y) * uSeamTile.z - vec2(${BORDER_RECT.x0.toFixed(1)}, ${BORDER_RECT.y0.toFixed(1)})) / vec2(${BORDER_RECT.w.toFixed(1)}, ${BORDER_RECT.h.toFixed(1)});
+            if (brUv.x > 0.0 && brUv.x < 1.0 && brUv.y > 0.0 && brUv.y < 1.0) {
+              vec3 brC = (texture2D(uBorderTex, brUv).rgb - 128.0 / 255.0) * (255.0 / 127.0 * ${BORDER_RECT.range.toFixed(2)});
+              // Потепление нужно только зелени; уже бурая земля (юг Ливана, поля, сёла) иначе розовела бы
+              float brGreen = smoothstep(-0.03, 0.02, diffuseColor.g - diffuseColor.r);
+              brC *= mix(1.0, mix(0.08, 1.0, brGreen), smoothstep(0.0, 0.05, brC.r - brC.g));
+              float brLand = 1.0 - smoothstep(0.03, 0.08, diffuseColor.b - diffuseColor.r);
+              vec3 brFixed = (diffuseColor.rgb + 0.03) * exp(brC) - 0.03;
+              diffuseColor.rgb = mix(diffuseColor.rgb, clamp(brFixed, 0.0, 1.0), brLand);
             }
           }
           #endif`;
@@ -168,7 +192,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
               float lum = dot(c, vec3(0.30, 0.59, 0.11));
               float green = smoothstep(-0.005, 0.035, c.g - c.r) * step(c.b, c.g + 0.01);
               float orange = smoothstep(0.08, 0.22, c.r - c.b) * smoothstep(1.05, 1.35, c.r / max(c.g, 1e-3));
-              float k = 1.0 - green * min(0.6, 0.30 * hLev + 0.38 * hGol) - orange * min(0.45, 0.22 * hLev + 0.40 * hNaf);
+              float k = 1.0 - green * min(0.6, 0.30 * hLev + 0.18 * hGol) - orange * min(0.45, 0.22 * hLev + 0.40 * hNaf);
               c = vec3(lum) + (c - vec3(lum)) * k;
               // Остаток зелени на Голанах — в сторону оливково-бурого соседних плато, чуть светлее
               c = mix(c, c * vec3(1.10, 1.02, 0.94), green * hGol * 0.6);
@@ -204,10 +228,12 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       if (seamOn) {
         shader.uniforms.uSeamTex = SEAM_UNIFORMS.uSeamTex;
         shader.uniforms.uSeamTile = mat.__seamTile;
+        shader.uniforms.uBorderTex = SEAM_UNIFORMS.uBorderTex;
+        shader.uniforms.uBorderReady = { get value() { return SEAM_UNIFORMS.uBorderTex.value ? 1 : 0; } };
         shader.uniforms.uSeamRect = { value: new THREE.Vector4(SEAM_RECT.x0, SEAM_RECT.y0, SEAM_RECT.w, SEAM_RECT.h) };
         shader.uniforms.uSeamReady = { get value() { return SEAM_UNIFORMS.uSeamTex.value ? 1 : 0; } };
         shader.fragmentShader = shader.fragmentShader
-          .replace('#include <common>', '#include <common>\nuniform sampler2D uSeamTex;\nuniform vec3 uSeamTile;\nuniform vec4 uSeamRect;\nuniform float uSeamReady;')
+          .replace('#include <common>', '#include <common>\nuniform sampler2D uSeamTex;\nuniform vec3 uSeamTile;\nuniform vec4 uSeamRect;\nuniform float uSeamReady;\nuniform sampler2D uBorderTex;\nuniform float uBorderReady;')
           .replace('#include <map_fragment>', '#include <map_fragment>' + SEAM_FRAGMENT);
       }
       shader.vertexShader = shader.vertexShader

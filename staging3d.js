@@ -213,6 +213,15 @@
       this.boosters.push(b);
 
       this._sepFlash(pos, b.vel, back, simDt);
+      this._halo(threat.mesh, src, pos, back, b);
+    }
+
+    // Газовое гало в разреженном воздухе (_spawnVacuumHalo в engine3d.js, само отсекает высоты ниже 30 км). Только картинка
+    _halo(mesh, part, pos, back, body) {
+      const e = this.e;
+      // Модель перехватчика здесь ещё стоит там, где была в прошлом кадре: берём от неё только сдвиг до стыка
+      const at = e._getSeparationPlanePoint(mesh, part, mesh.position, new THREE.Vector3()).sub(mesh.position).add(pos);
+      e._spawnVacuumHalo(at, back.clone().negate(), pos.y / this.km, part, body);
     }
 
     _sepFlash(pos, vel, back, simDt) {
@@ -330,6 +339,7 @@
       if (s.shellsOnly) return;
       this._sepFlash(ic.pos, vel, back, 0); // перехватчик в этом кадре уже сдвинулся
       if (s.ring) this._ring(ic.pos, vel, back);
+      this._halo(mesh, Object.values(s.parts)[0], ic.pos, back, s.stages[0]);
     }
     // Запуск следующей ступени: вспышка, искры и удар струи, который подталкивает пустую ступень
     _ignition(s) {

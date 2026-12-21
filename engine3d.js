@@ -31,8 +31,11 @@
     veilWeight: 1.3, // вуаль учитывается не дальше 1,3× текущей оболочки (видимая плотная часть, а не край 26-км дымки)
     impactHoldSimSec: 0.35, // первые секунды симуляции после удара — почти на месте, отъезд набирает ход плавно
     centerShift: 0.3, // сдвиг центра кадра по импульсу, доля текущего разлёта обломков
-    growthFrac: 0.85, // отъезд идёт, пока оболочка не прожила эту долю жизни; затем плавная остановка и выход из замедления
-    timeScale: 0.5 // темп симуляции во время отъезда (гало растёт 6–8 с симуляции ≈ 12–16 с на экране)
+    growthFrac: 0.92, // сцена идёт, пока оболочка не прожила эту долю жизни (почти погасла); затем плавный выход
+    sceneRealSec: 5.5, // длина сцены от удара до затухания по часам (цель 4–7 с): темп = жизнь оболочки / эта длина
+    minTimeScale: 0.4, // темп в сцене не медленнее / не быстрее этих границ
+    maxTimeScale: 1.6,
+    exitSec: 0.7 // реальные секунды торможения камеры и плавного возврата темпа к обычному
   };
 
   // Управление камерой: дефолты (пользовательские множители и инверсия сохраняются в localStorage[storageKey])
@@ -3266,6 +3269,11 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
         dl.userAim = false;
         dl.ending = false;
         dl.on = true;
+        // Темп сцены подбирается так, чтобы гало от удара до затухания заняло ~sceneRealSec по часам
+        const D0 = EXO_DOLLY_CONFIG;
+        dl.rampT = 0;
+        dl.scale = 0.32;
+        dl.scale0 = Math.max(D0.minTimeScale, Math.min(D0.maxTimeScale, (h.p.shellLife * D0.growthFrac) / Math.max(1, D0.sceneRealSec - D0.exitSec)));
         dl.center.copy(pos);
         // Чуть сверху и наискось — за гало виден голубой лимб, а не только чёрный космос
         this.slowMoPitch = 0.14;
@@ -8910,7 +8918,16 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       if (!dl.ending && h.age < h.p.shellLife * D.growthFrac) this.slowMoHoldTimer = Math.max(this.slowMoHoldTimer, 0.5);
       else if (!dl.ending) {
         dl.ending = true;
-        this.slowMoHoldTimer = Math.min(this.slowMoHoldTimer, 0.8);
+        this.slowMoHoldTimer = D.exitSec;
+      }
+      // Вход: темп плавно (smoothstep, 0,5 с по часам) переходит от замедления удара (0,32×) к темпу сцены
+      if (this.timeScale !== 0) dl.rampT = Math.min(1, dl.rampT + Math.min(dt, 0.05) / 0.5);
+      const qi = dl.rampT * dl.rampT * (3 - 2 * dl.rampT);
+      if (!dl.ending) dl.scale = 0.32 + (dl.scale0 - 0.32) * qi;
+      // Выход: темп плавно (smoothstep по оставшемуся времени) возвращается к обычному 1×, без рывка
+      if (dl.ending) {
+        const q = 1 - Math.max(0, Math.min(1, this.slowMoHoldTimer / D.exitSec));
+        dl.scale = dl.scale0 + (1 - dl.scale0) * q * q * (3 - 2 * q);
       }
       if (dl.ending && this.slowMoHoldTimer < 0.03) {
         this._endExoDolly(false);
@@ -13147,7 +13164,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
               cinematicMid = dl.center;
               cinematicDist = null;
               if (dl.userAim) cinematicYaw = null;
-              cinematicScale = EXO_DOLLY_CONFIG.timeScale;
+              cinematicScale = dl.scale;
               this._stepExoDolly(dt);
             }
           }

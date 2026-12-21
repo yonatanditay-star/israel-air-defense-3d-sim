@@ -485,8 +485,8 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
     strength: [0, 0.45, 0.75, 1.0, 1.0], // общая видимость слоя по высоте
     // Старые клубы дыма и оранжевый шар в _spawnExplosionFX гаснут с высотой: 1 → 0 между этими высотами
     oldFxFadeKm: [28, 80],
-    shell: { initialRadiusKm: 0.05, peakOpacity: 0.34, expandPow: 2.2, thinning: 2.2, mist: 0.36 },
-    veil: { initialRadiusKm: 0.12, peakOpacity: 0.18, expandPow: 1.8, thinning: 1.6, mist: 0, stretchMax: 1.22 },
+    shell: { initialRadiusKm: 0.05, peakOpacity: 0.36, expandPow: 2.2, thinning: 2.0, mist: 0.46 },
+    veil: { initialRadiusKm: 0.12, peakOpacity: 0.32, expandPow: 1.8, thinning: 1.4, mist: 0, stretchMax: 1.22 },
     coreFlash: { peakSec: 0.08, fadeSec: 0.45, radiusKm: 0.5, radiusHighKm: 0.8 },
     debris: {
       count: 100, // на одно космическое событие (выше ~60 км, плавно)
@@ -499,7 +499,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
     },
     dayOpacityMul: 0.5, // над яркой дневной Землёй / низкая камера (аддитивный газ приглушается)
     brightnessScale: 1.0, // общая подстройка яркости
-    sunGlowStrength: 0.6, // тёплый опаловый оттенок со стороны Солнца
+    sunGlowStrength: 0.8, // тёплый опаловый оттенок со стороны Солнца
     renderOrder: 21
   };
 
@@ -2936,24 +2936,33 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
           // Мягкий шум и радиальные волокна — только яркость в узком диапазоне, дыр нет
           vec3 q = vL * 1.3 + vec3(uSeed, uSeed * 0.37, uSeed * 0.71);
           float softFbm = 0.5 * (tex(q.xy + uT * 0.05) + tex(q.yz * 1.7 + 0.31));
-          float streaks = tex(vec2(atan(vL.z, vL.x) * 1.6, vL.y * 1.2) + vec2(uSeed * 0.11, -uT * 0.3));
-          float cloudMod = mix(0.72, 1.0, softFbm) * mix(0.82, 1.0, streaks);
+          // Радиальные волокна от центра к краю (угол вокруг луча зрения) и мягкие концентрические переливы
+          vec3 tg = normalize(n - v * dot(n, v) + vec3(1e-4));
+          vec3 bx = normalize(cross(v, vec3(0.0, 1.0, 0.07)));
+          float ang = atan(dot(tg, cross(v, bx)), dot(tg, bx));
+          vec2 cs = vec2(cos(ang), sin(ang)); // без шва по углу
+          float radialStreaks = 0.6 * tex(cs * 0.55 * (1.0 + 0.6 * ndv) + uSeed * 0.13 - uT * 0.04) + 0.4 * tex(cs * 1.1 * (1.0 + ndv) - uSeed * 0.07);
+          float conc = 0.88 + 0.12 * sin(ndv * 16.0 + uSeed + uT * 2.5);
+          float cloudMod = mix(0.72, 1.0, softFbm) * mix(0.74, 1.0, radialStreaks) * conc;
           float prof;
           if (uVeil > 0.5) {
             // Вуаль: плотность к середине, у края сферы ровно 0
-            prof = pow(ndv, 2.2);
+            prof = pow(ndv, 2.5);
           } else {
             // Оболочка: светящийся пик внутри силуэта (ndv ≈ 0.42), край обнулён задолго до кромки, центр заполнен
-            float edgeFade = smoothstep(0.0, 0.48, ndv);
-            float ringGlow = pow(clamp(1.0 - abs(ndv - 0.42) / 0.58, 0.0, 1.0), 2.0);
-            float centerFill = uMist * pow(ndv, 1.2);
+            // Пик глубже внутри силуэта (ndv ≈ 0.55), спад к краю шире: у кромки сферы с запасом 0
+            float edgeFade = smoothstep(0.0, 0.62, ndv);
+            float ringGlow = pow(clamp(1.0 - abs(ndv - 0.55) / 0.5, 0.0, 1.0), 2.0);
+            float centerFill = uMist * pow(ndv, 1.2) * (1.0 - 0.35 * uT); // светящийся пар внутри держится дольше
             prof = edgeFade * (0.65 * ringGlow + centerFill);
           }
           // Молочно-белый / серебристо-голубой, со стороны Солнца мягкий тёплый опаловый отлив; тень не уходит в чёрное
-          float lit = smoothstep(-0.2, 0.9, dot(n, uSunDir));
-          vec3 cool = uVeil > 0.5 ? vec3(0.74, 0.84, 1.0) : vec3(0.84, 0.9, 1.0);
-          vec3 warm = mix(cool, vec3(1.0, 0.93, 0.84), uSunGlow);
-          vec3 col = mix(cool, warm, lit * 0.7);
+          // Плотнее в сторону суммарного импульса (локальная ось Y группы), туда же летят обломки
+          prof *= 1.0 + 0.3 * vL.y;
+          float lit = smoothstep(-0.3, 0.85, dot(n, uSunDir));
+          vec3 cool = uVeil > 0.5 ? vec3(0.70, 0.81, 1.0) : vec3(0.80, 0.88, 1.0);
+          vec3 warm = mix(cool, vec3(1.0, 0.91, 0.78), uSunGlow);
+          vec3 col = mix(cool, warm, lit);
           // Днём над яркой Землёй — приглушено, чтобы аддитивный газ не стал глухим белым кругом
           float a = prof * cloudMod * uOpacity * uBrightness * mix(uDay, 1.0, uNight);
           if (a < 0.002) discard;
@@ -3225,7 +3234,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       };
       for (const h of this.activeExo) {
         const P = h.p;
-        layer(h.shell, h.shellU, cfg.shell, P.shellMax, P.shellLife, h.age, 1, P);
+        layer(h.shell, h.shellU, cfg.shell, P.shellMax, P.shellLife, h.age, 1 + (P.stretch - 1) * 0.5, P);
         layer(h.veil, h.veilU, cfg.veil, P.veilMax, P.veilLife, h.age, P.stretch, P);
         const C = cfg.coreFlash;
         const rise = Math.min(1, h.age / C.peakSec);

@@ -35,8 +35,8 @@
     'a2-1': { z: -0.9, tail: -2.3, beta: 900, smokeSec: 4.5 },
     'a3-1': { z: -1.1, tail: -2.2, beta: 900, smokeSec: 4.5 },
     'a3-2': { z: 0.6, tail: -0.3, beta: 140, burns: true },
-    'a3-fl': { z: 1.9, beta: 30, burns: true, side: 1 },
-    'a3-fr': { z: 1.9, beta: 30, burns: true, side: -1 }
+    'a3-fl': { z: 1.8, beta: 30, burns: true, side: 1 },
+    'a3-fr': { z: 1.8, beta: 30, burns: true, side: -1 }
   };
 
   class SpentStageManager {
@@ -251,7 +251,14 @@
       this.sequences = this.sequences.filter((s) => {
         const { ic } = s;
         if (!ic.alive) return false; // перехват или самоликвидация раньше отделения: отделять уже нечего
+        if (s.shells) {
+          this._separateParts({ ic, parts: s.shells, plume: null, shellsOnly: true });
+          s.shells = null;
+          s.age = -s.hold;
+          return true;
+        }
         s.age += simDt;
+        if (s.age < 0) return true;
         const fade = clamp01(1 - s.age / 0.2);
         if (!s.done) {
           s.mats.forEach((m) => (m.mat.opacity = m.op * fade));
@@ -274,6 +281,8 @@
       const vel = this._icVel(ic, new THREE.Vector3());
       const back = new THREE.Vector3(0, 0, -1).applyQuaternion(mesh.quaternion);
       s.stages = [];
+      const push = rnd(2, 2.8) * u; // створки расходятся одинаково, как от пружин в разъёме
+      const roll = rnd(0.45, 0.75);
       for (const kind of Object.keys(s.parts)) {
         const src = s.parts[kind];
         const part = PARTS[kind];
@@ -283,7 +292,7 @@
         src.visible = false; // остаётся в иерархии перехватчика, просто не видна
         const scale = mesh.scale.x;
         const side = part.side
-          ? new THREE.Vector3(part.side, 0, 0).applyQuaternion(mesh.quaternion).multiplyScalar(rnd(5, 8) * u)
+          ? new THREE.Vector3(part.side, 0, 0).applyQuaternion(mesh.quaternion).multiplyScalar(push)
           : new THREE.Vector3(rnd(-1, 1), rnd(-1, 1), rnd(-1, 1)).cross(back).normalize().multiplyScalar(rnd(0.3, 1) * u);
         const b = {
           free: true,
@@ -292,9 +301,12 @@
           kind,
           pivot: part.z * scale,
           pos: new THREE.Vector3(0, 0, part.z * scale).applyQuaternion(mesh.quaternion).add(ic.pos),
-          vel: vel.clone().addScaledVector(back, rnd(2, 6) * u).add(side),
-          axis: new THREE.Vector3(rnd(-1, 1), rnd(-1, 1), rnd(-1, 1)).normalize(),
-          spin: rnd(0.5, 1.8),
+          vel: vel.clone().addScaledVector(back, (part.side ? rnd(0.8, 1.1) : rnd(2, 6)) * u).add(side),
+          // Створка раскрывается носом наружу и медленно вращается дальше
+          axis: part.side
+            ? new THREE.Vector3(rnd(-0.12, 0.12), part.side, rnd(-0.12, 0.12)).normalize().applyQuaternion(mesh.quaternion)
+            : new THREE.Vector3(rnd(-1, 1), rnd(-1, 1), rnd(-1, 1)).normalize(),
+          spin: part.side ? roll * rnd(0.92, 1.08) : rnd(0.5, 1.8),
           age: 0,
           fresh: false,
           heat: 0,
@@ -314,6 +326,7 @@
         if (!part.side) s.stages.push(b);
       }
       if (s.recenter) this.noses.push({ group: s.recenter.group, age: 0, z: s.recenter.z });
+      if (s.shellsOnly) return;
       this._sepFlash(ic.pos, vel, back, 0); // перехватчик в этом кадре уже сдвинулся
       if (s.ring) this._ring(ic.pos, vel, back);
     }

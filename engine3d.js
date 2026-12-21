@@ -8602,83 +8602,85 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
         stage2Plume.visible = false; // Зажигается после отделения 1-й ступени!
         stage2Group.add(stage2Plume);
 
-        // --- СБРАСЫВАЕМЫЙ ГОЛОВНОЙ ОБТЕКАТЕЛЬ (2 половинки, скрывают Kill Vehicle до выхода в космос) ---
-        const makeFairingHalf = (thetaStart) => {
+        // --- СБРАСЫВАЕМЫЙ ГОЛОВНОЙ ОБТЕКАТЕЛЬ (2 тонкие створки-скорлупы, скрывают боевой блок до выхода в космос) ---
+        const shellIn = new THREE.MeshStandardMaterial({ color: 0xb9bec6, metalness: 0.1, roughness: 0.75, transparent: true, opacity: 1, side: THREE.DoubleSide });
+        const FZ = 1.36; // стык со 2-й ступенью
+        const FL = 1.16;
+        const ogive = (scale) => {
+          const pts = [];
+          for (let k = 0; k <= 22; k++) {
+            const u = k / 22;
+            const w = Math.max(0, (u - 0.22) / 0.78);
+            pts.push(new THREE.Vector2(Math.max(0.0004, 0.166 * scale * Math.pow(1 - Math.pow(w, 1.75), 0.9)), u * FL * (scale < 1 ? 0.985 : 1)));
+          }
+          return pts;
+        };
+        const outerPts = ogive(1);
+        const innerPts = ogive(0.93);
+        const makeFairingHalf = (phi) => {
           const half = new THREE.Group();
-          const cone = new THREE.Mesh(
-            new THREE.ConeGeometry(0.168, 1.15, 16, 1, false, thetaStart, Math.PI),
-            yellowM
-          );
-          cone.rotation.x = Math.PI / 2;
-          cone.position.z = 1.94;
-          half.add(cone);
-          return half;
+          half.add(new THREE.Mesh(new THREE.LatheGeometry(outerPts, 18, phi, Math.PI), yellowM));
+          half.add(new THREE.Mesh(new THREE.LatheGeometry(innerPts, 18, phi, Math.PI), shellIn));
+          // Торцы скорлупы вдоль разъёма: видно, что стенка тонкая
+          for (const s of [1, -1]) {
+            const rim = new THREE.Shape();
+            outerPts.forEach((p, k) => (k ? rim.lineTo(s * p.x, p.y) : rim.moveTo(s * p.x, p.y)));
+            for (let k = innerPts.length - 1; k >= 0; k--) rim.lineTo(s * innerPts[k].x, innerPts[k].y);
+            const edge = new THREE.Mesh(new THREE.ShapeGeometry(rim), shellIn);
+            edge.rotation.y = Math.PI / 2;
+            half.add(edge);
+          }
+          const holder = new THREE.Group();
+          half.rotation.x = Math.PI / 2;
+          half.position.z = FZ;
+          holder.add(half);
+          return holder;
         };
         const fairingLeft = makeFairingHalf(0);
         const fairingRight = makeFairingHalf(Math.PI);
 
-        // --- 3-Я СТУПЕНЬ: EXOATMOSPHERIC KILL VEHICLE (точно по фото: открытая титановая ферма, 2 золотых сферических бака,
-        //     широкое заднее кольцо, отклоняемое сопло слева и цилиндрическая ГСН справа!) ---
+        // --- 3-Я СТУПЕНЬ: боевой блок (Kill Vehicle) — небольшой закрытый аппарат, целиком помещается под обтекателем ---
         const kvGroup = new THREE.Group();
         kvGroup.visible = false; // Скрыт под обтекателем до ~90 км!
-
-        // Широкое заднее силовое серебристо-титановое кольцо
-        const rearRing = new THREE.Mesh(new THREE.TorusGeometry(0.28, 0.032, 10, 24), silverM);
-        rearRing.position.z = -0.82;
-        kvGroup.add(rearRing);
-
-        // Отклоняемое золотистое сопло двигателя (слева на фото) + космический факел
-        const kvNozzleGroup = new THREE.Group();
-        kvNozzleGroup.position.set(0, 0, -0.45);
-        const kvBell = new THREE.Mesh(new THREE.CylinderGeometry(0.085, 0.195, 0.42, 16), goldM);
-        kvBell.rotation.x = Math.PI / 2;
-        kvBell.position.z = -0.2;
-        const kvPlume = new THREE.Mesh(
-          new THREE.ConeGeometry(0.18, 1.9, 12),
-          new THREE.MeshBasicMaterial({ color: 0x93c5fd, transparent: true, opacity: 0.78, depthWrite: false })
-        );
-        kvPlume.rotation.x = -Math.PI / 2;
-        kvPlume.position.z = -1.32;
-        const kvCore = new THREE.Mesh(
-          new THREE.ConeGeometry(0.08, 1.0, 10),
-          new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.96, depthWrite: false })
-        );
-        kvCore.rotation.x = -Math.PI / 2;
-        kvCore.position.z = -0.88;
-        kvNozzleGroup.add(kvBell, kvPlume, kvCore);
-        kvGroup.add(kvNozzleGroup);
-
-        // Крупный и малый сферические золотисто-латунные баки внутри каркаса (точно как на фото!)
-        const mainTank = new THREE.Mesh(new THREE.SphereGeometry(0.225, 16, 14), goldM);
-        mainTank.position.z = -0.16;
-        const midBulkhead = new THREE.Mesh(new THREE.TorusGeometry(0.21, 0.018, 8, 20), silverM);
-        midBulkhead.position.z = 0.08;
-        const smallTank = new THREE.Mesh(new THREE.SphereGeometry(0.142, 14, 12), goldM);
-        smallTank.position.z = 0.28;
-        const frontBulkhead = new THREE.Mesh(new THREE.TorusGeometry(0.17, 0.016, 8, 20), silverM);
-        frontBulkhead.position.z = 0.44;
-        kvGroup.add(mainTank, midBulkhead, smallTank, frontBulkhead);
-
-        // Открытый пространственный каркас (6 тонких серебристых стержней от заднего кольца к передней ГСН)
-        for (let i = 0; i < 6; i++) {
-          const ang = (i / 6) * Math.PI * 2;
-          const pA = new THREE.Vector3(Math.cos(ang) * 0.275, Math.sin(ang) * 0.275, -0.82);
-          const pB = new THREE.Vector3(Math.cos(ang) * 0.168, Math.sin(ang) * 0.168, 0.45);
-          const seg = pB.clone().sub(pA);
-          const strut = new THREE.Mesh(new THREE.CylinderGeometry(0.013, 0.013, seg.length(), 6), silverM);
-          strut.position.copy(pA).add(pB).multiplyScalar(0.5);
-          strut.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), seg.clone().normalize());
-          kvGroup.add(strut);
+        const kvWhiteM = new THREE.MeshStandardMaterial({ color: 0xd9dee4, metalness: 0.2, roughness: 0.42, transparent: true, opacity: 1 });
+        const kvFoilM = new THREE.MeshStandardMaterial({ color: 0xd9a441, metalness: 0.35, roughness: 0.38, transparent: true, opacity: 1 });
+        const kvDarkM = new THREE.MeshStandardMaterial({ color: 0x2b323b, metalness: 0.25, roughness: 0.5, transparent: true, opacity: 1 });
+        const kvGlassM = new THREE.MeshStandardMaterial({ color: 0x1d4e79, emissive: 0x0b2a45, metalness: 0.4, roughness: 0.08, transparent: true, opacity: 1 });
+        const KZ = 1.74; // середина блока внутри обтекателя
+        const kvCyl = (rFront, rBack, h, z, mat, parent = kvGroup) => {
+          const m = new THREE.Mesh(new THREE.CylinderGeometry(rFront, rBack, h, 20), mat);
+          m.rotation.x = Math.PI / 2;
+          m.position.z = KZ + z;
+          parent.add(m);
+          return m;
+        };
+        kvCyl(0.128, 0.128, 0.16, -0.17, kvFoilM); // топливный отсек в золотистой теплоизоляции
+        kvCyl(0.131, 0.131, 0.022, -0.08, kvDarkM);
+        kvCyl(0.128, 0.128, 0.17, 0.015, kvWhiteM); // приборный отсек
+        kvCyl(0.131, 0.131, 0.018, 0.108, kvDarkM);
+        kvCyl(0.088, 0.128, 0.1, 0.165, kvWhiteM);
+        kvCyl(0.082, 0.086, 0.13, 0.275, kvDarkM); // бленда головки наведения
+        kvCyl(0.066, 0.066, 0.012, 0.341, kvGlassM); // её окно
+        kvCyl(0.098, 0.128, 0.05, -0.275, kvDarkM);
+        // Четыре боковых двигателя увода и четыре малых двигателя ориентации
+        for (let q = 0; q < 4; q++) {
+          const an = (q / 4) * Math.PI * 2 + Math.PI / 4;
+          const out = new THREE.Vector3(Math.cos(an), Math.sin(an), 0);
+          for (const [rIn, rOut, len, z] of [[0.018, 0.036, 0.04, 0.015], [0.008, 0.014, 0.022, -0.235]]) {
+            const jet = new THREE.Mesh(new THREE.CylinderGeometry(rOut, rIn, len, 12), kvDarkM);
+            jet.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), out);
+            jet.position.copy(out).multiplyScalar(0.124 + len / 2).setZ(KZ + z);
+            kvGroup.add(jet);
+          }
         }
-
-        // Передний цилиндрический золотистый блок оптико-электронной ГСН (справа на фото)
-        const seekerBody = new THREE.Mesh(new THREE.CylinderGeometry(0.135, 0.145, 0.42, 16), goldM);
-        seekerBody.rotation.x = Math.PI / 2;
-        seekerBody.position.z = 0.68;
-        const seekerLens = new THREE.Mesh(new THREE.CylinderGeometry(0.095, 0.11, 0.06, 16), darkMetalM);
-        seekerLens.rotation.x = Math.PI / 2;
-        seekerLens.position.z = 0.9;
-        kvGroup.add(seekerBody, seekerLens);
+        // Сопло разгонного двигателя сзади
+        const kvNozzleGroup = new THREE.Group();
+        kvNozzleGroup.position.z = KZ - 0.3;
+        const kvBell = new THREE.Mesh(new THREE.CylinderGeometry(0.034, 0.072, 0.1, 16, 1, true), new THREE.MeshStandardMaterial({ color: 0x8a6a45, metalness: 0.4, roughness: 0.45, transparent: true, opacity: 1, side: THREE.DoubleSide }));
+        kvBell.rotation.x = Math.PI / 2;
+        kvBell.position.z = -0.045;
+        kvNozzleGroup.add(kvBell);
+        kvGroup.add(kvNozzleGroup);
 
         group.add(stage1Group, stage2Group, fairingLeft, fairingRight, kvGroup);
         group.userData.arrow3Stages = {
@@ -11742,10 +11744,12 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
           if (ic.stage1Sep && !ic.stage2Sep && icAltKm >= 90) {
             ic.stage2Sep = true;
             a3.kvGroup.visible = true;
-            a3.kvNozzleGroup.children.forEach((c, i) => (c.visible = i === 0)); // блок летит без основного факела, видно только сопло
             this.spentStages.stageInterceptor(ic, {
-              parts: { 'a3-2': a3.stage2Group, 'a3-fl': a3.fairingLeft, 'a3-fr': a3.fairingRight },
+              shells: { 'a3-fl': a3.fairingLeft, 'a3-fr': a3.fairingRight }, // сначала створки, через 0,9 с — 2-я ступень
+              hold: 0.9,
+              parts: { 'a3-2': a3.stage2Group },
               plume: a3.stage2Plume,
+              recenter: { group: a3.kvGroup, z: -1.74 }, // боевой блок плавно сдвигается в центр узла
               ring: true
             });
             this._log('🛰 ХЕЦ-3 · KILL VEHICLE В КОСМОСЕ', `Высота ~${Math.round(icAltKm)} км · обтекатель и 2-я ступень сброшены`, ic.system.color);

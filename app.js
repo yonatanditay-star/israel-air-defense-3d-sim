@@ -1662,6 +1662,30 @@
     applyCloudAmount(true);
   }
 
+  // Камера: чувствительность, плавность и инверсия (движок сам хранит их в localStorage)
+  const camBlock = document.getElementById('smCamBlock');
+  if (camBlock && engine.getCameraControls) {
+    const fmtCam = (key, v) => (key === 'damping' ? `${Math.round(v * 100)}%` : `×${Number(v).toFixed(2)}`);
+    const syncCamUi = (c) => {
+      camBlock.querySelectorAll('[data-cam-key]').forEach((inp) => {
+        const key = inp.dataset.camKey;
+        if (inp.type === 'checkbox') inp.checked = !!c[key];
+        else inp.value = String(c[key]);
+        const out = camBlock.querySelector(`[data-cam-val="${key}"]`);
+        if (out) out.textContent = fmtCam(key, c[key]);
+      });
+    };
+    camBlock.querySelectorAll('[data-cam-key]').forEach((inp) => {
+      inp.addEventListener(inp.type === 'checkbox' ? 'change' : 'input', () => {
+        const key = inp.dataset.camKey;
+        syncCamUi(engine.setCameraControls({ [key]: inp.type === 'checkbox' ? inp.checked : Number(inp.value) }));
+      });
+    });
+    const btnCamReset = document.getElementById('btnCamReset');
+    if (btnCamReset) btnCamReset.addEventListener('click', () => syncCamUi(engine.resetCameraControls()));
+    syncCamUi(engine.getCameraControls());
+  }
+
   if (btnStartSim && startMenuOverlay) {
     btnStartSim.addEventListener('click', () => {
       document.querySelectorAll('.sm-pk-slider[data-pk-sys]').forEach((slider) => {

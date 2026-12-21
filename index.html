@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>ПВО / ПРО Израиля — Интерактивная 3D-визуализация эшелонов</title>
-  <link rel="stylesheet" href="styles.css?v=20261220m7" />
+  <link rel="stylesheet" href="styles.css?v=20261222k" />
   <link rel="stylesheet" href="mobile.css?v=20261220m7" />
   <script>
     // Телефон или планшет: включаем мобильный интерфейс (mobile.css + mobile.js). На ПК класс не ставится.
@@ -679,6 +679,37 @@
           </div>
         </div>
 
+        <details class="sm-cam" id="smCamBlock">
+          <summary class="sm-section-label">КАМЕРА — ЧУВСТВИТЕЛЬНОСТЬ, ПЛАВНОСТЬ, ИНВЕРСИЯ</summary>
+          <div class="sm-pk-list">
+            <div class="sm-pk-row" style="--pk-c: #38bdf8">
+              <span class="sm-pk-name">Осмотр (ЛКМ)</span>
+              <input type="range" class="sm-pk-slider" data-cam-key="lookSensitivity" min="0.2" max="3" step="0.05" value="1" />
+              <span class="sm-pk-val" data-cam-val="lookSensitivity">×1.00</span>
+            </div>
+            <div class="sm-pk-row" style="--pk-c: #34d399">
+              <span class="sm-pk-name">Движение</span>
+              <input type="range" class="sm-pk-slider" data-cam-key="moveSensitivity" min="0.2" max="3" step="0.05" value="1" />
+              <span class="sm-pk-val" data-cam-val="moveSensitivity">×1.00</span>
+            </div>
+            <div class="sm-pk-row" style="--pk-c: #a78bfa">
+              <span class="sm-pk-name">Зум</span>
+              <input type="range" class="sm-pk-slider" data-cam-key="zoomSensitivity" min="0.2" max="3" step="0.05" value="1" />
+              <span class="sm-pk-val" data-cam-val="zoomSensitivity">×1.00</span>
+            </div>
+            <div class="sm-pk-row" style="--pk-c: #f59e0b">
+              <span class="sm-pk-name">Плавность</span>
+              <input type="range" class="sm-pk-slider" data-cam-key="damping" min="0" max="1" step="0.05" value="0.5" />
+              <span class="sm-pk-val" data-cam-val="damping">50%</span>
+            </div>
+            <div class="sm-cam-row">
+              <label class="sm-cam-check"><input type="checkbox" data-cam-key="invertLookX" /> Инверсия X</label>
+              <label class="sm-cam-check"><input type="checkbox" data-cam-key="invertLookY" /> Инверсия Y</label>
+              <button type="button" class="sm-cam-reset" id="btnCamReset">Сброс</button>
+            </div>
+          </div>
+        </details>
+
         <div class="sm-section-label">КПД ПЕРЕХВАТА (ОБЩИЙ ИЛИ ПО КАЖДОМУ ЭШЕЛОНУ)</div>
         <div class="sm-pk-list">
           <div class="sm-pk-row sm-pk-master" style="--pk-c: #34d399">
@@ -792,8 +823,8 @@
   <script src="staging3d.js?v=20261221s"></script>
   <script src="solid-plume.js?v=20261222c"></script>
   <script src="reentry-sound.js?v=20261220m7"></script>
-  <script src="engine3d.js?v=20261222j"></script>
-  <script src="app.js?v=20261220m7"></script>
+  <script src="engine3d.js?v=20261222k"></script>
+  <script src="app.js?v=20261222k"></script>
   <script src="mobile.js?v=20261222a"></script>
 </body>
 </html>

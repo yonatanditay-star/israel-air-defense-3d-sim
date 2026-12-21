@@ -22,6 +22,31 @@
   // Осмотр с места (ЛКМ / 1 палец): камера стоит, крутится только взгляд. 1 — «тащу панораму» (как Street View),
   // −1 — как в шутере (мышь вправо — взгляд вправо)
   const CAMERA_LOOK_DRAG_SIGN = 1;
+  // Управление камерой: дефолты (пользовательские множители и инверсия сохраняются в localStorage[storageKey])
+  const CAMERA_CONTROL_CONFIG = {
+    storageKey: 'pvoCameraControls',
+    lookSensitivity: 1.0, // 0.2–3: поворот взгляда ЛКМ / 1 пальцем
+    moveSensitivity: 1.0, // 0.2–3: WASD/стрелки и сдвиг ПКМ/СКМ/Shift/2 пальца
+    zoomSensitivity: 1.0, // 0.2–3: колесо / щипок / ±
+    damping: 0.5, // 0 — почти мгновенно, без заноса; 1 — мягкая длинная инерция
+    invertLookX: false,
+    invertLookY: false,
+    baseLookRadPerPx: 0.0011, // рад/px при FOV 48° (≈ угол обзора на высоту окна 768 px: сцена идёт за курсором)
+    baseFovDeg: 48,
+    lambdaFast: 30, // 1/с при damping 0
+    lambdaSlow: 4.5, // 1/с при damping 1
+    minAltKm: 0.015, // камера не ниже 15 м над рельефом
+    maxAltKm: 2500, // потолок орбиты
+    altRefMinKm: 0.01, // скорость движения считается от высоты над рельефом, в этих пределах
+    altRefMaxKm: 1000,
+    moveSpeedPerAlt: 2.3, // WASD: высот/с
+    vertSpeedPerAlt: 1.3, // E / Q, C: высот/с
+    panPerPxPerAlt: 0.0026, // сдвиг мышью: высот на пиксель
+    wheelZoomPerPx: 0.00113, // зум: exp(px·k), 100 px (одна «ступенька» мыши) ≈ ×1.12
+    shiftMultiplier: 3.5,
+    slowMultiplier: 0.25, // Alt
+    lookPitchLimitDeg: 86
+  };
 
   // У EOX море на Z11+ почти чёрное (сырой Sentinel-2), а на Z10 и ниже — синее с рельефом дна: без поправки
   // при приближении и движении по воде темнеют квадраты. Шейдер выбрасывает тёмно-синие пиксели моря на Z11+,
@@ -817,6 +842,8 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       this.dragMode = null;
       this.lastMouse = { x: 0, y: 0 };
       this.keys = new Set();
+      this.camCtl = this._loadCameraControls();
+      this._camDir = new THREE.Vector3();
       this._bindEvents();
       this._resize();
 
@@ -8734,16 +8761,97 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
     // Поворот взгляда без смещения камеры: меняются только yaw/pitch; точка, на которую смотрим, пересчитывается
     // в _applyLookAnchor из прибитой позиции камеры. Скорость — угол обзора на высоту окна: сцена идёт ровно за курсором
     _lookDrag(dx, dy) {
-      if (!this._lookOn) {
-        this._lookOn = true;
-        this._lookP.copy(this.camera.position);
-        this._lookTC = this.targetCam;
-        this.targetCam.yaw = this.camState.yaw;
-        this.targetCam.pitch = this.camState.pitch;
+      const C = this.camCtl;
+      if (!this._lookOn) this._startLook();
+      // Чувствительность падает вместе с FOV: tan(fov/2)/tan(baseFov/2); Alt — точный режим
+      const fovK = Math.tan((this.camera.fov * Math.PI) / 360) / Math.tan((C.baseFovDeg * Math.PI) / 360);
+      const k = C.baseLookRadPerPx * C.lookSensitivity * fovK * (this.keys.has('AltLeft') || this.keys.has('AltRight') ? C.slowMultiplier : 1);
+      const lim = (C.lookPitchLimitDeg * Math.PI) / 180;
+      this.targetCam.yaw += CAMERA_LOOK_DRAG_SIGN * (C.invertLookX ? -1 : 1) * dx * k;
+      this.targetCam.pitch = Math.max(-lim, Math.min(lim, this.targetCam.pitch - CAMERA_LOOK_DRAG_SIGN * (C.invertLookY ? -1 : 1) * dy * k));
+    }
+
+    // Начало осмотра: позиция прибивается, yaw/pitch/дистанция берутся из фактического вектора взгляда камеры
+    // (после подъёма над склоном он может отличаться от camState), накопленная инерция гасится — первый рывок исключён
+    _startLook() {
+      const cam = this.camera;
+      this._lookOn = true;
+      this._lookP.copy(cam.position);
+      this._lookTC = this.targetCam;
+      const d = cam.getWorldDirection(this._camDir);
+      let yaw = Math.atan2(-d.x, -d.z);
+      yaw += Math.round((this.camState.yaw - yaw) / (Math.PI * 2)) * Math.PI * 2;
+      const pitch = Math.asin(Math.max(-1, Math.min(1, -d.y)));
+      const dist = Math.hypot(this.camState.targetX - cam.position.x, this.camState.targetY - cam.position.y, this.camState.targetZ - cam.position.z);
+      const D = Math.max(0.0012, Math.min(620, dist || this.camState.distance));
+      this.targetCam.yaw = this.camState.yaw = yaw;
+      this.targetCam.pitch = this.camState.pitch = pitch;
+      this.targetCam.distance = this.camState.distance = D;
+      this._applyLookAnchor(this.targetCam);
+      this._applyLookAnchor(this.camState);
+    }
+
+    // Высота камеры над рельефом (мировые единицы) и опорная высота для скоростей
+    _camAltRef() {
+      const C = this.camCtl;
+      const p = this.camera.position;
+      const h = p.y - this.getTerrainY(p.x, p.z);
+      const K = window.KM_TO_UNITS;
+      return Math.max(C.altRefMinKm * K, Math.min(C.altRefMaxKm * K, h));
+    }
+
+    _camLambda() {
+      const C = this.camCtl;
+      return C.lambdaFast * Math.pow(C.lambdaSlow / C.lambdaFast, Math.max(0, Math.min(1, C.damping)));
+    }
+
+    _loadCameraControls() {
+      const D = CAMERA_CONTROL_CONFIG;
+      const c = { ...D };
+      try {
+        const s = JSON.parse(localStorage.getItem(D.storageKey) || 'null');
+        if (s && typeof s === 'object') this._mergeCameraControls(c, s);
+      } catch (_) {}
+      return c;
+    }
+
+    _mergeCameraControls(c, s) {
+      for (const key of ['lookSensitivity', 'moveSensitivity', 'zoomSensitivity']) {
+        if (Number.isFinite(+s[key])) c[key] = Math.max(0.2, Math.min(3, +s[key]));
       }
-      const k = (this.camera.fov * Math.PI) / 180 / Math.max(1, this.canvas.clientHeight);
-      this.targetCam.yaw += CAMERA_LOOK_DRAG_SIGN * dx * k;
-      this.targetCam.pitch = Math.max(-1.5, Math.min(1.5, this.targetCam.pitch - CAMERA_LOOK_DRAG_SIGN * dy * k));
+      if (Number.isFinite(+s.damping)) c.damping = Math.max(0, Math.min(1, +s.damping));
+      if (typeof s.invertLookX === 'boolean') c.invertLookX = s.invertLookX;
+      if (typeof s.invertLookY === 'boolean') c.invertLookY = s.invertLookY;
+    }
+
+    getCameraControls() {
+      const c = this.camCtl;
+      return { lookSensitivity: c.lookSensitivity, moveSensitivity: c.moveSensitivity, zoomSensitivity: c.zoomSensitivity, damping: c.damping, invertLookX: c.invertLookX, invertLookY: c.invertLookY };
+    }
+
+    setCameraControls(patch) {
+      this._mergeCameraControls(this.camCtl, patch || {});
+      try {
+        localStorage.setItem(CAMERA_CONTROL_CONFIG.storageKey, JSON.stringify(this.getCameraControls()));
+      } catch (_) {}
+      return this.getCameraControls();
+    }
+
+    resetCameraControls() {
+      this.camCtl = { ...CAMERA_CONTROL_CONFIG };
+      try {
+        localStorage.removeItem(CAMERA_CONTROL_CONFIG.storageKey);
+      } catch (_) {}
+      return this.getCameraControls();
+    }
+
+    // Сброс ввода (Alt+Tab, скрытая вкладка): ни клавиши, ни перетаскивание не «залипают»
+    _releaseInput() {
+      this.keys.clear();
+      this.dragMode = null;
+      if (this.activePointers) this.activePointers.clear();
+      this.pinchLastDist = null;
+      this.pinchLastMid = null;
     }
 
     // s — camState или targetCam: точка взгляда = позиция камеры − направление·дистанция. Смотрим вниз — точка
@@ -8806,7 +8914,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
           const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
           const mid = { x: (pts[0].x + pts[1].x) * 0.5, y: (pts[0].y + pts[1].y) * 0.5 };
           if (this.pinchLastDist && dist > 8) {
-            const factor = this.pinchLastDist / dist;
+            const factor = Math.pow(this.pinchLastDist / dist, this.camCtl.zoomSensitivity);
             this.targetCam.distance = Math.max(0.0012, Math.min(620, this.targetCam.distance * factor));
             if (!this.focusedThreatId && factor < 1) {
               this.targetCam.targetY *= 0.9;
@@ -8826,7 +8934,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
             const dx = mid.x - this.pinchLastMid.x;
             const dy = mid.y - this.pinchLastMid.y;
             this.unfollowThreat();
-            const panSpeed = this.targetCam.distance * 0.0014;
+            const panSpeed = this._camAltRef() * this.camCtl.panPerPxPerAlt * this.camCtl.moveSensitivity;
             const cy = Math.cos(this.camState.yaw);
             const sy = Math.sin(this.camState.yaw);
             this.targetCam.targetX -= (dx * cy + dy * sy) * panSpeed;
@@ -8856,9 +8964,10 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
           this._lookOn = false;
           this.unfollowThreat();
           // На телефоне карта идёт ровно за пальцем: мировых единиц на CSS-пиксель при угле обзора 48°
+          const slow = this.keys.has('AltLeft') || this.keys.has('AltRight') ? this.camCtl.slowMultiplier : 1;
           const panSpeed = this.touchUi
-            ? (this.targetCam.distance * 0.89) / Math.max(1, this.canvas.clientHeight)
-            : this.targetCam.distance * 0.0014;
+            ? ((this.targetCam.distance * 0.89) / Math.max(1, this.canvas.clientHeight)) * this.camCtl.moveSensitivity
+            : this._camAltRef() * this.camCtl.panPerPxPerAlt * this.camCtl.moveSensitivity * slow;
           const pdy = this.touchUi ? dy / Math.max(0.4, Math.abs(Math.sin(this.camState.pitch))) : dy;
           const cy = Math.cos(this.camState.yaw);
           const sy = Math.sin(this.camState.yaw);
@@ -8959,12 +9068,16 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
           if (this.menuLocked) return;
           e.preventDefault();
           this._lookOn = false; // зум — от текущей точки взгляда (она уже согласована с позицией камеры)
-          const factor = e.deltaY > 0 ? 1.12 : 0.88;
+          // deltaMode: 0 — пиксели, 1 — строки (~16 px), 2 — страницы; тачпад даёт мелкие шаги, мышь — ~100 px
+          const C = this.camCtl;
+          const px = e.deltaY * (e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? this.canvas.clientHeight : 1);
+          const mod = e.shiftKey ? C.shiftMultiplier : e.altKey ? C.slowMultiplier : 1;
+          const factor = Math.exp(Math.max(-300, Math.min(300, px)) * C.wheelZoomPerPx * C.zoomSensitivity * mod);
           // От 0.0012 единиц (вплотную к реальным 3–16 м ракетам и дулам ПВО) до 620 (весь Ближний Восток без краёв карты)
           this.targetCam.distance = Math.max(0.0012, Math.min(620, this.targetCam.distance * factor));
           // В обычном режиме при приближении плавно опускаем фокус к земле, чтобы не зависать высоко в небе
           if (!this.focusedThreatId && e.deltaY < 0) {
-            this.targetCam.targetY *= 0.82;
+            this.targetCam.targetY *= Math.pow(0.82, Math.min(3, -Math.log(factor) / 0.12));
             if (this.targetCam.targetY < 0.005) this.targetCam.targetY = 0;
           }
         },
@@ -8983,7 +9096,12 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
 
       // Управление с клавиатуры (e.code работает и на русской, и на английской раскладке)
       window.addEventListener('keydown', (e) => {
-        if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA')) return;
+        const tg = e.target;
+        if (tg && (tg.tagName === 'INPUT' || tg.tagName === 'TEXTAREA' || tg.tagName === 'SELECT' || tg.isContentEditable)) return;
+        // Системные сочетания браузера (Ctrl/⌘ + …) камера не перехватывает
+        if (e.ctrlKey || e.metaKey) return;
+        // Alt — медленный точный режим; гасим только одиночный Alt, чтобы он не уводил фокус в меню браузера
+        if (e.code === 'AltLeft' || e.code === 'AltRight') e.preventDefault();
         if (e.code === 'Escape' && this.placementMode) {
           this.cancelPlacementMode();
           return;
@@ -8994,8 +9112,9 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       window.addEventListener('keyup', (e) => {
         this.keys.delete(e.code);
       });
-      window.addEventListener('blur', () => {
-        this.keys.clear();
+      window.addEventListener('blur', () => this._releaseInput());
+      document.addEventListener('visibilitychange', () => {
+        if (document.hidden) this._releaseInput();
       });
     }
 
@@ -12703,9 +12822,12 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       // Плавное движение камеры с клавиатуры (пропорционально текущему зуму вплоть до уровня земли!)
       if (this.keys.size > 0 && !this.menuLocked) {
         this._lookOn = false;
-        const boost = this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') ? 2.6 : 1.0;
-        const moveSpeed = Math.max(0.22, this.camState.distance * 1.15) * boost * dt;
-        const vertSpeed = Math.max(0.12, this.camState.distance * 0.65) * boost * dt;
+        const C = this.camCtl;
+        // Скорость — от высоты камеры над рельефом: у ПУ метры в секунду, с орбиты сотни километров
+        const boost = this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') ? C.shiftMultiplier : this.keys.has('AltLeft') || this.keys.has('AltRight') ? C.slowMultiplier : 1.0;
+        const altRef = this._camAltRef();
+        const moveSpeed = altRef * C.moveSpeedPerAlt * C.moveSensitivity * boost * dt;
+        const vertSpeed = altRef * C.vertSpeedPerAlt * C.moveSensitivity * boost * dt;
         const sinY = Math.sin(this.camState.yaw);
         const cosY = Math.cos(this.camState.yaw);
 
@@ -12743,10 +12865,10 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
         }
         // Зум клавишами + / -
         if (this.keys.has('Equal') || this.keys.has('NumpadAdd')) {
-          this.targetCam.distance = Math.max(0.0015, this.targetCam.distance * Math.pow(0.45, dt));
+          this.targetCam.distance = Math.max(0.0015, this.targetCam.distance * Math.pow(0.45, dt * this.camCtl.zoomSensitivity * boost));
         }
         if (this.keys.has('Minus') || this.keys.has('NumpadSubtract')) {
-          this.targetCam.distance = Math.min(620, this.targetCam.distance * Math.pow(2.2, dt));
+          this.targetCam.distance = Math.min(620, this.targetCam.distance * Math.pow(2.2, dt * this.camCtl.zoomSensitivity * boost));
         }
 
         if (moved) {
@@ -12759,7 +12881,8 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       if (this._smoothFollowTimer > 0) {
         this._smoothFollowTimer = Math.max(0, this._smoothFollowTimer - dt);
       }
-      const damp = 1 - Math.exp(-(this._smoothFollowTimer > 0 ? 4.2 : 9) * dt);
+      // Инерция: экспоненциальный фильтр от реального dt кадра (не simDt) — одинаково на 60/144 Гц, на паузе и в слоу-мо
+      const damp = 1 - Math.exp(-(this._smoothFollowTimer > 0 ? 4.2 : this._camLambda()) * dt);
       if ((this.autoRotate || this.menuIdleOrbit) && !this.dragMode) {
         this.targetCam.yaw += dt * (this.menuIdleOrbit ? 0.055 : 0.12);
       }
@@ -13645,15 +13768,11 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       }
 
       if (this._lookOn) {
-        if (activeCamFocus || this.targetCam !== this._lookTC || !this._canLookInPlace()) {
+        if (activeCamFocus || this.targetCam !== this._lookTC || !this._canLookInPlace() || this.autoRotate || this.menuIdleOrbit) {
           this._lookOn = false;
         } else {
           this._applyLookAnchor(this.targetCam);
           this._applyLookAnchor(this.camState);
-          // Поворот докрутился и кнопка отпущена — дальше обычный режим от уже согласованной точки взгляда
-          if (!this.dragMode && Math.abs(this.targetCam.yaw - this.camState.yaw) < 1e-4 && Math.abs(this.targetCam.pitch - this.camState.pitch) < 1e-4) {
-            this._lookOn = false;
-          }
         }
       }
       const { yaw, pitch, distance: curDist, targetX, targetY, targetZ } = this.camState;
@@ -13675,8 +13794,15 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
         }
       }
 
-      this.camera.position.set(camX, camY, camZ);
-      this.camera.lookAt(targetX, lookY, targetZ);
+      if (this._lookOn) {
+        // Осмотр с места: позиция ровно та, что была при нажатии (без пересчёта через точку взгляда — дельта 0)
+        this.camera.position.copy(this._lookP);
+        this.camera.lookAt(targetX, targetY, targetZ);
+      } else {
+        const maxY = CAMERA_CONTROL_CONFIG.maxAltKm * window.KM_TO_UNITS;
+        this.camera.position.set(camX, Math.min(maxY, Math.max(camY, terrainAtCam + this.camCtl.minAltKm * window.KM_TO_UNITS)), camZ);
+        this.camera.lookAt(targetX, lookY, targetZ);
+      }
       this.spentStages.draw();
       this._drawVacuumHalos();
       this._drawExoHalos();

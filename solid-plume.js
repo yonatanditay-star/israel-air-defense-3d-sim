@@ -19,6 +19,8 @@
     ghadr: { r0: 3.6, r1: 26, seg: 60, gap: 13, life: [13, 18], alpha: 0.84, rag: 0.95, small: 0, tail: 2.4, burn: -1, liquid: 1 },
     ballistic: { r0: 4.4, r1: 32, seg: 65, gap: 15, life: [14, 20], alpha: 0.86, rag: 0.95, small: 0, tail: 2.1, burn: -1, liquid: 1 }
   };
+  // Ромбы видны только в плотном воздухе: с 3 км слабеют, к 12 км их нет
+  const diamonds = (y) => 1 - clamp01((y / 0.25 - 3) / 9);
   const SYS = { 'iron-dome': 'tamir', 'davids-sling': 'stunner', 'arrow-2': 'arrow2', 'arrow-3': 'arrow3' };
 
   // Общая для ленты и клубов часть: ветер, дымка, облака
@@ -310,11 +312,13 @@
             p = iA.xyz + iB.xyz * position.x * iP.x + side * position.y * max(iP.y, 0.7 / px);
           } else {
             // Издалека факел остаётся яркой точкой, а за сотни километров плавно гаснет
-            float r = iP.y * 1.5, w = max(r, mix(2.6, 1.2, smoothstep(20.0, 110.0, dist)) / px);
+            // У жидкостной струи раздувается только облако газа, само яркое пятно остаётся размером с сопло
+            float spot = iP.y / (1.0 + 5.5 * iP.z * step(0.5, iP.w));
+            float r = spot * 1.5, w = max(r, mix(2.6, 1.2, smoothstep(20.0, 110.0, dist)) / px);
             dim = mix(1.0, 0.8, step(r, w)) * (1.0 - 0.75 * smoothstep(60.0, 160.0, dist));
             vec3 X = vec3(viewMatrix[0][0], viewMatrix[1][0], viewMatrix[2][0]);
             vec3 Y = vec3(viewMatrix[0][1], viewMatrix[1][1], viewMatrix[2][1]);
-            p = iA.xyz + iB.xyz * iP.y * 0.7 + (X * position.x + Y * position.y) * w + to * r;
+            p = iA.xyz + iB.xyz * spot * 0.7 + (X * position.x + Y * position.y) * w + to * r;
           }
           vQ = position; vF = vec4(iA.w * dim, iB.w, iP.z, 0.0);
           vec4 mvPosition = viewMatrix * vec4(p, 1.0);
@@ -333,23 +337,36 @@
             if (d > 1.0) discard;
             float k = pow(1.0 - d, 2.2);
             c = mix(vec3(1.0, 0.62, 0.2), vec3(1.0, 0.97, 0.86), smoothstep(0.1, 0.55, k));
-            a = min(1.0, k * mix(1.9, 1.1, vL)) * (1.0 - 0.6 * vL * vF.z);
+            a = min(1.0, k * mix(1.9, 1.2, min(vL, 1.0))) * (1.0 - 0.3 * min(vL, 1.0) * vF.z);
           } else if (vL > 0.5) {
-            // Жидкостный: ровная полупрозрачная оранжево-жёлтая струя с яркими ромбами у сопла; в разрежённом
-            // воздухе ромбы исчезают, струя раздувается в широкий бледный купол
-            float u = vQ.x, v = abs(vQ.y), vac = vF.z;
+            // Жидкостный. У земли узкая полупрозрачная струя с ромбами; выше ромбы быстро исчезают, и в разрежённом
+            // воздухе газ расширяется: крохотное яркое ядро у сопла и большое прозрачное облако без чётких краёв
+            float u = vQ.x, vac = vF.z, dia = vL - 1.0;
+            float flow = fract(uClock * 0.37) * 10.0;
             float n = texture2D(uNoise, vec2(u * 0.8 - fract(uClock * 3.7) + vF.y, vQ.y * 0.2 + vF.y * 3.0)).r;
-            float body = mix(mix(0.40, 0.62, smoothstep(0.0, 0.22, u)) * mix(1.0, 0.5, u), mix(0.10, 0.95, sqrt(u)), vac);
+            float n2 = texture2D(uNoise, vec2(u * 0.42 - flow * 0.3 + vF.y, vQ.y * 0.31 + flow * 0.1)).r;
+            float n3 = texture2D(uNoise, vec2(u * 1.3 - flow * 0.7, vQ.y * 0.9 + vF.y * 5.0)).r;
+            float v = abs(vQ.y + ((n2 - 0.48) * 0.75 + (n3 - 0.48) * 0.3) * u * vac);
+            float low = mix(0.40, 0.62, smoothstep(0.0, 0.22, u)) * mix(1.0, 0.5, u);
+            float body = mix(low, 0.05 + 0.62 * pow(u, 0.6), vac);
             float e = 1.0 - v / body;
-            float sheath = smoothstep(0.0, mix(0.55, 1.0, vac), e) * pow(1.0 - u, mix(1.1, 1.9, vac)) * mix(0.82 + 0.3 * n, 1.0, 0.5 * vac);
+            float jet = smoothstep(0.0, 0.55, e) * pow(1.0 - u, 1.1) * (0.82 + 0.3 * n);
+            float cloud = exp(-1.9 * v * v / (body * body)) * (0.10 + exp(-u * 4.2)) * (1.0 - smoothstep(0.45, 1.0, u + (n2 - 0.48) * 0.7));
+            cloud *= (0.55 + 0.95 * mix(n2, n3, 0.45)) * (1.0 - smoothstep(0.7, 1.0, abs(vQ.y)));
             // Ромбы: цепочка сужений и узлов, каждый следующий слабее
             float ph = u * 7.5, cell = fract(ph), w = 0.30 * (1.0 - abs(cell * 2.0 - 1.0)) * exp(-u * 1.6);
-            float diamond = smoothstep(0.0, 0.10, w - v * 0.95) * exp(-u * 2.6) * step(ph, 6.0) * (1.0 - vac);
-            float core = smoothstep(0.0, 0.7, 1.0 - v / (body * 0.55)) * exp(-u * 3.4);
-            c = mix(vec3(1.0, 0.42, 0.10), vec3(1.0, 0.76, 0.34), clamp(core * 1.3 + (1.0 - u) * 0.35, 0.0, 1.0));
-            c = mix(c, vec3(1.0, 0.95, 0.80), clamp(diamond + core * 0.35, 0.0, 1.0));
-            c = mix(c, vec3(1.0, 0.74, 0.52), vac * 0.55 * (1.0 - core));
-            a = clamp(sheath * mix(0.62, 0.42, vac) + core * mix(0.5, 0.6, vac) + diamond * 0.8, 0.0, 1.0);
+            float diamond = smoothstep(0.0, 0.10, w - v * 0.95) * exp(-u * 2.6) * step(ph, 6.0) * dia;
+            float coreLow = smoothstep(0.0, 0.7, 1.0 - v / (body * 0.55)) * exp(-u * 3.4);
+            float cw = 0.03 + 0.30 * u;
+            float coreHigh = exp(-v * v / (cw * cw)) * exp(-u * 15.0) * 1.4;
+            float core = mix(coreLow, coreHigh, vac);
+            vec3 cl = mix(vec3(1.0, 0.42, 0.10), vec3(1.0, 0.76, 0.34), clamp(core * 1.3 + (1.0 - u) * 0.35, 0.0, 1.0));
+            cl = mix(cl, vec3(1.0, 0.95, 0.80), clamp(diamond + core * 0.35, 0.0, 1.0));
+            vec3 ch = mix(vec3(1.0, 0.74, 0.50), vec3(0.72, 0.82, 1.0), smoothstep(0.04, 0.42, u + 0.22 * v / body));
+            ch = mix(ch, vec3(1.0, 0.97, 0.84), clamp(core * 1.3, 0.0, 1.0));
+            c = mix(cl, ch, smoothstep(0.1, 0.75, vac));
+            float flick = 1.0 + 0.10 * (texture2D(uNoise, vec2(uClock * 1.9 + vF.y, 0.3)).r - 0.5);
+            a = clamp((mix(jet * 0.62, cloud * 1.0, vac) + core * mix(0.5, 1.0, vac)) * flick + diamond * 0.8, 0.0, 1.0);
           } else {
             float u = vQ.x, v = abs(vQ.y);
             float n = texture2D(uNoise, vec2(u * 0.55 - fract(uClock * 5.3) + vF.y, vQ.y * 0.22 + vF.y * 3.0)).r;
@@ -365,7 +382,7 @@
           }
           a *= vF.x;
           if (a < 0.006) discard;
-          gl_FragColor = vec4(c * a * 1.15, a * mix(0.8, 0.35, vF.z) * mix(1.0, 0.72, vL));
+          gl_FragColor = vec4(c * a * 1.15, a * mix(0.8, 0.35, vF.z) * mix(1.0, 0.72, min(vL, 1.0)));
         }`,
         [23.5]
       );
@@ -650,7 +667,7 @@
         const fl = mo.flash || 0; // вспышка повторного запуска
         this._put(F, n, 'iA', p.x, p.y, p.z, mo.k * (1 - 0.45 * vac) * (1 + 0.6 * fl));
         this._put(F, n, 'iB', d.x, d.y, d.z, st.seed);
-        this._put(F, n, 'iP', mo.m.h * s * 1.35 * (1 + (mo.liquid ? 1.6 : 0.5) * vac) * (1 + 0.3 * fl), mo.m.r * s * 1.5 * (1 + (mo.liquid ? 7 : 2.2) * vac) * (1 + 1.6 * fl), vac, mo.liquid ? 1 : 0);
+        this._put(F, n, 'iP', mo.m.h * s * 1.35 * (1 + (mo.liquid ? 1.6 : 0.5) * vac) * (1 + 0.3 * fl), mo.m.r * s * 1.5 * (1 + (mo.liquid ? 7 : 2.2) * vac) * (1 + 1.6 * fl), vac, mo.liquid ? 1 + diamonds(p.y) : 0);
         n++;
       }
       // Двигатель отделившейся ступени догорает на ней самой (яркость и время ведёт staging3d.js)
@@ -667,7 +684,7 @@
         const vac = clamp01((p.y / 0.25 - 12) / 50);
         this._put(F, n, 'iA', p.x, p.y, p.z, k * (1 - 0.45 * vac));
         this._put(F, n, 'iB', d.x, d.y, d.z, 3.3);
-        this._put(F, n, 'iP', P.height * s * 1.35 * (1 + 1.6 * vac) * (0.4 + 0.6 * k), P.radius * s * 1.5 * (1 + 7 * vac), vac, 1);
+        this._put(F, n, 'iP', P.height * s * 1.35 * (1 + 1.6 * vac) * (0.4 + 0.6 * k), P.radius * s * 1.5 * (1 + 7 * vac), vac, 1 + diamonds(p.y));
         n++;
       }
       F.g.instanceCount = n;

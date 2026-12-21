@@ -41,10 +41,10 @@ vec3 hazeAirColor(vec3 rd, vec3 sun) {
   float s = 0.5 + 0.5 * dot(rd.xz, sun.xz) / max(length(rd.xz) * length(sun.xz), 1e-5);
   return mix(vec3(0.76, 0.84, 0.92), vec3(0.90, 0.92, 0.93), s * s);
 }
-// Предел видимости: у земли даль пропадает к ~50 км, с подъёмом камеры отодвигается к горизонту.
+// Предел видимости: у земли даль пропадает к ~75 км, с подъёмом камеры отодвигается к горизонту.
 // Одинаков для рельефа, облаков и линий; elev — крутизна луча (с большой высоты тонет только пологая даль)
 float hazeLimit(float d, float camKm, float elev) {
-  float far = min(52.0 + 14.0 * camKm, max(52.0, sqrt(12742.0 * max(camKm, 0.0))));
+  float far = min(78.0 + 21.0 * camKm, max(78.0, sqrt(12742.0 * max(camKm, 0.0))));
   float near = max(0.24 * far, 1.6 * camKm);
   far = max(far, near * 1.5);
   return smoothstep(near, far, d) * mix(1.0, 1.0 - smoothstep(0.05, 0.35, elev), smoothstep(10.0, 60.0, camKm));
@@ -69,7 +69,7 @@ float hazeDepth(float d, float h0, float h1, float sh) {
 float hazeAmount(vec3 ray, float groundKm, float dKm) {
   float camKm = max(uHazeCamAltKm, groundKm);
   // Воздух (Рэлей, 8 км) и аэрозоль у земли (Ми, 1,5 км): в долинах дымка гуще, чем на хребтах
-  float tau = 0.0061 * hazeDepth(dKm, groundKm, camKm, 8.0) + 0.022 * hazeDepth(dKm, groundKm, camKm, 1.5);
+  float tau = 0.0041 * hazeDepth(dKm, groundKm, camKm, 8.0) + 0.0147 * hazeDepth(dKm, groundKm, camKm, 1.5);
   float lim = hazeLimit(dKm, uHazeCamAltKm, max(-ray.y, 0.0) * 4.0 / max(dKm, 1e-3));
   return (1.0 - exp(-tau) * (1.0 - lim)) * smoothstep(1.0, 8.0, dKm);
 }`;
@@ -97,7 +97,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
     vec3 hzRay = vHazeWorld - uHazeCamPos;
     float hzDistKm = length(hzRay) * 4.0;                    // 1 ед. сцены = 0,25 км
     float hzGroundKm = max(vHazeWorld.y, 0.0) * 2.7586;      // рельеф поднят в 1,45 раза
-    // У земли на 30 км даль в дымке, к 50 км пропадает и рельеф, и силуэты гор. Конечный цвет —
+    // У земли на 45 км даль в дымке, к 75 км пропадает и рельеф, и силуэты гор. Конечный цвет —
     // ровно цвет неба за горой (hazeAirColor), поэтому виден воздух, а не закрашенный склон
     float hzMix = hazeAmount(hzRay, hzGroundKm, hzDistKm);
     vec3 hzAir = mix(vec3(0.68, 0.80, 0.94), hazeAirColor(hzRay, uHazeSunDir), smoothstep(0.0, 0.8, hzMix));
@@ -1055,8 +1055,8 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
             float dh = h1 - h0;
             float mie = abs(dh) < 0.05 ? exp(-h0 / 2.5) : 2.5 * (exp(-h0 / 2.5) - exp(-h1 / 2.5)) / dh;
             float ray = abs(dh) < 0.05 ? exp(-h0 / 8.0) : 8.0 * (exp(-h0 / 8.0) - exp(-h1 / 8.0)) / dh;
-            // Облака за ~50 км у земли тонут в той же дымке, что и рельеф
-            vHaze = (1.0 - exp(-dKm * (mie * 0.022 + ray * 0.0061)) * (1.0 - hazeLimit(dKm * 0.7, h1, max(toCam.y, 0.0) / dist))) * smoothstep(1.0, 8.0, dKm) * uHazeOn;
+            // Облака за ~75 км у земли тонут в той же дымке, что и рельеф
+            vHaze = (1.0 - exp(-dKm * (mie * 0.0147 + ray * 0.0041)) * (1.0 - hazeLimit(dKm * 0.7, h1, max(toCam.y, 0.0) / dist))) * smoothstep(1.0, 8.0, dKm) * uHazeOn;
             // С высоты облака не пропадают даже у самого горизонта, только светлеют и голубеют в воздухе;
             // у земли полностью тонут в дымке
             float low = 1.0 - smoothstep(5.0, 20.0, h1);

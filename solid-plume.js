@@ -279,8 +279,11 @@
           float age = uClock - iA.w, t = age / iV.w;
           if (t < 0.0 || t >= 1.0) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }
           float fl = floor(iP.w);
-          float dust = mod(fl, 2.0), squash = mod(floor(fl / 2.0), 2.0), hot = mod(floor(fl / 4.0), 2.0), far = mod(floor(fl / 8.0), 2.0), lie = step(16.0, fl);
-          vec3 c = iA.xyz + iV.xyz * 1.6 * (1.0 - exp(-age / 1.6)) + drift(iA.xyz, age);
+          float dust = mod(fl, 2.0), squash = mod(floor(fl / 2.0), 2.0), hot = mod(floor(fl / 4.0), 2.0), far = mod(floor(fl / 8.0), 2.0), lie = mod(floor(fl / 16.0), 2.0);
+          // 32 — клуб обволакивания, прижатый к ПУ: почти не сносится ветром; floor(fl/64) — на сколько метров
+          // его квад выдвигается к камере сверх своего радиуса (полудиагональ ПУ): клубы и с дальней стороны ложатся поверх корпуса
+          float hug = mod(floor(fl / 32.0), 2.0), hugPush = floor(fl / 64.0) * ${M};
+          vec3 c = iA.xyz + (iV.xyz * 1.6 * (1.0 - exp(-age / 1.6)) + drift(iA.xyz, age)) * (1.0 - 0.7 * hug);
           vec3 to = cameraPosition - c;
           float dist = length(to), seed = fract(iP.w), km = c.y * 4.0;
           float r = mix(iP.x, iP.y, 1.0 - exp(-age / 5.0)) * (1.0 + 0.3 * t) * ${M};
@@ -323,7 +326,7 @@
             vR.w *= smoothstep(0.1, 0.5, abs(to.y) / dist) * mix(1.0, 0.55, smoothstep(0.6, 0.95, abs(to.y) / dist)); // сверху — не плоский белый блин
           } else if (uPush > 0.0) {
             // Квад клуба выдвинут к камере на долю радиуса, экранный размер тот же: глубина — по передней стороне клуба
-            float push = min(r * uPush, dist * 0.5);
+            float push = min(r * uPush + hugPush, dist * 0.5);
             off *= (dist - push) / dist;
             c += (to / dist) * push;
           }
@@ -702,6 +705,8 @@
       const E = P.engulf;
       const pad = m(E.padKm) * U;
       const back = inclined ? 0.35 : 0; // у наклонных ПУ дым гуще у кормы (по −launchDir)
+      // Вынос квадов клубов обволакивания к камере (м, кодируется в флагах ×64): полудиагональ габарита ПУ
+      const hugBits = 64 * Math.min(40, Math.round(Math.hypot(hx, hz, (top - ground) * 0.5) / U));
       for (let i = 0; i < E.count; i++) {
         // Оболочка вокруг блока: спереди, по бокам, сзади, у колёс и над контейнером (не только внутри корпуса)
         const an = Math.random() * Math.PI * 2;
@@ -720,8 +725,10 @@
         const r1 = Math.max(m(rr(E.puffKm)), (E.boxFrac || 0) * ((hx + hz) / 2 / U) * rnd(0.9, 1.3));
         // Плотная фаза длится E.sec, потом клубы тают: alpha начинает падать с 35% жизни
         // Плотная фаза — engulfPeak (E.sec), затем ядро расширяется, сносится и долго редеет (smokeLifeSec): ПУ проступает
-        const lifeE = rr(T.smokeLifeSec);
-        this._puff(p, v, now + rnd(0, 0.12), lifeE, r1 * 0.7, r1 * 1.35, E.alpha, 4 | (Math.random() < P.dustShare * 0.5 ? 1 : 0), R, G, Math.min(0.6, rr(E.sec) / lifeE));
+        // Плотно E.sec, затем ПУ проступает revealSec: клуб прижат к ней (флаг 32) и редеет до нуля
+        const peakE = rr(E.sec);
+        const lifeE = peakE + rr(E.revealSec || [2, 4]);
+        this._puff(p, v, now + rnd(0, 0.12), lifeE, r1 * 0.7, r1 * 1.35, E.alpha, 4 | 32 | (Math.random() < P.dustShare * 0.5 ? 1 : 0) | hugBits, R, G, peakE / lifeE);
       }
       // 3б. Шапка над крышей: клубы по площади габарита на 1–3,5 м выше Box3.max.y — ПУ укрыта и с верхнего ракурса
       const capN = Math.max(8, Math.round(E.count * 0.5));
@@ -733,8 +740,9 @@
         );
         v.set(rnd(-1, 1), rnd(0.4, 1.2), rnd(-1, 1)).multiplyScalar(m(E.swirlKm) * U / 1.6);
         const r1 = Math.max(m(rr(E.puffKm)), (E.boxFrac || 0.35) * ((hx + hz) / 2 / U) * rnd(1.0, 1.4));
-        const lifeC = rr(T.smokeLifeSec);
-        this._puff(p, v, now + rnd(0.02, 0.15), lifeC, r1 * 0.7, r1 * 1.4, E.alpha * 0.85, 4, R, G, Math.min(0.6, rr(E.sec) / lifeC));
+        const peakC = rr(E.sec);
+        const lifeC = peakC + rr(E.revealSec || [2, 4]);
+        this._puff(p, v, now + rnd(0.02, 0.15), lifeC, r1 * 0.7, r1 * 1.4, E.alpha * 0.85, 4 | 32 | hugBits, R, G, peakC / lifeC);
       }
       // 4. Столб над площадкой вдоль оси пуска: компактный, связывает облако со следом
       const col = P.column;

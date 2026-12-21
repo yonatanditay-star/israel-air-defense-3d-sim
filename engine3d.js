@@ -1212,6 +1212,13 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
             // Плотнее в теле облака, мягкий край остаётся: полупрозрачная белизна над тёмным морем выглядела серой
             float alpha = min(1.0, tex.a * vAlpha * 1.3);
             if (vGraze.w > 0.5) alpha *= smoothstep(vGrazeLim.x, vGrazeLim.y, abs(vGraze.y) / length(vGraze.xyz));
+            // Даль, растворённая в дымке: десятки слоёв с плотностью 1–3% складывались с ошибкой округления цвета, и над
+            // горизонтом проступала мятная полоса. Рисуем реже, но плотнее: в среднем то же, а ошибка не копится
+            float lim = 0.10 * smoothstep(0.6, 0.8, vHaze);
+            if (alpha < lim) {
+              if (alpha < lim * fract(52.9829189 * fract(dot(gl_FragCoord.xy + vUv * 613.0, vec2(0.06711056, 0.00583715))))) discard;
+              alpha = lim;
+            }
             if (alpha < 0.012) discard;
             float L = tex.a > 0.004 ? tex.r / tex.a : 1.0;
             // Облака белые: тень в основании только лёгкая, для объёма, без серых масс

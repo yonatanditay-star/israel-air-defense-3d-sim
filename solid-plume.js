@@ -51,7 +51,7 @@
       float mie = abs(dh) < 0.05 ? exp(-h0 / 2.5) : 2.5 * (exp(-h0 / 2.5) - exp(-h1 / 2.5)) / dh;
       float ray = abs(dh) < 0.05 ? exp(-h0 / 8.0) : 8.0 * (exp(-h0 / 8.0) - exp(-h1 / 8.0)) / dh;
       float el = max(to.y, 0.0) / dist;
-      vHaze = (1.0 - exp(-d * (mie * 0.0147 + ray * 0.0041) * (1.0 - 0.65 * hazeOrbit(h1))) * (1.0 - hazeLimit(d * 0.7, h1, el))) * smoothstep(1.0, 8.0, d) * uHazeOn;
+      vHaze = (1.0 - exp(-d * (mie * 0.0147 + ray * 0.0041) * (1.0 - 0.65 * hazeOrbit(h1))) * (1.0 - hazeLimit(d * 0.7, h1, el))) * hazeNear(d) * uHazeOn;
       return 1.0 - smoothstep(0.8, 1.0, vHaze) * (1.0 - smoothstep(5.0, 20.0, h1));
     }`;
   const FRAG = `

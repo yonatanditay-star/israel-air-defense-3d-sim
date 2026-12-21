@@ -27,20 +27,41 @@
   // Модель экспоненциальной атмосферы: рэлеевское рассеяние (высота однородной атмосферы 8 км, синий
   // рассеивается сильнее красного) + аэрозольная дымка у земли (1,2 км). Оптическая толщина считается по
   // всему лучу от камеры до точки: у земли дымка густая, с высоты слабее, из космоса почти исчезает.
+  // Все настройки солнца, воздуха, облаков, моря и края Земли — в одном месте. Солнце одно на всё: по нему
+  // светятся рельеф, небо, дымка, облака и их тени, море, лимб, дым и сами ракеты
+  const VISUAL_ATMOSPHERE_CONFIG = {
+    sun: { westOfSouthDeg: 48, elevationDeg: 38.5, discDeg: 0.62, haloIntensity: 1.0 },
+    haze: { baseDensity: 0.0147, heightFalloff: 1.5, startDistance: 3, fullDistance: 28, mieStrength: 0.55 },
+    clouds: { cloudScale: 0.86, cloudFlatness: 0.86, cloudShadowOpacity: 0.34, cloudShadowOffsetScale: 1.6, cloudSelfShade: 0.55 },
+    water: { waterFresnelStrength: 0.62, waterGlintIntensity: 0.55, waterOrbitalVeil: 0.22 },
+    limb: { limbSunInfluence: 0.65 }
+  };
+  const SUN_DIRECTION = (() => {
+    const az = (VISUAL_ATMOSPHERE_CONFIG.sun.westOfSouthDeg * Math.PI) / 180;
+    const el = (VISUAL_ATMOSPHERE_CONFIG.sun.elevationDeg * Math.PI) / 180;
+    return new THREE.Vector3(-Math.sin(az) * Math.cos(el), Math.sin(el), Math.cos(az) * Math.cos(el));
+  })();
+  const glslNum = (v) => Number(v).toFixed(5);
   const HAZE_UNIFORMS = {
     uHazeOn: { value: 1 },
     uHazeCamAltKm: { value: 50 },
     // Своя позиция камеры: встроенная cameraPosition в MeshBasicMaterial без envMap не передаётся (была бы 0,0,0)
     uHazeCamPos: { value: new THREE.Vector3() },
     uHazeInCloud: { value: 0 }, // камера внутри облака: лёгкий белый туман, сквозь него не видно дальних облаков и земли
-    uHazeSunDir: { value: new THREE.Vector3(-0.58, 0.62, 0.52).normalize() }
+    uHazeSunDir: { value: SUN_DIRECTION },
+    uSeaNoise: { value: null }, // общий шум облаков, для ряби на море
+    uSeaTime: { value: 0 }
   };
   // Цвет воздуха у горизонта: общий для неба, рельефа и облаков, чтобы даль сливалась с небом без силуэтов
   const HAZE_COLOR_GLSL = `
 vec3 hazeAirColor(vec3 rd, vec3 sun) {
   float s = 0.5 + 0.5 * dot(rd.xz, sun.xz) / max(length(rd.xz) * length(sun.xz), 1e-5);
-  return mix(vec3(0.76, 0.84, 0.92), vec3(0.90, 0.92, 0.93), s * s);
+  // Вдали от солнца прохладный голубой (Рэлей), к солнцу — мягкий тёплый молочно-золотистый (Ми)
+  vec3 c = mix(vec3(0.71, 0.82, 0.93), vec3(0.88, 0.91, 0.92), s * s);
+  return mix(c, vec3(0.99, 0.94, 0.85), ${glslNum(VISUAL_ATMOSPHERE_CONFIG.haze.mieStrength)} * pow(s, 9.0));
 }
+// Ближний и средний план чистые: дымка набирает силу постепенно
+float hazeNear(float dKm) { return smoothstep(${glslNum(VISUAL_ATMOSPHERE_CONFIG.haze.startDistance)}, ${glslNum(VISUAL_ATMOSPHERE_CONFIG.haze.fullDistance)}, dKm); }
 // Предел видимости: у земли даль пропадает к ~75 км, с подъёмом камеры отодвигается к горизонту.
 // Одинаков для рельефа, облаков и линий; elev — крутизна луча (с большой высоты тонет только пологая даль)
 float hazeOrbit(float camKm) { return smoothstep(10.0, 55.0, camKm); }
@@ -88,7 +109,10 @@ uniform float uHazeCamAltKm;
 uniform vec3 uHazeCamPos;
 uniform vec3 uHazeSunDir;
 uniform float uHazeInCloud;
+uniform sampler2D uSeaNoise;
+uniform float uSeaTime;
 varying vec3 vHazeWorld;
+float gSea = 0.0; // доля воды в пикселе, ставит шейдер тайла
 ${HAZE_COLOR_GLSL}
 // Оптическая толщина слоя с высотой однородной атмосферы sh (км) на отрезке длиной d (км) между высотами h0 и h1
 float hazeDepth(float d, float h0, float h1, float sh) {
@@ -100,10 +124,10 @@ float hazeDepth(float d, float h0, float h1, float sh) {
 float hazeAmount(vec3 ray, float groundKm, float dKm) {
   float camKm = max(uHazeCamAltKm, groundKm);
   // Воздух (Рэлей, 8 км) и аэрозоль у земли (Ми, 1,5 км): в долинах дымка гуще, чем на хребтах
-  float tau = 0.0041 * hazeDepth(dKm, groundKm, camKm, 8.0) + 0.0147 * hazeDepth(dKm, groundKm, camKm, 1.5);
+  float tau = 0.0041 * hazeDepth(dKm, groundKm, camKm, 8.0) + ${glslNum(VISUAL_ATMOSPHERE_CONFIG.haze.baseDensity)} * hazeDepth(dKm, groundKm, camKm, ${glslNum(VISUAL_ATMOSPHERE_CONFIG.haze.heightFalloff)});
   tau *= 1.0 - 0.65 * hazeOrbit(uHazeCamAltKm);
   float lim = hazeLimit(dKm, uHazeCamAltKm, max(-ray.y, 0.0) * 4.0 / max(dKm, 1e-3));
-  return (1.0 - exp(-tau) * (1.0 - lim)) * smoothstep(1.0, 8.0, dKm);
+  return (1.0 - exp(-tau) * (1.0 - lim)) * hazeNear(dKm);
 }`;
   // Линии границ на рельефе растворяются в воздухе вместе с горами, иначе они обводили бы невидимый хребет
   function fadeLineInHaze(mat) {
@@ -146,6 +170,35 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
     mat.customProgramCacheKey = () => 'dome_haze';
     return mat;
   }
+  // Море: отражение неба по Френелю, широкий блик солнца, рябь и голубая вуаль воздуха при взгляде с орбиты
+  const SEA_FRAGMENT = `
+  if (gSea > 0.01) {
+    vec3 seaV = uHazeCamPos - vHazeWorld;
+    float seaD = max(length(seaV), 1e-4);
+    seaV /= seaD;
+    // Рябь двух размеров: уклоны из разности соседних точек шума, в среднем ноль, вдали гаснут сами (мип-уровни)
+    vec2 sp = vHazeWorld.xz;
+    vec2 w1 = sp * 1.9 + uSeaTime * vec2(0.006, 0.004);
+    float a0 = texture2D(uSeaNoise, w1).r;
+    // Вдали отдельные волны не видны, а повтор рисунка был бы заметен: рябь переходит в ровный мягкий блик
+    float ripple = exp(-seaD / 1.6);
+    vec2 slope = ripple * vec2(a0 - texture2D(uSeaNoise, w1 + vec2(0.006, 0.0)).r, a0 - texture2D(uSeaNoise, w1 + vec2(0.0, 0.006)).r) * 0.55;
+    float calm = texture2D(uSeaNoise, sp * 0.021 + 0.3).r; // пятна гладкой и взъерошенной воды
+    vec3 seaN = normalize(vec3(slope.x, 1.0, slope.y));
+    float nv = max(dot(seaN, seaV), 0.0);
+    float fr = 0.02 + 0.98 * pow(1.0 - nv, 5.0);
+    vec3 refl = reflect(-seaV, seaN);
+    vec3 skyC = mix(hazeAirColor(refl, uHazeSunDir) * 0.94, vec3(0.22, 0.47, 0.82), pow(clamp(refl.y, 0.0, 1.0), 0.45));
+    vec3 sea = mix(gl_FragColor.rgb, skyC, fr * ${glslNum(VISUAL_ATMOSPHERE_CONFIG.water.waterFresnelStrength)});
+    vec3 hv = normalize(seaV + uHazeSunDir);
+    float hn = max(dot(hv, seaN), 1e-3);
+    float t2 = (1.0 - hn * hn) / (hn * hn);
+    float rough = mix(0.030, 0.062, calm);
+    float glint = exp(-t2 / rough) * mix(1.15, 0.75, calm);
+    sea += vec3(1.0, 0.89, 0.70) * glint * ${glslNum(VISUAL_ATMOSPHERE_CONFIG.water.waterGlintIntensity)} * (1.0 + (a0 - 0.45) * 0.7 * ripple);
+    sea = mix(sea, vec3(0.17, 0.37, 0.64), ${glslNum(VISUAL_ATMOSPHERE_CONFIG.water.waterOrbitalVeil)} * smoothstep(15.0, 160.0, uHazeCamAltKm));
+    gl_FragColor.rgb = mix(gl_FragColor.rgb, sea, gSea);
+  }`;
   const HAZE_FRAGMENT = `
   gl_FragColor.a *= hazeEdge(uHazeCamAltKm, (uHazeCamPos.y - vHazeWorld.y) / max(distance(vHazeWorld, uHazeCamPos), 1e-4));
   if (uHazeOn > 0.5) {
@@ -266,11 +319,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
     mat.__pullBase = pullRank * TILE_PULL_STEP;
     mat.onBeforeCompile = (shader) => {
       shader.uniforms.uTilePull = mat.__pull;
-      shader.uniforms.uHazeOn = HAZE_UNIFORMS.uHazeOn;
-      shader.uniforms.uHazeCamAltKm = HAZE_UNIFORMS.uHazeCamAltKm;
-      shader.uniforms.uHazeSunDir = HAZE_UNIFORMS.uHazeSunDir;
-      shader.uniforms.uHazeCamPos = HAZE_UNIFORMS.uHazeCamPos;
-      shader.uniforms.uHazeInCloud = HAZE_UNIFORMS.uHazeInCloud;
+      Object.assign(shader.uniforms, HAZE_UNIFORMS);
       if (seaMode) {
         const hu = harmUniforms();
         shader.uniforms.uHarmLevant = hu.uHarmLevant;
@@ -299,7 +348,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
         );
       shader.fragmentShader = shader.fragmentShader
         .replace('#include <common>', '#include <common>' + HAZE_FRAGMENT_PARS)
-        .replace('#include <fog_fragment>', '#include <fog_fragment>' + HAZE_FRAGMENT);
+        .replace('#include <fog_fragment>', '#include <fog_fragment>' + (seaMode === 'tint' ? SEA_FRAGMENT : '') + HAZE_FRAGMENT);
       if (seaMode) {
         // Мозаика Sentinel-2 в лесах и городах очень тёмная: мягко поднимаем только тени суши (вода и светлые пески не меняются)
         shader.fragmentShader = shader.fragmentShader.replace(
@@ -342,6 +391,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
             float seaK = max(max(smoothstep(0.20, 0.12, seaMx) * seaHue, smoothstep(0.07, 0.04, seaMx)), seaBlue);
             float seaLum = dot(diffuseColor.rgb, vec3(0.333));
             diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.082, 0.149, 0.267) + vec3(seaLum - 0.16) * 0.12, seaK);
+            gSea = seaK;
           }`
         );
       }
@@ -570,9 +620,9 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       // Кинематографичное многослойное освещение для реалистичного PBR-объёма металла ракет, БПЛА и батарей ПВО
       const hemi = new THREE.HemisphereLight(0xdbeafe, 0x3b332a, 0.82);
       const sun = new THREE.DirectionalLight(0xfff5e4, 1.38);
-      sun.position.set(180, 320, 140);
+      sun.position.copy(SUN_DIRECTION).multiplyScalar(400);
       const rim = new THREE.DirectionalLight(0x7dd3fc, 0.48);
-      rim.position.set(-220, 160, -180);
+      rim.position.set(-SUN_DIRECTION.x * 300, 160, -SUN_DIRECTION.z * 300); // холодный отсвет неба с теневой стороны
       this.scene.add(hemi, sun, rim);
     }
 
@@ -596,7 +646,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
         uEarthRadius: { value: earthRadius },
         uOuterRadius: { value: outerRadius },
         uKmToUnits: { value: kmToU },
-        uSunDir: { value: new THREE.Vector3(180, 320, 140).normalize() },
+        uSunDir: HAZE_UNIFORMS.uHazeSunDir,
         uCamDist: { value: 280.0 }
       };
 
@@ -750,6 +800,64 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       this.scene.add(this.atmosphereMesh);
 
       this._buildLimb();
+      this._buildSun();
+    }
+
+    // Солнце: яркий диск и мягкий ореол. Рисуется сразу после неба, до карты: горы, облака и ракеты его закрывают,
+    // а за краем Земли оно гаснет
+    _buildSun() {
+      const c = VISUAL_ATMOSPHERE_CONFIG.sun;
+      const mat = new THREE.ShaderMaterial({
+        uniforms: {
+          uSunDirection: HAZE_UNIFORMS.uHazeSunDir,
+          uCamAltKm: HAZE_UNIFORMS.uHazeCamAltKm,
+          uInCloud: HAZE_UNIFORMS.uHazeInCloud
+        },
+        vertexShader: `
+          uniform vec3 uSunDirection;
+          varying vec3 vRd;
+          void main() {
+            vec3 right = normalize(cross(vec3(0.0, 1.0, 0.0), uSunDirection));
+            vec3 up = cross(uSunDirection, right);
+            vRd = uSunDirection + (right * position.x + up * position.y) * 0.62;
+            gl_Position = projectionMatrix * vec4(mat3(viewMatrix) * vRd * 100.0, 1.0);
+          }`,
+        fragmentShader: `
+          precision highp float;
+          uniform vec3 uSunDirection;
+          uniform float uCamAltKm, uInCloud;
+          varying vec3 vRd;
+          ${HAZE_COLOR_GLSL}
+          void main() {
+            vec3 rd = normalize(vRd);
+            float a = degrees(acos(clamp(dot(rd, uSunDirection), -1.0, 1.0)));
+            float space = smoothstep(20.0, 90.0, uCamAltKm);
+            float disc = 1.0 - smoothstep(${glslNum(c.discDeg)} * 0.8, ${glslNum(c.discDeg)} * 1.25, a);
+            // В воздухе ореол широкий и мягкий, в космосе почти только сам диск
+            float halo = 0.75 * exp(-max(a - 0.5, 0.0) / 0.9) + mix(0.42, 0.14, space) * exp(-a / 3.6) + mix(0.20, 0.0, space) * exp(-a / 13.0);
+            halo *= ${glslNum(c.haloIntensity)} * (1.0 - smoothstep(18.0, 30.0, a));
+            // Планета закрывает солнце
+            float horizon = rd.y + hazeHorizon(uCamAltKm);
+            float vis = smoothstep(-0.002, 0.004, horizon) * (1.0 - uInCloud);
+            // Свет замещает синеву неба, а не складывается с ней: ореол тёплый, а не бирюзовый
+            float k = clamp(disc + halo * 1.15, 0.0, 1.0) * vis;
+            if (k < 0.004) discard;
+            gl_FragColor = vec4(min(mix(vec3(1.0, 0.92, 0.74), vec3(1.0, 0.985, 0.93), clamp(disc + halo, 0.0, 1.0)), 1.0) * k, k);
+          }`,
+        side: THREE.DoubleSide,
+        transparent: true,
+        blending: THREE.CustomBlending,
+        blendSrc: THREE.OneFactor,
+        blendDst: THREE.OneMinusSrcAlphaFactor,
+        depthWrite: false,
+        depthTest: false
+      });
+      const sun = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), mat);
+      sun.frustumCulled = false;
+      sun.renderOrder = -9.45; // после неба, до карты
+      sun.visible = this.showAtmosphere;
+      this.scene.add(sun);
+      this.sunMesh = sun;
     }
 
     // Лимб: купол вокруг камеры, один вызов отрисовки, без шагов по лучу. Карта плоская, поэтому кромка считается
@@ -803,6 +911,10 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
             col = mix(col, uTwilight * exp(-hKm / (uLine * 1.6)) + uDay * 0.45 * upper * (1.0 - line), twi * toSun);
             // Ночь: едва заметный тёмно-синий ореол
             col += uNight * upper * (1.0 - day) * (1.0 - twi);
+            // К солнцу кромка ярче и чуть теплее, от солнца глубже синяя и слабее
+            float sunSide = smoothstep(-0.9, 0.95, dot(az, uSunDirection.xz) / max(length(uSunDirection.xz), 1e-4));
+            vec3 sunTint = mix(vec3(0.34, 0.50, 0.82), vec3(1.22, 1.14, 1.04), sunSide);
+            col *= mix(vec3(1.0), sunTint, ${glslNum(VISUAL_ATMOSPHERE_CONFIG.limb.limbSunInfluence)});
             gl_FragColor = vec4(col * k, 1.0);
           }`,
         side: THREE.BackSide,
@@ -839,6 +951,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       if (this.atmosphereMesh) {
         this.atmosphereMesh.visible = this.showAtmosphere;
         this.limbMesh.visible = this.showAtmosphere;
+        this.sunMesh.visible = this.showAtmosphere;
       }
     }
 
@@ -1114,7 +1227,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       map.premultiplyAlpha = true; // без этого уменьшенные облачка сереют по краям
 
       this.cloudMat = new THREE.ShaderMaterial({
-        uniforms: { uMap: { value: map }, uInCloud: HAZE_UNIFORMS.uHazeInCloud, uHazeOn: HAZE_UNIFORMS.uHazeOn, uHazeSunDir: HAZE_UNIFORMS.uHazeSunDir, uPxPerUnit: { value: 800 } },
+        uniforms: { uMap: { value: map }, uInCloud: HAZE_UNIFORMS.uHazeInCloud, uHazeOn: HAZE_UNIFORMS.uHazeOn, uHazeSunDir: HAZE_UNIFORMS.uHazeSunDir, uPxPerUnit: { value: 800 }, uNoise: this.cloudShadow.material.uniforms.uNoise, uWind: this.cloudShadow.material.uniforms.uWind, uWeather: this.cloudShadow.material.uniforms.uWeather, uRect: this.cloudShadow.material.uniforms.uRect, uBias: this.cloudBias, uSelfShade: { value: VISUAL_ATMOSPHERE_CONFIG.clouds.cloudSelfShade } },
         vertexShader: `
           uniform float uPxPerUnit;
           varying float vSoft;
@@ -1131,6 +1244,9 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
           varying float vHaze;
           varying float vAbove;
           varying vec3 vRay;
+          varying vec4 vTop; // высота слоя, ветер, вес вида сверху, свет со стороны солнца
+          uniform float uWind;
+          uniform vec3 uHazeSunDir;
           #include <common>
           #include <logdepthbuf_pars_vertex>
           void main() {
@@ -1154,6 +1270,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
             vec2 q = vec2(position.x, position.y + 0.30 * (1.0 - above) * (1.0 - cirrus)) * vec2(aA.w, aB.x * (1.0 + 0.35 * above));
             // Издалека соседние облачка чуть шире и сливаются в сплошную пелену, а не в россыпь точек
             q *= 1.0 + 0.45 * smoothstep(110.0, 420.0, dist) * (1.0 - cirrus);
+            q *= 1.0 + 0.55 * above; // рваный рисунок сверху съедает края
             // Издалека облачко занимает пару пикселей, и его край мерцал при любом движении камеры: не даём ему стать
             // тоньше трёх пикселей, а плотность снижаем во столько же раз — облачность в целом та же
             vec2 px = vec2(aA.w, aB.x) * uPxPerUnit / dist;
@@ -1176,7 +1293,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
             float mie = abs(dh) < 0.05 ? exp(-h0 / 2.5) : 2.5 * (exp(-h0 / 2.5) - exp(-h1 / 2.5)) / dh;
             float ray = abs(dh) < 0.05 ? exp(-h0 / 8.0) : 8.0 * (exp(-h0 / 8.0) - exp(-h1 / 8.0)) / dh;
             // Облака за ~75 км у земли тонут в той же дымке, что и рельеф
-            vHaze = (1.0 - exp(-dKm * (mie * 0.0147 + ray * 0.0041) * (1.0 - 0.65 * hazeOrbit(h1))) * (1.0 - hazeLimit(dKm * 0.7, h1, max(toCam.y, 0.0) / dist))) * smoothstep(1.0, 8.0, dKm) * uHazeOn;
+            vHaze = (1.0 - exp(-dKm * (mie * ${glslNum(VISUAL_ATMOSPHERE_CONFIG.haze.baseDensity)} + ray * 0.0041) * (1.0 - 0.65 * hazeOrbit(h1))) * (1.0 - hazeLimit(dKm * 0.7, h1, max(toCam.y, 0.0) / dist))) * hazeNear(dKm) * uHazeOn;
             // С высоты облака не пропадают даже у самого горизонта, только светлеют и голубеют в воздухе;
             // у земли полностью тонут в дымке
             float low = 1.0 - smoothstep(5.0, 20.0, h1);
@@ -1190,6 +1307,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
             // Перистый слой (12–16 км) с близкой высоты виден почти с ребра: волокна сжимались в прямую светлую черту
             // во весь экран. Гасим по углу луча в каждой точке; далеко над слоем такой черты нет, там он виден до горизонта
             vGraze = vec4(wp - cameraPosition, cirrus);
+            vTop = vec4(aA.y, uWind, smoothstep(0.40, 0.85, toCam.y / dist) * smoothstep(10.0, 45.0, dist) * (1.0 - cirrus), (dot(right, uHazeSunDir) * position.x * 1.1 + dot(up, uHazeSunDir) * position.y * 1.5) * (1.0 - cirrus));
             float flat1 = 1.0 - smoothstep(2.5, 9.0, abs(cameraPosition.y - 3.5));
             vGrazeLim = mix(vec2(0.012, 0.06), vec2(0.10, 0.32), flat1);
             gl_Position = projectionMatrix * viewMatrix * vec4(wp, 1.0);
@@ -1206,6 +1324,12 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
           varying float vHaze;
           varying float vAbove;
           varying vec3 vRay;
+          varying vec4 vTop;
+          uniform sampler2D uNoise;
+          uniform sampler2D uWeather;
+          uniform vec4 uRect;
+          uniform float uBias;
+          uniform float uSelfShade;
           uniform vec3 uHazeSunDir;
           ${HAZE_COLOR_GLSL}
           #include <common>
@@ -1213,7 +1337,29 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
           void main() {
             vec4 tex = texture2D(uMap, vUv, vSoft); // мелкие рисунки берём на ступень мягче
             // Плотнее в теле облака, мягкий край остаётся: полупрозрачная белизна над тёмным морем выглядела серой
-            float alpha = min(1.0, tex.a * vAlpha * 1.3);
+            // Вид сверху: рисунок берётся из общего поля на высоте слоя, поэтому соседние облачка складываются в один
+            // рваный массив с гребнями и просветами, а не в россыпь круглых комков. К камере рисунок не привязан
+            float ta = tex.a;
+            float ridge = 0.0;
+            if (vTop.z > 0.01) {
+              vec2 cp = cameraPosition.xz + vGraze.xz * ((vTop.x - cameraPosition.y) / min(vGraze.y, -1e-3)) - vec2(vTop.y, 0.0);
+              // Само поле облачности (та же формула, что расставляет облачка) плюс мелкие клубы и прожилки
+              vec4 w = texture2D(uWeather, (cp - uRect.xy) / uRect.zw);
+              vec2 q = cp + (w.zw - 0.5) * 46.0;
+              q += (texture2D(uNoise, q / 34.0 + 0.21).rg - vec2(0.48, 0.42)) * 7.0;
+              vec4 a = texture2D(uNoise, vec2(0.82 * q.x + 0.57 * q.y, (0.82 * q.y - 0.57 * q.x) * 1.75) / 86.0);
+              vec4 b = texture2D(uNoise, (mat2(0.788, 0.616, -0.616, 0.788) * q + 11.3) / 23.0);
+              vec4 n1 = texture2D(uNoise, (q + 4.7) / 9.7);
+              vec4 n2 = texture2D(uNoise, vec2(0.82 * q.x + 0.57 * q.y, (0.82 * q.y - 0.57 * q.x) * 1.5) / 4.3 + 0.4);
+              vec4 n3 = texture2D(uNoise, q.yx / 1.7);
+              float body = mix(a.r * 0.62 + b.r * 0.38, a.r * 0.42 + b.r * 0.20 + b.g * 0.38, w.y) + (n1.r - 0.5) * 0.42 - (1.02 - w.x * 0.86) + uBias;
+              body += (n1.g - 0.42) * 0.16 + (n2.g - 0.42) * 0.22 + (n3.r - 0.48) * 0.12;
+              // Переход между видами — не полупрозрачное наложение: рисунок постепенно «выедает» облачка с краёв
+              float s = smoothstep(-0.02, 0.13, body + (1.0 - vTop.z) * 0.5);
+              ta = mix(ta, smoothstep(0.02, 0.45, sqrt(tex.a)), vTop.z) * s * (0.55 + 0.45 * s);
+              ridge = ((b.b - 0.5) * 0.5 + (n1.b - 0.5) * 1.1 + (n2.b - 0.5) * 1.0 + (n3.b - 0.5) * 0.5 - 0.10 * (1.0 - smoothstep(0.05, 0.4, body))) * vTop.z;
+            }
+            float alpha = min(1.0, ta * vAlpha * (1.3 + 0.35 * vTop.z));
             if (vGraze.w > 0.5) alpha *= smoothstep(vGrazeLim.x, vGrazeLim.y, abs(vGraze.y) / length(vGraze.xyz));
             // Даль, растворённая в дымке: десятки слоёв с плотностью 1–3% складывались с ошибкой округления цвета, и над
             // горизонтом проступала мятная полоса. Рисуем реже, но плотнее: в среднем то же, а ошибка не копится
@@ -1226,7 +1372,9 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
             float L = tex.a > 0.004 ? tex.r / tex.a : 1.0;
             // Облака белые: тень в основании только лёгкая, для объёма, без серых масс
             L = 0.45 + 0.55 * mix(L, 1.0, vAbove * 0.6) * mix(0.9, 1.0, vTint);
-            vec3 col = mix(vec3(0.76, 0.80, 0.88), vec3(1.0, 0.99, 0.96), smoothstep(0.45, 0.98, L));
+            // Сторона к солнцу светлее, обратная — прохладная серо-голубая; сверху то же делают гребни массива
+            L += uSelfShade * (vTop.w * 0.42 * (1.0 - 0.7 * vTop.z) + ridge * 0.95 - 0.16 * vTop.z);
+            vec3 col = mix(vec3(0.74, 0.80, 0.90), vec3(1.0, 0.99, 0.96), smoothstep(0.42, 0.98, L));
             col = mix(col, hazeAirColor(vRay, uHazeSunDir), vHaze);
             gl_FragColor = vec4(col * alpha, alpha);
             #include <logdepthbuf_fragment>
@@ -1259,6 +1407,8 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       const quad = new THREE.Float32BufferAttribute([-0.5, -0.5, 0, 0.5, -0.5, 0, 0.5, 0.5, 0, -0.5, 0.5, 0], 3);
       const n = Math.ceil(SIZE / step);
       const st = SIZE / n;
+      const CS = VISUAL_ATMOSPHERE_CONFIG.clouds.cloudScale;
+      const CF = VISUAL_ATMOSPHERE_CONFIG.clouds.cloudFlatness;
       for (const [x0, z0] of list) {
         const a = [];
         const b = [];
@@ -1278,14 +1428,14 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
             const high = this._cfHigh; // высота яруса в этом районе, 0..1
             const ground = this.getTerrainY(x, z);
             // Светотень: если в сторону солнца облачность плотнее, это место в тени, если реже — освещённый склон
-            const relief = (body - this._cloudField(x - 1.8, z + 1.6)) * 4.2;
+            const relief = (body - this._cloudField(x + SUN_DIRECTION.x * 2.9, z + SUN_DIRECTION.z * 2.9)) * 4.2;
             const tint = Math.max(0.5, Math.min(1, 0.72 + relief + 0.12 * k + 0.08 * Math.random()));
             if (Math.random() > (type - 0.12) * 3.2) {
-              if (k < 0.18 && Math.random() < 0.6) continue; // без тонкой полупрозрачной (серой над морем) пелены
+              if (k < 0.22 && Math.random() < 0.85) continue; // без тонкой полупрозрачной (серой над морем) пелены
               // Слоистые: низкая сплошная пелена из широких плоских облаков
               const w = st * (2.1 + 1.9 * k) * (0.8 + 0.5 * Math.random());
               const y = Math.max(ground + 0.16, 0.63 + 0.45 * high + 0.12 * Math.random());
-              add(x, y, z, w, w * (0.40 + 0.14 * Math.random()), Math.min(0.9, 0.48 + k * 0.55), Math.min(1, tint + 0.06), 8 + ((Math.random() * 4) | 0));
+              add(x, y, z, w, w * (0.40 + 0.14 * Math.random()), Math.min(0.92, 0.66 + k * 0.4), Math.min(1, tint + 0.06), 8 + ((Math.random() * 4) | 0));
               // Из пелены местами выступают пухлые вершины
               if (k > 0.3 && Math.random() < 0.45) {
                 const r = st * (0.9 + 1.1 * Math.random());
@@ -1295,8 +1445,9 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
             }
             // Кучевые: основание на высоте яруса (2,4–7,5 км), размер и пропорции у каждого свои
             const small = 1 - 0.38 * high; // чем выше ярус, тем мельче облачка
-            const w = st * (1.15 + 1.75 * k) * (0.6 + 0.95 * Math.random() * Math.random() + 0.25 * Math.random()) * small;
-            const h = w * (0.42 + 0.26 * Math.random());
+            // По краям массивов — россыпь мелких, в середине крупные слитые
+            const w = CS * st * (0.72 + 2.15 * k) * (0.6 + 0.95 * Math.random() * Math.random() + 0.25 * Math.random()) * small;
+            const h = CF * w * (0.42 + 0.26 * Math.random());
             const y = Math.max(ground + 0.14, 0.60 + 1.28 * high + 0.09 * Math.random());
             const al = Math.min(0.92, 0.6 + k * 0.42 + Math.random() * 0.12);
             const pick = () => (Math.random() * 8) | 0;
@@ -1503,6 +1654,8 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
           uNoise: { value: this._makeCloudNoise() },
           uRect: { value: rect },
           uWind: { value: 0 },
+          uOpacity: { value: VISUAL_ATMOSPHERE_CONFIG.clouds.cloudShadowOpacity },
+          uSunShift: { value: new THREE.Vector2(SUN_DIRECTION.x, SUN_DIRECTION.z).multiplyScalar(VISUAL_ATMOSPHERE_CONFIG.clouds.cloudShadowOffsetScale / SUN_DIRECTION.y) },
           uBias: this.cloudBias
         },
         vertexShader: `
@@ -1520,6 +1673,8 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
           uniform vec4 uRect;
           uniform float uWind;
           uniform float uBias;
+          uniform float uOpacity;
+          uniform vec2 uSunShift;
           varying vec3 vPos;
           ${HAZE_COLOR_GLSL}
           #include <common>
@@ -1527,29 +1682,39 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
           void main() {
             #include <logdepthbuf_fragment>
             vec3 rd = normalize(vPos - cameraPosition);
-            if (cameraPosition.y < 0.6 || rd.y > -0.02) discard;
-            vec2 g = cameraPosition.xz - rd.xz * cameraPosition.y / rd.y + vec2(-1.12, 1.0) - vec2(uWind, 0.0);
+            if (rd.y > -0.004) discard;
+            // Точка земли под лучом, сдвинутая к солнцу на высоту яруса облаков в этом районе
+            vec2 g = cameraPosition.xz - rd.xz * cameraPosition.y / rd.y - vec2(uWind, 0.0);
+            float high = clamp((texture2D(uNoise, g / 260.0 + vec2(0.37, 0.11)).r - 0.25) * 2.0, 0.0, 1.0);
+            g += uSunShift * mix(0.75, 1.75, high);
             vec4 w = texture2D(uWeather, (g - uRect.xy) / uRect.zw);
             if (1.02 - w.x * 0.86 - uBias > 0.93) discard;
             vec2 q = g + (w.zw - 0.5) * 46.0;
-            vec4 a = texture2D(uNoise, q / 71.0);
+            q += (texture2D(uNoise, q / 34.0 + 0.21).rg - vec2(0.48, 0.42)) * 7.0;
+            vec4 a = texture2D(uNoise, vec2(0.82 * q.x + 0.57 * q.y, (0.82 * q.y - 0.57 * q.x) * 1.75) / 86.0);
             vec4 b = texture2D(uNoise, (mat2(0.788, 0.616, -0.616, 0.788) * q + 11.3) / 23.0);
-            float c = texture2D(uNoise, (q + 4.7) / 5.3).r;
-            float body = mix(a.r * 0.62 + b.r * 0.38, a.r * 0.42 + b.r * 0.20 + b.g * 0.38, w.y) + (c - 0.5) * 0.3 - (1.02 - w.x * 0.86) + uBias;
-            float s = clamp(body * 4.0 + 0.1, 0.0, 1.0) * 0.24 * smoothstep(0.6, 4.0, cameraPosition.y) * smoothstep(-0.02, -0.12, rd.y + hazeHorizon(max(cameraPosition.y, 0.0) * 4.0));
+            float c = texture2D(uNoise, (q + 4.7) / 9.7).r;
+            float body = mix(a.r * 0.62 + b.r * 0.38, a.r * 0.42 + b.r * 0.20 + b.g * 0.38, w.y) + (c - 0.5) * 0.42 - (1.02 - w.x * 0.86) + uBias;
+            float s = smoothstep(0.075, 0.21, body) * uOpacity;
+            // Вдали тень тонет в воздухе вместе с землёй
+            float camKm = max(cameraPosition.y, 0.0) * 4.0;
+            float dKm = camKm / -rd.y;
+            s *= exp(-dKm * 0.012 * (1.0 - 0.9 * hazeOrbit(camKm))) * smoothstep(-0.004, -0.06, rd.y + hazeHorizon(camKm));
             if (s < 0.01) discard;
             gl_FragColor = vec4(0.0, 0.0, 0.0, s);
           }`,
         transparent: true,
         depthWrite: false,
+        depthTest: false, // ложится на рельеф: рисуется сразу после карты
         side: THREE.DoubleSide
       });
+      HAZE_UNIFORMS.uSeaNoise.value = mat.uniforms.uNoise.value;
       const geo = new THREE.PlaneGeometry(rect.z, rect.w);
       geo.rotateX(-Math.PI / 2);
       const mesh = new THREE.Mesh(geo, mat);
-      mesh.position.set(rect.x + rect.z / 2, 0.55, rect.y + rect.w / 2);
+      mesh.position.set(rect.x + rect.z / 2, 0, rect.y + rect.w / 2);
       mesh.frustumCulled = false;
-      mesh.renderOrder = 13;
+      mesh.renderOrder = -6.7;
       this.cloudShadow = mesh;
       this.cloudsGroup.add(mesh);
     }
@@ -1598,15 +1763,18 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       this._cfHigh = Math.max(0, Math.min(1, (samp(N, qx / 260 + 0.37, qz / 260 + 0.11, 0, true) - 0.25) * 2));
       qx += (samp(u.uWeather.value, wu, wv, 2, false) - 0.5) * 46;
       qz += (samp(u.uWeather.value, wu, wv, 3, false) - 0.5) * 46;
+      const wu2 = qx / 34 + 0.21, wv2 = qz / 34 + 0.21;
+      qx += (samp(N, wu2, wv2, 0, true) - 0.48) * 7;
+      qz += (samp(N, wu2, wv2, 1, true) - 0.42) * 7;
       const bx = (0.788 * qx - 0.616 * qz + 11.3) / 23;
       const bz = (0.616 * qx + 0.788 * qz + 11.3) / 23;
-      const aR = samp(N, qx / 71, qz / 71, 0, true);
+      const aR = samp(N, (0.82 * qx + 0.57 * qz) / 86, ((0.82 * qz - 0.57 * qx) * 1.75) / 86, 0, true); // гряды вытянуты вдоль ветра
       const bR = samp(N, bx, bz, 0, true);
       const bG = samp(N, bx, bz, 1, true);
       const flat = aR * 0.62 + bR * 0.38;
       const cum = aR * 0.42 + bR * 0.2 + bG * 0.38;
-      const cR = samp(N, (qx + 4.7) / 5.3, (qz + 4.7) / 5.3, 0, true);
-      return flat + (cum - flat) * type + (cR - 0.5) * 0.3 - need;
+      const cR = samp(N, (qx + 4.7) / 9.7, (qz + 4.7) / 9.7, 0, true);
+      return flat + (cum - flat) * type + (cR - 0.5) * 0.42 - need;
     }
 
     // Карта погоды на всю карту мира симулятора: R — покрытие, G — тип (слоистые/кучевые). Каждый вход — новая.
@@ -1792,6 +1960,17 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       };
       norm(R, 0);
       norm(G, 1);
+      // B — освещённость: наклон «клубов» к солнцу (0,5 — ровно, больше — склон к солнцу)
+      const sl = Math.hypot(SUN_DIRECTION.x, SUN_DIRECTION.z);
+      const ox = Math.round((SUN_DIRECTION.x / sl) * 7), oy = Math.round((SUN_DIRECTION.z / sl) * 7);
+      for (let y = 0; y < N; y++) {
+        for (let x = 0; x < N; x++) {
+          const p = (((y + oy) & (N - 1)) * N + ((x + ox) & (N - 1))) * 4;
+          const m = (((y - oy) & (N - 1)) * N + ((x - ox) & (N - 1))) * 4;
+          const d = (data[m] - data[p]) * 0.5 + (data[m + 1] - data[p + 1]) * 0.7;
+          data[(y * N + x) * 4 + 2] = Math.max(0, Math.min(255, 128 + d * 1.1));
+        }
+      }
       for (let i = 3; i < data.length; i += 4) data[i] = 255;
       const tex = new THREE.DataTexture(data, N, N, THREE.RGBAFormat);
       tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
@@ -2625,7 +2804,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
               const nx = -dx * 3 * invLen;
               const ny = invLen;
               const nz = -dz * 3 * invLen;
-              const ndotl = nx * -0.58 + ny * 0.62 + nz * 0.52;
+              const ndotl = nx * SUN_DIRECTION.x + ny * SUN_DIRECTION.y + nz * SUN_DIRECTION.z;
               shade = Math.max(0.66, Math.min(1.18, 0.65 + ndotl * 0.60));
             }
             colors[i * 3] = shade;
@@ -12079,6 +12258,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       // Высота камеры над уровнем моря для дымки (км)
       HAZE_UNIFORMS.uHazeCamAltKm.value = Math.max(0, this.camera.position.y) * 4.0;
       HAZE_UNIFORMS.uHazeCamPos.value.copy(this.camera.position);
+      HAZE_UNIFORMS.uSeaTime.value = (performance.now() / 1000) % 1000;
 
       // Обновляем объёмные 3D-облака (дрейф по ветру и мягкое рассеивание в упор)
       this._updateClouds3D(dt);

@@ -7759,7 +7759,81 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       this.timeScale = scale;
     }
 
+    // Слежение за отработавшей ступенью: угол и приближение остаются как были, кадр плавно переезжает на неё
+    followStage(id) {
+      const f = this.spentStages.find(id);
+      if (!f) return;
+      this._startFollowGlide(f.body.pos);
+      this.focusedThreatId = id;
+      this._stageCam = { id, threatId: f.stage.threatId, pos: f.body.pos.clone(), vel: f.body.vel.clone(), broken: false, hold: 0 };
+      this.autoRotate = false;
+      this.targetCam.distance = Math.max(0.006, Math.min(this.targetCam.distance, 0.0115));
+      this._emitThreats();
+    }
+
+    // Клавиша B и кнопка в карточке: ракета ↔ её ступень
+    toggleStageFollow() {
+      const id = this.focusedThreatId;
+      if (!id) return;
+      if (this._stageCam && this._stageCam.id === id) {
+        const t = this.threats.find((x) => x.id === this._stageCam.threatId && x.alive);
+        if (t) this._returnToWarhead(t);
+        return;
+      }
+      const stageId = this.spentStages.findByThreat(id);
+      if (stageId) this.followStage(stageId);
+    }
+
+    _returnToWarhead(t) {
+      this._startFollowGlide(t.currentPos || this._threatPosAt(t, Math.min(1, t.t)));
+      this._followGlide.fromStage = true; // пока камера летит к боевой части, время идёт ×1: на ×50 она успела бы упасть
+      this.focusedThreatId = t.id;
+      this._stageCam = null;
+      this.targetCam.distance = 0.0068;
+      this._emitThreats();
+    }
+
+    // Сдвиг от нового объекта к прежней точке кадра; за время переезда он тает до нуля
+    _startFollowGlide(toPos) {
+      const c = this.camState;
+      this._followGlide = { off: new THREE.Vector3(c.targetX, c.targetY, c.targetZ).sub(toPos), age: 0 };
+    }
+
+    // Точка кадра при слежении за ступенью: сама ступень, затем главный обломок, затем возврат к боевой части
+    _updateStageCam(dt, simDt) {
+      const sc = this._stageCam;
+      const f = this.spentStages.find(sc.id);
+      if (f) {
+        sc.pos.copy(f.body.pos);
+        sc.vel.copy(f.body.vel);
+        if (f.broken && !sc.broken) {
+          sc.broken = true;
+          this.targetCam.distance = Math.max(this.targetCam.distance, 0.075); // отъезд, чтобы обломки поместились в кадр
+        }
+        return sc.pos;
+      }
+      if (simDt > 0) {
+        sc.hold += dt;
+        sc.vel.multiplyScalar(Math.exp(-3 * dt));
+        sc.pos.addScaledVector(sc.vel, Math.min(simDt, dt));
+      }
+      if (sc.hold < 1.3) return sc.pos;
+      const t = this.threats.find((x) => x.id === sc.threatId && x.alive);
+      if (t) {
+        this._returnToWarhead(t);
+        return t.currentPos || sc.pos;
+      }
+      this.unfollowThreat(); // боевой части уже нет: камера остаётся на месте
+      return null;
+    }
+
     followThreat(id, smooth = false) {
+      if (this.spentStages.find(id)) {
+        this.followStage(id);
+        return;
+      }
+      this._stageCam = null;
+      this._followGlide = null;
       const t = this.threats.find((item) => item.id === id && item.alive);
       const ic = !t ? this.interceptors.find((item) => item.id === id && item.alive) : null;
       if (!t && !ic) {
@@ -7840,6 +7914,8 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
     }
 
     unfollowThreat() {
+      this._stageCam = null;
+      this._followGlide = null;
       if (this.focusedThreatId !== null) {
         this.focusedThreatId = null;
         this._emitThreats();
@@ -8043,6 +8119,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
             maxSpeedLabel: t.speedLabel,
             color: t.color,
             focused: t.id === this.focusedThreatId,
+            stageId: this.trailerRunning ? null : this.spentStages.findByThreat(t.id),
             impactArea: t.impactArea || 'Тель-Авив',
             impactCoords: t.impactCoords || '',
             altitudeKm: Number((Math.max(0, tPos.y / window.KM_TO_UNITS)).toFixed(2)),
@@ -8093,7 +8170,22 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
             impactArea: ic.threat ? ic.threat.impactArea : 'Тель-Авив'
           };
         });
-        this.callbacks.onThreatsChange([...threatItems, ...icItems]);
+        // Ступени — отдельный вид строк: в счётчик целей они не входят
+        const stageItems = this.trailerRunning
+          ? []
+          : this.spentStages.list().map(({ stage, body, broken }) => ({
+              id: stage.id,
+              kind: 'stage',
+              label: stage.label,
+              color: stage.color,
+              focused: stage.id === this.focusedThreatId,
+              speedLabel: this._formatSpeed(body.vel.length() / window.KM_TO_UNITS),
+              altitudeKm: Number((Math.max(0, body.pos.y) / window.KM_TO_UNITS).toFixed(2)),
+              heatPct: Math.round((broken ? body.glow || 0 : body.heat) * 100),
+              stateLabel: broken ? 'Обломки догорают' : body.heat > 0.06 ? 'Раскаляется' : body.vel.y < 0 ? 'Падает' : 'Летит по инерции',
+              hasWarhead: this.threats.some((t) => t.id === stage.threatId && t.alive)
+            }));
+        this.callbacks.onThreatsChange([...threatItems, ...icItems, ...stageItems]);
       }
     }
 
@@ -10686,6 +10778,8 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       this.fadingWakes = [];
       this._pendingLaunchTimers = [];
       this.focusedThreatId = null;
+      this._stageCam = null;
+      this._followGlide = null;
       this.stageSlowMoTimer = 0;
       this._emitThreats();
     }
@@ -11152,6 +11246,9 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
         }
       } else if (!cinematicActive && this.trailerRunning && this.trailerSpeedMult > 1) {
         cinematicScale = this.timeScale * this.trailerSpeedMult;
+      } else if (!cinematicActive && (this._stageCam || (this._followGlide && this._followGlide.fromStage)) && cinematicScale > 1) {
+        // Камера на ступени: нагрев и распад длятся секунды, на ×10 их не увидеть. Кнопка скорости не меняется
+        cinematicScale = this._stageCam ? Math.min(cinematicScale, this.spentStages.watchScale(this._stageCam.id)) : 1;
       }
 
       this.currentEffectiveScale = cinematicScale;
@@ -11560,6 +11657,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
           threat.stageSeparated = true;
           // Ракета остаётся той же; ступень, газ, нагрев и обломки ведёт отдельный модуль staging3d.js
           this.spentStages.separate(threat, pos, threatScale, simDt);
+          this._stagesListed = -1; // список целей обновится в этом же кадре
 
           const altKm = Math.max(1, Math.round(pos.y / window.KM_TO_UNITS));
           this._log(
@@ -11690,6 +11788,12 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       }
       this.detachedStages = this.detachedStages.filter((st) => !st.dead);
       this.spentStages.update(simDt);
+      if (this._stageCam) focusedPos = this._updateStageCam(dt, simDt);
+      const stagesNow = this.spentStages.list().length;
+      if (stagesNow !== this._stagesListed) {
+        this._stagesListed = stagesNow;
+        this._emitThreats();
+      }
 
       for (const ic of this.interceptors) {
         if (!ic.alive) continue;
@@ -11898,6 +12002,13 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       this.interceptors = this.interceptors.filter((i) => i.alive);
 
       // 2. Теперь ставим камеру строго по свежей позиции цели, перехватчика или кинематографичной смотровой точки сбоку!
+      if (this._followGlide && focusedPos) {
+        const g = this._followGlide;
+        g.age += dt;
+        const k = Math.min(1, g.age / 1.4);
+        focusedPos = focusedPos.clone().addScaledVector(g.off, 1 - k * k * (3 - 2 * k));
+        if (k >= 1) this._followGlide = null;
+      }
       const activeCamFocus = cinematicMid || focusedPos;
       if (activeCamFocus) {
         this.targetCam.targetX = activeCamFocus.x;

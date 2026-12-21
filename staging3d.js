@@ -34,6 +34,7 @@
       this.noses = []; // боевые части, плавно сдвигаемые в центр узла ракеты
       this.clock = 0;
       this.lastDeath = 0;
+      this.seq = 0;
       this._a = new THREE.Vector3();
       this._b = new THREE.Vector3();
       this._q = new THREE.Quaternion();
@@ -149,6 +150,10 @@
       const side = new THREE.Vector3(rnd(-1, 1), rnd(-1, 1), rnd(-1, 1)).cross(back).normalize();
       const path = this._makePath(threat);
       const b = {
+        id: `stage-${++this.seq}`, // по нему за ступенью, а потом и за обломком следит камера
+        threatId: threat.id,
+        label: `Ступень ${threat.label}`,
+        color: threat.color,
         m,
         kind: threat.modelType,
         path,
@@ -207,10 +212,11 @@
     _breakUp(b) {
       const n = 3 + Math.floor(Math.random() * 3);
       const u = this.km / 1000;
+      let main = null;
       for (let i = 0; i < n; i++) {
         if (this.debris.length >= CFG.maxDebris) this.debris.shift();
         const life = rnd(...CFG.debrisLife);
-        this.debris.push({
+        const d = {
           pos: b.pos.clone(),
           vel: new THREE.Vector3(rnd(-1, 1), rnd(-1, 1), rnd(-1, 1)).normalize().multiplyScalar(rnd(5, 25) * u).add(b.vel),
           beta: rnd(...CFG.debrisBeta),
@@ -221,8 +227,12 @@
           age: 0,
           life,
           emit: 0
-        });
+        };
+        this.debris.push(d);
+        if (!main || d.life > main.life) main = d;
       }
+      // Камера ведёт самый живучий обломок: он гаснет последним, поэтому кадр не перескакивает между обломками
+      main.stage = b;
       this._emit(b.pos, b.vel, 0.6, 0.004, 0.02, 1, 0.8, 0.45, 0.9, 0, 14);
     }
 
@@ -449,6 +459,34 @@
           this._emit(this._a, { x: v.x * 0.55, y: v.y * 0.55, z: v.z * 0.55 }, 0.35, 0.0016, 0.0004, 1, 0.72, 0.5, 0.5 * k, 0, 1.6, back);
         }
       }
+    }
+
+    // ---------- Для камеры слежения ----------
+    // Целая ступень или её главный обломок; null — ничего не осталось
+    find(id) {
+      const b = this.boosters.find((x) => x.id === id);
+      if (b) return { stage: b, body: b, broken: false };
+      const d = this.debris.find((x) => x.stage && x.stage.id === id);
+      return d ? { stage: d.stage, body: d, broken: true } : null;
+    }
+    findByThreat(threatId) {
+      const b = this.boosters.find((x) => x.threatId === threatId);
+      if (b) return b.id;
+      const d = this.debris.find((x) => x.stage && x.stage.threatId === threatId);
+      return d ? d.stage.id : null;
+    }
+    // Предел ускорения времени, пока камера на ступени: в плотном воздухе плавно снижается до ×1, на распаде ×1
+    watchScale(id) {
+      const f = this.find(id);
+      if (!f) return 1; // обломки только что погасли: кадр задерживается на миг
+      if (f.broken) return 1;
+      if (f.body.vel.y >= 0 || f.body.pos.y / this.km > 85) return Infinity;
+      return 1 + 9 * clamp01((0.3 - f.body.heat) / 0.2);
+    }
+    list() {
+      const out = this.boosters.map((b) => ({ stage: b, body: b, broken: false }));
+      this.debris.forEach((d) => d.stage && out.push({ stage: d.stage, body: d, broken: true }));
+      return out;
     }
 
     // ---------- Кадр ----------

@@ -127,22 +127,29 @@
     'div',
     'm-follow',
     '<div class="m-follow-main"><b data-f="name"></b><div><span data-f="alt"></span><span data-f="spd"></span><span data-f="tti"></span></div></div>' +
-      '<button type="button" aria-label="Прекратить слежение">✕</button>'
+      '<button type="button" class="m-follow-stage" hidden></button>' +
+      '<button type="button" class="m-follow-close" aria-label="Прекратить слежение">✕</button>'
   );
   const fset = (k, v) => {
     follow.querySelector(`[data-f="${k}"]`).textContent = v;
   };
-  follow.querySelector('button').addEventListener('click', () => engine.unfollowThreat());
+  follow.querySelector('.m-follow-close').addEventListener('click', () => engine.unfollowThreat());
+  const stageBtn = follow.querySelector('.m-follow-stage');
+  stageBtn.addEventListener('click', () => engine.toggleStageFollow());
   viewport.appendChild(follow);
   window.addEventListener('pvo:threats', (e) => {
     const { focused, live } = e.detail;
     cell('live').textContent = String(live);
     follow.classList.toggle('show', !!focused);
     if (!focused) return;
+    const onStage = focused.kind === 'stage';
+    stageBtn.hidden = !(onStage ? focused.hasWarhead : focused.stageId);
+    const stageText = onStage ? 'Боеголовка' : 'Ступень';
+    if (stageBtn.textContent !== stageText) stageBtn.textContent = stageText;
     fset('name', focused.label || '');
     fset('alt', Number.isFinite(focused.altitudeKm) ? `↑ ${focused.altitudeKm.toFixed(1)} км` : '');
     fset('spd', focused.speedLabel || '');
-    fset('tti', focused.ttiLabel ? `⏱ ${focused.ttiLabel}` : '');
+    fset('tti', onStage ? focused.stateLabel : focused.ttiLabel ? `⏱ ${focused.ttiLabel}` : '');
   });
 
   // ---------- Правая колонка быстрых кнопок ----------

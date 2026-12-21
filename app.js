@@ -309,7 +309,7 @@
     },
     onThreatsChange(list) {
       const focusedItem = list.find((t) => t.focused) || null;
-      const liveThreats = list.filter((t) => t.kind !== 'interceptor');
+      const liveThreats = list.filter((t) => t.kind === 'threat');
       window.dispatchEvent(new CustomEvent('pvo:threats', { detail: { focused: focusedItem, live: liveThreats.length } }));
       if (activeCountBadgeEl) {
         activeCountBadgeEl.textContent = String(liveThreats.length);
@@ -730,6 +730,13 @@
   }
 
   // ==================== ЖИВАЯ КАРТОЧКА СЛЕЖЕНИЯ (ПРАВАЯ ПАНЕЛЬ) ====================
+  // Карточка перерисовывается несколько раз в секунду, поэтому кнопку ловим по нажатию, а не по отпусканию
+  specCardEl.addEventListener('pointerdown', (e) => {
+    if (e.button === 0 && e.target.closest('[data-stage-toggle]')) engine.toggleStageFollow();
+  });
+  const stageToggleHtml = (label) =>
+    `<button class="tool-pill" data-stage-toggle title="Клавиша B" style="width: 100%; margin: 8px 0 4px;">${label}</button>`;
+
   function renderFocusedCard(item) {
     const altText = Number.isFinite(item.altitudeKm) ? `${item.altitudeKm.toFixed(2)} км` : '0.00 км';
     if (item.kind === 'threat') {
@@ -770,6 +777,7 @@
           </div>
           <button class="mini-btn" id="btnCardUnfollow" title="Открепить камеру (ESC)">✕</button>
         </div>
+        ${item.stageId ? stageToggleHtml('Следить за ступенью (B)') : ''}
 
         <div class="spec-grid">
           <div class="spec-cell">
@@ -789,6 +797,33 @@
             <div class="spec-cell-val" style="color: #34d399">${item.interceptorSpeed}</div>
           </div>
           ${timingHtml}
+        </div>
+      `;
+    } else if (item.kind === 'stage') {
+      specCardEl.innerHTML = `
+        <div class="spec-header-row">
+          <div class="spec-header">
+            <span class="spec-tier" style="color: ${item.color}">СЛЕЖЕНИЕ · ОТРАБОТАВШАЯ СТУПЕНЬ</span>
+            <div class="spec-name">${item.label}</div>
+            <div class="spec-hebrew">${item.stateLabel}</div>
+          </div>
+          <button class="mini-btn" id="btnCardUnfollow" title="Открепить камеру (ESC)">✕</button>
+        </div>
+        ${item.hasWarhead ? stageToggleHtml('Вернуться к боеголовке (B)') : ''}
+
+        <div class="spec-grid">
+          <div class="spec-cell">
+            <div class="spec-cell-label">Высота</div>
+            <div class="spec-cell-val" style="color: #fbbf24">${altText}</div>
+          </div>
+          <div class="spec-cell">
+            <div class="spec-cell-label">Скорость</div>
+            <div class="spec-cell-val" style="color: #38bdf8">${item.speedLabel}</div>
+          </div>
+          <div class="spec-cell" style="grid-column: span 2;">
+            <div class="spec-cell-label">Нагрев</div>
+            <div class="spec-cell-val" style="color: #fdba74">${item.heatPct}%</div>
+          </div>
         </div>
       `;
     } else {
@@ -1362,7 +1397,7 @@
   }
   updateMarkerToggleButtons();
 
-  // ==================== ГОРЯЧИЕ КЛАВИШИ (Space / H / T / D / ESC) ====================
+  // ==================== ГОРЯЧИЕ КЛАВИШИ (Space / H / T / B / ESC) ====================
   // Отпускание пробела тоже гасим, иначе кнопка в фокусе (например, «Сверху») нажалась бы и сменила ракурс
   window.addEventListener('keyup', (e) => {
     if (e.code !== 'Space') return;
@@ -1386,6 +1421,8 @@
       setHudHidden(!hudHidden);
     } else if (e.code === 'KeyT') {
       toggleTrails();
+    } else if (e.code === 'KeyB') {
+      if (!e.repeat) engine.toggleStageFollow();
     } else if (e.code === 'Digit1' || e.code === 'Digit2') {
       const map = { Digit1: 'iso', Digit2: 'top' };
       const preset = map[e.code];

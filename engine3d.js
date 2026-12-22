@@ -3487,9 +3487,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
         dl.scale = 0.32;
         dl.scale0 = Math.max(D0.minTimeScale, Math.min(D0.maxTimeScale, (h.p.shellLife * D0.growthFrac) / Math.max(1, D0.sceneRealSec - D0.exitSec)));
         dl.center.copy(pos);
-        // Чуть сверху и наискось — за гало виден голубой лимб, а не только чёрный космос.
-        // В «Power» ракурс перехвата не меняется: после удара только отъезд
-        if (!this.powerRunning) this.slowMoPitch = 0.14;
+        // Ракурс перехвата после удара не меняется (ни вниз к Земле, ни вбок): только отъезд назад
       }
     }
 
@@ -9733,7 +9731,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       const veilKm = Math.min(this._exoLayerKm(cfg.veil, P.veilMax, P.veilLife, h.age), shellKm * D.veilWeight);
       const drag = cfg.debris.dragSec;
       const debrisKm = (P.debrisVmax || 0) * cfg.debris.coneSpeedMul * drag * (1 - Math.exp(-h.age / drag));
-      const shift = this.powerRunning ? 0 : debrisKm * D.centerShift; // в «Power» взгляд не смещается: чистый отъезд
+      const shift = 0; // взгляд не смещается по импульсу: чистый отъезд по той же линии (D.centerShift больше не применяется)
       const R = (Math.max(shellKm * (1 + (P.stretch - 1) * 0.85), veilKm * P.stretch, debrisKm, P.coreR) + shift) * U;
       // Центр кадра плавно смещается по импульсу — туда, куда уходит основная масса обломков
       dl.center.copy(h.origin).addScaledVector(h.dir, shift * U);

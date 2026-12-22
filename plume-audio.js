@@ -24,7 +24,8 @@
     launchVoices: 4,
     // Камера следит за ракетой (или ближе nearKm к баллистике, «Хецу», «Праще»): мотор слышен сразу, без задержки и Доплера, и в космосе тоже.
     // В разрежённом воздухе остаётся глухой низкий рокот «через корпус» (hullHz), без треска, шипения и свиста.
-    nearKm: 5, followMaxKm: 2, nearAirFloor: 0.45, hullHz: 320,
+    nearKm: 5, followMaxKm: 2, airborneKm: 0.2, // РСЗО и «Тамир» вблизи слышны сразу, только когда камера в воздухе (с земли — по физике)
+    nearAirFloor: 0.45, hullHz: 320,
     ignitionGain: 0.9,
     echo: [[0.19, 980, 0.15, -0.45], [0.41, 640, 0.105, 0.5], [0.74, 420, 0.07, -0.25]], // с, Гц, доля, панорама
     echoMaxAltKm: 3,
@@ -276,7 +277,7 @@
       tr.cls = CFG.classes[cls] ? cls : 'ballisticMid';
       tr.cx = x; tr.cy = y; tr.cz = z; tr.cp = power;
       tr.followed = followed;
-      tr.near = followed || (!SMALL[tr.cls] && !!camPos && Math.hypot(x - camPos.x, y - camPos.y, z - camPos.z) < CFG.nearKm * kmToUnits);
+      tr.near = followed || (!!camPos && (!SMALL[tr.cls] || camPos.y > CFG.airborneKm * kmToUnits) && Math.hypot(x - camPos.x, y - camPos.y, z - camPos.z) < CFG.nearKm * kmToUnits);
       if (tr.n && this.now - tr.lastT < tr.step) return;
       if (tr.n >= CFG.historySize) { // прореживаем: история от самого старта сохраняется
         let k = 0;

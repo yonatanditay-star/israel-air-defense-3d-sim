@@ -163,7 +163,7 @@
         this.tracks.push({
           owner: null, n: 0, step: CFG.historyStepSec, lastT: 0, seen: 0, voice: -1, cls: 'heavy',
           t: new Float64Array(N), x: new Float32Array(N), y: new Float32Array(N), z: new Float32Array(N), p: new Float32Array(N),
-          boomDone: false, igniteDone: false, heard: false,
+          boomDone: false, igniteDone: false, heard: false, dead: false, deadT: 0, deadX: 0, deadY: 0, deadZ: 0,
           hVol: 0, hDist: 0, hPan: 0, hDoppler: 1, hAlt: 0, hPow: 0, boom: 0, ignite: 0
         });
       }
@@ -189,7 +189,7 @@
       if (!tr) {
         tr = free || oldest;
         tr.owner = owner; tr.n = 0; tr.step = CFG.historyStepSec; tr.voice = -1;
-        tr.boomDone = false; tr.igniteDone = false; tr.heard = false;
+        tr.boomDone = false; tr.igniteDone = false; tr.heard = false; tr.dead = false;
       }
       tr.seen = this.frame;
       tr.cls = CFG.classes[cls] ? cls : 'heavy';
@@ -204,6 +204,15 @@
       tr.lastT = this.now;
     }
 
+    // Ракета взорвалась: мотор замолкает, когда до камеры доходит звук взрыва (в замедлении — сразу)
+    kill(owner, x, y, z) {
+      for (let i = 0; i < this.tracks.length; i++) {
+        const tr = this.tracks[i];
+        if (tr.owner !== owner) continue;
+        tr.dead = true; tr.deadT = this.now; tr.deadX = x; tr.deadY = y; tr.deadZ = z;
+      }
+    }
+
     // Когда звук точки i дойдёт до камеры (часы симуляции)
     _arrival(tr, i, c, kmToUnits, camKm, instant) {
       const dx = tr.x[i] - c.x, dy = tr.y[i] - c.y, dz = tr.z[i] - c.z;
@@ -215,6 +224,14 @@
     _hear(tr, camera, kmToUnits, camKm, instant, airK) {
       tr.hVol = 0; tr.boom = 0; tr.ignite = 0;
       const c = camera.position, T = this.now, n = tr.n;
+      if (tr.dead) {
+        let at = tr.deadT;
+        if (!instant) {
+          const dx = tr.deadX - c.x, dy = tr.deadY - c.y, dz = tr.deadZ - c.z;
+          at += Math.sqrt(dx * dx + dy * dy + dz * dz) / kmToUnits / window.interceptAudioMath.meanSoundKmS(Math.max(0, tr.deadY / kmToUnits), camKm);
+        }
+        if (T >= at) { tr.owner = null; return; } // голос гаснет за ~0,15 с, остаток истории не звучит
+      }
       if (!n) return;
       let found = -1, frac = 0, slope = 1;
       let a = this._arrival(tr, 0, c, kmToUnits, camKm, instant);

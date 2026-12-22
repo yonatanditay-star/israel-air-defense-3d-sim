@@ -4935,6 +4935,10 @@ ${LOG_V}${air}${traj}
     // impulse — направление суммарного импульса двух тел (для гало перехвата Типа C), если известно
     _spawnExplosionFX(pos, colorHex, isMiss, modelType = 'rocket', impulse = null, threat = null, ic = null) {
       // Перехват звучит после прихода ударной волны (intercept-audio.js); удар о землю — как раньше
+      if (this.plumeAudio) { // взорвавшиеся цель и перехватчик перестают реветь с приходом хлопка
+        if (threat) this.plumeAudio.kill(threat, pos.x, pos.y, pos.z);
+        if (ic) this.plumeAudio.kill(ic, pos.x, pos.y, pos.z);
+      }
       if (isMiss) this._playInterceptExplosionSound(pos, isMiss);
       else if (this.soundEnabled && this._ensureRocketAudio()) {
         const sys = ic && ic.system ? ic.system.typeId || ic.system.id : '';

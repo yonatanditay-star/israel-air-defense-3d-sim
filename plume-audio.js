@@ -45,8 +45,10 @@
   const LAUNCH = {
     'ballisticMid':   { gain: 6.5, maxDist: 110, loud: true, sub: [1.5, 90, 23, 3.2], blast: [1.5, 650, 200, 0.12, 4.0], crack: [0.7, 750, 0.24], echo: 1.2 },
     'ballisticSpace': { gain: 7.2, maxDist: 120, loud: true, sub: [1.7, 68, 21, 3.8], blast: [1.65, 560, 180, 0.16, 4.5], crack: [0.65, 600, 0.26], echo: 1.5 },
-    'arrow-2':        { gain: 5.2, maxDist: 100, loud: true, crack: [1.1, 135, 0.2], sub: [1.4, 110, 34, 1.8], blast: [1.35, 300, 1300, 0.22, 2.4], echo: 1.1 },
-    'arrow-3':        { gain: 5.2, maxDist: 100, loud: true, crack: [0.95, 115, 0.22], sub: [1.6, 92, 27, 2.1], blast: [1.35, 260, 1050, 0.26, 2.6], echo: 1.1 },
+    // «Хец»: горячий старт из контейнера — удар зажигания, сразу широкополосный рёв с рвущимся треском, который держится и уходит вверх.
+    // tear — треск [уровень, Гц0, Гц1, с]; flutter — неровность пламени (доля); саб только поддерживает, без «барабана»
+    'arrow-2':        { gain: 5.2, maxDist: 100, loud: true, crack: [1.5, 850, 0.11], tear: [1.5, 1700, 650, 3.4], blast: [1.7, 2100, 420, 0.05, 3.6], sub: [0.55, 78, 32, 1.6], flutter: 0.45, echo: 1.1 },
+    'arrow-3':        { gain: 5.2, maxDist: 100, loud: true, crack: [1.4, 700, 0.12], tear: [1.35, 1350, 500, 3.8], blast: [1.85, 1700, 340, 0.06, 4.2], sub: [0.65, 70, 27, 1.9], flutter: 0.45, echo: 1.1 },
     'davids-sling':   { gain: 1.5,  maxDist: 45, crack: [1.0, 1150, 0.18], sweep: [1.9, 1100, 2100, 2000, 0.45, 2.8] }
   };
 
@@ -213,8 +215,13 @@
         loop(this.buffers.brown).connect(L.crackF); // для низкого хлопка контейнера (80–160 Гц)
         L.sweepF = filter('bandpass', 1000, 3); L.sweepG = gain(0);
         loop(this.buffers.pink).connect(L.sweepF).connect(L.sweepG).connect(L.air);
+        L.turb = gain(1); L.flut = gain(0);
+        L.turb.connect(L.air);
+        loop(this.buffers.turb).connect(L.flut).connect(L.turb.gain);
+        L.tearF = filter('bandpass', 1500, 0.5); L.tearG = gain(0);
+        loop(this.buffers.crackle).connect(L.tearF).connect(L.tearG).connect(L.turb);
         L.blastF = filter('lowpass', 400, 0.7); L.blastG = gain(0);
-        loop(this.buffers.brown).connect(L.blastF).connect(L.blastG).connect(L.air);
+        loop(this.buffers.brown).connect(L.blastF).connect(L.blastG).connect(L.turb);
         loop(this.buffers.pink).connect(L.blastF);
         L.osc = ctx.createOscillator(); L.osc.frequency.value = 60;
         const sh = ctx.createWaveShaper(); sh.curve = sat;
@@ -514,7 +521,17 @@
       L.toLoud.gain.setValueAtTime(P.loud ? 1 : 0, now);
       L.echo.gain.setValueAtTime((P.echo || 0.5) * (P.loud ? 0.12 : 1), now);
       let len = 0;
-      for (const p of [L.crackG.gain, L.sweepG.gain, L.blastG.gain, L.subG.gain]) { p.cancelScheduledValues(now); p.setValueAtTime(0, now); }
+      L.flut.gain.setValueAtTime(P.flutter || 0, now);
+      // рёв, который держится: быстрый подъём, медленный спад, пока ракета уходит
+      const hold = (param, peak, attack, sec) => {
+        param.cancelScheduledValues(now);
+        param.setValueAtTime(0.0001, now);
+        param.linearRampToValueAtTime(Math.max(0.0002, peak), now + attack);
+        param.linearRampToValueAtTime(Math.max(0.0002, peak * 0.5), now + sec * 0.5);
+        param.exponentialRampToValueAtTime(0.0001, now + sec);
+        param.setValueAtTime(0, now + sec + 0.01);
+      };
+      for (const p of [L.tearG.gain, L.crackG.gain, L.sweepG.gain, L.blastG.gain, L.subG.gain]) { p.cancelScheduledValues(now); p.setValueAtTime(0, now); }
       if (P.crack) {
         const [lvl, hz, sec] = P.crack;
         L.crackF.frequency.setValueAtTime(hz, now);
@@ -537,10 +554,16 @@
         env(L.subG.gain, a * lvl, 0.02, sec);
         len = Math.max(len, sec);
       }
+      if (P.tear) {
+        const [lvl, f0, f1, sec] = P.tear;
+        freq(L.tearF.frequency, f0, f1, sec);
+        hold(L.tearG.gain, a * lvl, 0.08, sec);
+        len = Math.max(len, sec);
+      }
       if (P.blast) {
         const [lvl, f0, f1, attack, sec] = P.blast;
         freq(L.blastF.frequency, f0, f1, Math.max(attack, sec * 0.6));
-        env(L.blastG.gain, a * lvl, attack, sec);
+        (P.tear ? hold : env)(L.blastG.gain, a * lvl, attack, sec);
         len = Math.max(len, sec);
       }
       L.busyUntil = now + len;
@@ -586,7 +609,7 @@
       this.mute();
       for (const L of this.launchers) {
         L.busyUntil = 0;
-        for (const p of [L.crackG.gain, L.sweepG.gain, L.blastG.gain, L.subG.gain, L.echo.gain]) { p.cancelScheduledValues(now); p.setTargetAtTime(0, now, 0.01); }
+        for (const p of [L.tearG.gain, L.crackG.gain, L.sweepG.gain, L.blastG.gain, L.subG.gain, L.echo.gain]) { p.cancelScheduledValues(now); p.setTargetAtTime(0, now, 0.01); }
       }
       for (let i = 0; i < this.tracks.length; i++) { const tr = this.tracks[i]; tr.owner = null; tr.voice = -1; tr.n = 0; }
       for (let i = 0; i < this.voices.length; i++) {

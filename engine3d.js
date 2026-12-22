@@ -35,6 +35,9 @@
     sceneRealSec: 5.5, // длина сцены от удара до затухания по часам (цель 4–7 с): темп = жизнь оболочки / эта длина
     minTimeScale: 0.4, // темп в сцене не медленнее / не быстрее этих границ
     maxTimeScale: 1.6,
+    preBrakeRealSec: 0.6, // заатмосферный перехват: темп заранее плавно спадает к темпу кинокадра (остаток до входа / 0,6 с)
+    preBrakeMinAltKm: 70, // только для встреч выше этой высоты (там, где гало Типа C)
+    exitRampSec: 1.2, // после сцены темп плавно (по логарифму) возвращается к выбранному пользователем
     exitSec: 0.7 // реальные секунды торможения камеры и плавного возврата темпа к обычному
   };
 
@@ -62,6 +65,7 @@
     joinStartSimSec: 6, // за столько секунд симуляции до встречи камера начинает переход в ракурс перехвата
     joinRealSec: 0.9, // темп на переходе ≤ остаток/0,9 с: поворот растянут по часам
     joinEndSimSec: 0.3, // к этому моменту переход завершён: кинокадр стартует ровно с того же кадра
+    aimSpringOmega: 1.8, // 1/с: пружина поворота камеры между фазами
     finaleApproachSpeedup: 2.5, // замедленное сближение до удара в «Power» в 2,5× быстрее штатного
     cruiseDistKm: 0.08, // ракета видна весь подлёт; с этой же точки снимается перехват, затем только отъезд
     camLambda: 1.6, // 1/с: плавность дистанции/углов
@@ -3486,7 +3490,8 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
         // Темп сцены подбирается так, чтобы гало от удара до затухания заняло ~sceneRealSec по часам
         const D0 = EXO_DOLLY_CONFIG;
         dl.rampT = 0;
-        dl.scale = 0.32;
+        dl.scaleStart = Math.max(0.004, Math.min(0.32, this.currentEffectiveScale || 0.32)); // от темпа удара, без скачка
+        dl.scale = dl.scaleStart;
         dl.scale0 = Math.max(D0.minTimeScale, Math.min(D0.maxTimeScale, (h.p.shellLife * D0.growthFrac) / Math.max(1, D0.sceneRealSec - D0.exitSec)));
         dl.center.copy(pos);
         // Ракурс перехвата после удара не меняется (ни вниз к Земле, ни вбок): только отъезд назад
@@ -9734,7 +9739,7 @@ ${LOG_V}${air}${traj}
       // Вход: темп плавно (smoothstep, 0,5 с по часам) переходит от замедления удара (0,32×) к темпу сцены
       if (this.timeScale !== 0) dl.rampT = Math.min(1, dl.rampT + Math.min(dt, 0.05) / 0.5);
       const qi = dl.rampT * dl.rampT * (3 - 2 * dl.rampT);
-      if (!dl.ending) dl.scale = 0.32 + (dl.scale0 - 0.32) * qi;
+      if (!dl.ending) dl.scale = dl.scaleStart * Math.pow(dl.scale0 / dl.scaleStart, qi);
       // Выход: темп плавно (smoothstep по оставшемуся времени) возвращается к обычному 1×, без рывка
       if (dl.ending) {
         const q = 1 - Math.max(0, Math.min(1, this.slowMoHoldTimer / D.exitSec));
@@ -9834,13 +9839,25 @@ ${LOG_V}${air}${traj}
       tc.distance += (km * window.KM_TO_UNITS - tc.distance) * kc;
     }
 
-    _powerAimYaw(kc, yaw, pitch) {
+    _powerAimYaw(kc, yaw, pitch, spring = true) {
       if (this.dragMode) return;
       const tc = this.targetCam;
+      const P = this._power;
       let d = ((yaw - tc.yaw + Math.PI) % (Math.PI * 2)) - Math.PI;
       if (d < -Math.PI) d += Math.PI * 2;
-      tc.yaw += d * kc;
-      tc.pitch += (pitch - tc.pitch) * kc;
+      if (!spring || !P || !(P.rdt > 0)) {
+        tc.yaw += d * kc;
+        tc.pitch += (pitch - tc.pitch) * kc;
+        if (P) P.yawV = P.pitchV = 0;
+        return;
+      }
+      // Смена ракурса между фазами — критически демпфированной пружиной: поворот разгоняется и тормозит плавно
+      const w = POWER_SEQUENCE_CONFIG.aimSpringOmega;
+      const dt = P.rdt;
+      P.yawV = (P.yawV || 0) + (w * w * d - 2 * w * (P.yawV || 0)) * dt;
+      P.pitchV = (P.pitchV || 0) + (w * w * (pitch - tc.pitch) - 2 * w * (P.pitchV || 0)) * dt;
+      tc.yaw += P.yawV * dt;
+      tc.pitch += P.pitchV * dt;
     }
 
     _powerFollow(id) {
@@ -9856,6 +9873,7 @@ ${LOG_V}${air}${traj}
       const U = window.KM_TO_UNITS;
       if (!P || this.timeScale === 0) return; // пауза пользователя: сценарий стоит вместе с симуляцией
       const rdt = Math.min(dt, 0.05);
+      P.rdt = rdt;
       P.realT += rdt;
       P.phaseReal += rdt;
       P.simT += simDt;
@@ -9884,7 +9902,7 @@ ${LOG_V}${air}${traj}
       const evSec = 0.05 * C.minEventFrames;
       let cap = Math.min(Math.max(0.35, remain / evSec), Math.max(C.preInterceptMinScale, remainIc / evSec));
       // Переход в ракурс перехвата занимает не меньше ~joinRealSec по часам: поворот камеры плавный, без «шага в сторону»
-      if (remainIc < C.joinStartSimSec) cap = Math.min(cap, Math.max(C.preInterceptMinScale, remainIc / C.joinRealSec));
+      cap = Math.min(cap, Math.max(C.preInterceptMinScale, remainIc / C.joinRealSec));
       const kc = 1 - Math.exp(-C.camLambda * rdt);
       const tc = this.targetCam;
       const aimDist = this._powerAimDist;
@@ -9947,7 +9965,11 @@ ${LOG_V}${air}${traj}
           const d0 = tc.distance;
           const y0 = tc.yaw;
           const p0 = tc.pitch;
+          const cs0 = this.camState;
+          const pre = new THREE.Vector3(cs0.targetX, cs0.targetY, cs0.targetZ); // один раз за прогон
           if (th.alive) this._powerFollow(th.id);
+          // Центр кадра плавно (1,4 с) переезжает с точки взгляда старта на ракету: ни скачка позиции, ни поворота
+          this._followGlide = { off: pre, age: 0, fromState: true }; // смещение = старый центр − фокус этого кадра
           // Слежение начинается ровно из текущего кадра, без скачка
           this.targetCam.distance = this.camState.distance = d0;
           this.targetCam.yaw = this.camState.yaw = y0;
@@ -9999,7 +10021,7 @@ ${LOG_V}${air}${traj}
           const sidePitch = alt > 25 ? -0.035 : -0.075;
           const kj = kc + (1 - kc) * w * w;
           aimDist.call(this, kj, C.cruiseDistKm + (0.024 / U - C.cruiseDistKm) * w);
-          aimYaw.call(this, kj, rearYaw + dY * w, 0.14 + (sidePitch - 0.14) * w);
+          aimYaw.call(this, kj, rearYaw + dY * w, 0.14 + (sidePitch - 0.14) * w, false);
         } else {
           aimDist.call(this, kc, C.cruiseDistKm);
           aimYaw.call(this, kc, rearYaw, 0.14);
@@ -10031,9 +10053,16 @@ ${LOG_V}${air}${traj}
       }
       // Темп: плавно к цели фазы, но никогда выше потолка по остатку до события
       const kw = 1 - Math.exp(-C.warpLambda * rdt);
-      let ts = this.timeScale + (warp - this.timeScale) * kw;
+      // Темп сглаживается по логарифму: 0,5× → 140× без рывка в первые кадры
+      let ts = Math.exp(Math.log(Math.max(1e-3, this.timeScale)) + (Math.log(warp) - Math.log(Math.max(1e-3, this.timeScale))) * kw);
       if (Math.abs(ts - warp) < 0.01) ts = warp;
       this.setTimeScale(Math.max(0.05, Math.min(ts, cap)));
+    }
+
+    // Темп кинокадра перехвата по скорости сближения; в «Power» сближение до удара быстрее
+    _cinEntryScale(closingKmS) {
+      const s = Math.max(0.004, Math.min(0.35, 0.03 / (closingKmS * window.KM_TO_UNITS * 2.0)));
+      return this.powerRunning ? Math.min(0.9, s * POWER_SEQUENCE_CONFIG.finaleApproachSpeedup) : s;
     }
 
     // Текущий радиус слоя гало (км) — та же кривая расширения, что в _drawExoHalos
@@ -14216,9 +14245,7 @@ ${LOG_V}${air}${traj}
           cinematicPitch = this.slowMoPitch;
           // Смотровая точка приближена в 2× (0.024) — цели входят с краёв кадра и летят до точного физического касания!
           cinematicDist = 0.024;
-          cinematicScale = Math.max(0.004, Math.min(0.35, 0.03 / (closingKmS * window.KM_TO_UNITS * 2.0)));
-          // В «Power» сближение до удара идёт быстрее (тот же ракурс, ракеты в центре кадра)
-          if (this.powerRunning) cinematicScale = Math.min(0.9, cinematicScale * POWER_SEQUENCE_CONFIG.finaleApproachSpeedup);
+          cinematicScale = this._cinEntryScale(closingKmS);
           this.slowMoFocusPos = cinematicMid.clone();
         } else if (this.slowMoHoldTimer > 0) {
           this.slowMoHoldTimer = Math.max(0, this.slowMoHoldTimer - dt);
@@ -14264,6 +14291,38 @@ ${LOG_V}${air}${traj}
               this._stepExoDolly(dt);
             }
           }
+        }
+      }
+
+      // Заатмосферный перехват: темп заранее плавно (экспоненциально по часам) спадает к темпу кинокадра,
+      // чтобы вход в замедление не был скачком 10× → 0,01×. Расчёт только по текущим позициям, без аллокаций
+      if (this.cinematicIntercept && this.timeScale > 0 && !cinematicActive) {
+        const DB = EXO_DOLLY_CONFIG;
+        const U = window.KM_TO_UNITS;
+        let want = Infinity;
+        for (const ic of this.interceptors) {
+          const th = ic.threat;
+          if (!ic.alive || !th || !th.alive || !th.currentPos) continue;
+          if (th.currentPos.y / U < DB.preBrakeMinAltKm) continue;
+          const closing = Math.max(0.25, (ic.currentSpeedKmS || 0.5) + (th.currentSpeedKmS || 0.5));
+          const tti = Math.max(0, ic.pos.distanceTo(th.currentPos) / U - 0.144) / closing;
+          const s = Math.max(this._cinEntryScale(closing), tti / DB.preBrakeRealSec);
+          if (s < want) want = s;
+        }
+        if (want < cinematicScale) cinematicScale = want;
+      }
+      // Выход из сцены: темп возвращается к выбранному не скачком, а плавно
+      if (cinematicActive) {
+        this._cinExitT = -1;
+        this._cinExitFrom = cinematicScale;
+      } else if (this._cinExitFrom > 0) {
+        if (this._cinExitT < 0) this._cinExitT = 0;
+        this._cinExitT += dt;
+        const q = Math.min(1, this._cinExitT / EXO_DOLLY_CONFIG.exitRampSec);
+        if (q >= 1 || this.timeScale === 0) this._cinExitFrom = 0;
+        else if (cinematicScale > this._cinExitFrom) {
+          const qs = q * q * (3 - 2 * q);
+          cinematicScale = Math.min(cinematicScale, this._cinExitFrom * Math.pow(cinematicScale / this._cinExitFrom, qs));
         }
       }
 
@@ -15000,6 +15059,10 @@ ${LOG_V}${air}${traj}
       // 2. Теперь ставим камеру строго по свежей позиции цели, перехватчика или кинематографичной смотровой точки сбоку!
       if (this._followGlide && focusedPos) {
         const g = this._followGlide;
+        if (g.fromState) {
+          g.off.sub(focusedPos); // в off лежал прежний центр кадра
+          g.fromState = false;
+        }
         g.age += dt;
         const k = Math.min(1, g.age / 1.4);
         focusedPos = focusedPos.clone().addScaledVector(g.off, 1 - k * k * (3 - 2 * k));

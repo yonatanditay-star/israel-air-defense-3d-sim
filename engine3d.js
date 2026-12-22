@@ -59,7 +59,8 @@
     ascentDistKm: 0.09,
     jellyfishDistKm: 16,
     separationDistKm: 0.035,
-    joinStartSimSec: 5, // за столько секунд симуляции до встречи камера начинает переход в ракурс перехвата
+    joinStartSimSec: 6, // за столько секунд симуляции до встречи камера начинает переход в ракурс перехвата
+    joinRealSec: 1.6, // темп на переходе ≤ остаток/1,6 с: поворот растянут по часам
     joinEndSimSec: 0.3, // к этому моменту переход завершён: кинокадр стартует ровно с того же кадра
     cruiseDistKm: 0.08, // ракета видна весь подлёт; с этой же точки снимается перехват, затем только отъезд
     camLambda: 1.6, // 1/с: плавность дистанции/углов
@@ -9852,7 +9853,9 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
         if (P.closing > 0.1) remainIc = sep / P.closing;
       }
       const evSec = 0.05 * C.minEventFrames;
-      const cap = Math.min(Math.max(0.35, remain / evSec), Math.max(C.preInterceptMinScale, remainIc / evSec));
+      let cap = Math.min(Math.max(0.35, remain / evSec), Math.max(C.preInterceptMinScale, remainIc / evSec));
+      // Переход в ракурс перехвата занимает не меньше ~joinRealSec по часам: поворот камеры плавный, без «шага в сторону»
+      if (remainIc < C.joinStartSimSec) cap = Math.min(cap, Math.max(C.preInterceptMinScale, remainIc / C.joinRealSec));
       const kc = 1 - Math.exp(-C.camLambda * rdt);
       const tc = this.targetCam;
       const aimDist = this._powerAimDist;
@@ -14971,6 +14974,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
         }
       }
       const activeCamFocus = cinematicMid || focusedPos;
+      if (!(cinematicActive && cinematicMid)) this._cinPrevFocusOk = false;
       if (activeCamFocus) {
         this.targetCam.targetX = activeCamFocus.x;
         this.targetCam.targetY = activeCamFocus.y;
@@ -14982,22 +14986,46 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
             activeCamFocus.y - this.camState.targetY,
             activeCamFocus.z - this.camState.targetZ
           );
+          // Центр кадра едет вместе с фокусом (боеголовка/середина пары): сглаживается только смещение, а не само
+          // движение цели — иначе на входе в замедление цель на кадр уходит к краю экрана и потом «доползает» назад
+          const pf = this._cinPrevFocus || (this._cinPrevFocus = new THREE.Vector3());
+          if (this._cinPrevFocusOk) {
+            const mx = activeCamFocus.x - pf.x;
+            const my = activeCamFocus.y - pf.y;
+            const mz = activeCamFocus.z - pf.z;
+            if (mx * mx + my * my + mz * mz < 0.01) {
+              this.camState.targetX += mx;
+              this.camState.targetY += my;
+              this.camState.targetZ += mz;
+            }
+          }
+          pf.copy(activeCamFocus);
+          const wasCinPrev = !!this._cinPrevFocusOk;
+          this._cinPrevFocusOk = true;
           if (cinGap < 0.65) {
-            const cDamp = 1 - Math.exp(-7.5 * dt);
+            // Вход в боковой ракурс: угол и дистанция — критически демпфированной пружиной (разгон и торможение
+            // поворота без рывка в первые кадры), центр — мягкой доводкой; движение самой цели уже учтено выше
+            const cDamp = this.powerRunning ? 1 : 1 - Math.exp(-3.5 * dt);
+            const sv = this._cinVel || (this._cinVel = { y: 0, p: 0, d: 0 });
+            if (!wasCinPrev) { sv.y = 0; sv.p = 0; sv.d = 0; }
+            const kS = 4;
             this.camState.targetX += (activeCamFocus.x - this.camState.targetX) * cDamp;
             this.camState.targetY += (activeCamFocus.y - this.camState.targetY) * cDamp;
             this.camState.targetZ += (activeCamFocus.z - this.camState.targetZ) * cDamp;
             if (cinematicDist !== null) {
-              this.targetCam.distance = cinematicDist;
-              this.camState.distance += (cinematicDist - this.camState.distance) * cDamp;
+              sv.d += (kS * kS * (cinematicDist - this.camState.distance) - 2 * kS * sv.d) * dt;
+              this.camState.distance += sv.d * dt;
+              this.targetCam.distance = this.camState.distance;
             }
             if (cinematicYaw !== null && !this.dragMode) {
               let dY = ((cinematicYaw - this.camState.yaw + Math.PI) % (Math.PI * 2)) - Math.PI;
               if (dY < -Math.PI) dY += Math.PI * 2;
-              this.targetCam.yaw = this.camState.yaw + dY;
-              this.targetCam.pitch = cinematicPitch;
-              this.camState.yaw += dY * cDamp;
-              this.camState.pitch += (cinematicPitch - this.camState.pitch) * cDamp;
+              sv.y += (kS * kS * dY - 2 * kS * sv.y) * dt;
+              sv.p += (kS * kS * (cinematicPitch - this.camState.pitch) - 2 * kS * sv.p) * dt;
+              this.camState.yaw += sv.y * dt;
+              this.camState.pitch += sv.p * dt;
+              this.targetCam.yaw = this.camState.yaw;
+              this.targetCam.pitch = this.camState.pitch;
             }
           } else {
             this.camState.targetX = activeCamFocus.x;

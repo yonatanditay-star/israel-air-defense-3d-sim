@@ -67,6 +67,7 @@
     joinRealSec: 0.9, // темп на переходе ≤ остаток/0,9 с: поворот растянут по часам
     joinEndSimSec: 0.3, // к этому моменту переход завершён: кинокадр стартует ровно с того же кадра
     aimSpringOmega: 1.8, // 1/с: пружина поворота камеры между фазами
+    cinFocusGlideSec: 1.3, // реальные секунды: переезд центра кадра с боеголовки на точку встречи в начале замедления
     finaleApproachSpeedup: 1, // темп сближения до удара — штатный, как в обычном замедленном перехвате
     cruiseDistKm: 0.08, // ракета видна весь подлёт; с этой же точки снимается перехват, затем только отъезд
     camLambda: 1.6, // 1/с: плавность дистанции/углов
@@ -15120,19 +15121,18 @@ ${LOG_V}${air}${traj}
       }
       // «Power»: перехват снимается штатным ракурсом замедленного перехвата; подлёт заранее сведён к нему,
       // после удара — только отъезд назад (_stepExoDolly)
-      // «Power» на подлёте: центр кадра плавно переезжает с боеголовки на точку встречи (последние ~1,2 км),
-      // к входу в замедление он уже там же, где центр штатного кинокадра
-      if (this.powerRunning && !cinematicActive && focusedPos && this._power.joinW > 0) {
+      // «Power»: в первые ~1,3 с замедленного кадра центр плавно переезжает с боеголовки на точку встречи —
+      // взгляд не прыгает, боеголовка уходит к краю, перехватчик входит с другой стороны, обе сходятся в центре
+      if (this.powerRunning && cinematicActive && cinematicMid) {
         const pth = this._power.th;
-        const pic = this.interceptors.find((i) => i.alive && i.threat === pth);
-        if (pic && pic.targetPos && pth.currentPos) {
-          const dKm = pth.currentPos.distanceTo(pic.targetPos) / window.KM_TO_UNITS;
-          const s = Math.max(0, Math.min(1, (1.2 - dKm) / 1.1));
+        this._powerCinT = (this._powerCinT || 0) + Math.min(dt, 0.05);
+        const s = Math.min(1, this._powerCinT / POWER_SEQUENCE_CONFIG.cinFocusGlideSec);
+        if (s < 1 && pth.alive && pth.currentPos) {
           const m = this._powerMid || (this._powerMid = new THREE.Vector3());
-          m.copy(pic.targetPos).sub(pth.currentPos).multiplyScalar(this._power.joinW * s * s * (3 - 2 * s)).add(pth.currentPos);
-          focusedPos = m;
+          m.copy(pth.currentPos).lerp(cinematicMid, s * s * (3 - 2 * s));
+          cinematicMid = m;
         }
-      }
+      } else if (!cinematicActive) this._powerCinT = 0;
       const activeCamFocus = cinematicMid || focusedPos;
       if (!(cinematicActive && cinematicMid)) this._cinPrevFocusOk = false;
       if (activeCamFocus) {

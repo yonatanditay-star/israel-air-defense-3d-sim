@@ -1145,6 +1145,12 @@
   }
   if (btnSlowMo) btnSlowMo.addEventListener('click', toggleSlowMo);
 
+  // Проверка звуков пуска и двигателя по классам из консоли
+  window.testLaunchAndPlume = (classType = 'rocket', distKm = 0.8, pan = 0) => {
+    if (!engine.soundEnabled || !engine._ensureRocketAudio()) return;
+    engine.plumeAudio.test(classType, distKm, pan);
+  };
+
   // Звук перехвата: переключатель задержки, строка о последнем перехвате и пробные взрывы
   window.testInterceptSound = (distKm = 0.4, classType = 'iron-dome', pan = 0) => {
     if (!engine.soundEnabled || !engine._ensureRocketAudio()) return;

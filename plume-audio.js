@@ -17,16 +17,33 @@
     masterGain: 0.5,
     turbDepth: 0.34,
     boomGain: 1.1,
+    launchVoices: 4,
     ignitionGain: 0.9,
     echo: [[0.19, 980, 0.15, -0.45], [0.41, 640, 0.105, 0.5], [0.74, 420, 0.07, -0.25]], // с, Гц, доля, панорама
     echoMaxAltKm: 3,
+    // Профили шлейфа по классам. gain — общая громкость, maxDist — дальше не слышно (км).
+    // 'iron-dome' заморожен по просьбе пользователя: не менять.
     classes: {
-      // треск, частота треска, рёв, частота и добротность рёва, низ, срез низа, свист, скорость буфера
-      'tamir':   { crackle: 1.0,  crackHz: 2300, roar: 0.6,  roarHz: 470, roarQ: 1.05, sub: 0.45, subHz: 190, sizzle: 0.6,  rate: 1.08 },
-      'grad':    { crackle: 0.9,  crackHz: 1900, roar: 0.62, roarHz: 390, roarQ: 1.0,  sub: 0.55, subHz: 185, sizzle: 0.45, rate: 0.98 },
-      'stunner': { crackle: 0.5,  crackHz: 2600, roar: 0.95, roarHz: 900, roarQ: 2.4,  sub: 0.5,  subHz: 170, sizzle: 0.75, rate: 1.02 },
-      'heavy':   { crackle: 0.6,  crackHz: 1150, roar: 0.85, roarHz: 250, roarQ: 0.9,  sub: 1.15, subHz: 140, sizzle: 0.22, rate: 0.82 }
+      'iron-dome':      { gain: 1.0,  maxDist: 40, crackle: 1.0,  crackHz: 2300, roar: 0.6,  roarHz: 470, roarQ: 1.05, sub: 0.45, subHz: 190, sizzle: 0.6,  sizzleHz: 1600, whistle: 0,    whistleHz: 1500, whistleQ: 3,   wob: 0,   rate: 1.08, turb: 0.34, echo: 1 },
+      'rocket':         { gain: 1.6,  maxDist: 25, crackle: 0.12, crackHz: 2000, roar: 0.6,  roarHz: 720, roarQ: 1.1,  sub: 0.22, subHz: 170, sizzle: 0.75, sizzleHz: 2100, whistle: 2.6,  whistleHz: 1750, whistleQ: 4.2, wob: 260, rate: 1.0,  turb: 0.22, echo: 0.8 },
+      'ballisticMid':   { gain: 1.95, maxDist: 70, crackle: 0.24, crackHz: 720,  roar: 1.1,  roarHz: 220, roarQ: 0.75, sub: 1.18, subHz: 158, sizzle: 0.18, sizzleHz: 1500, whistle: 0,    whistleHz: 900,  whistleQ: 3,   wob: 0,   rate: 0.72, turb: 0.55, echo: 1.2 },
+      'ballisticSpace': { gain: 2.1,  maxDist: 80, crackle: 0.2,  crackHz: 580,  roar: 1.18, roarHz: 170, roarQ: 0.75, sub: 1.35, subHz: 137, sizzle: 0.13, sizzleHz: 1500, whistle: 0,    whistleHz: 900,  whistleQ: 3,   wob: 0,   rate: 0.64, turb: 0.62, echo: 1.45 },
+      'arrow-2':        { gain: 1.6,  maxDist: 65, crackle: 0.45, crackHz: 1300, roar: 0.98, roarHz: 330, roarQ: 0.85, sub: 0.98, subHz: 160, sizzle: 0.36, sizzleHz: 1700, whistle: 0.35, whistleHz: 780,  whistleQ: 3,   wob: 90,  rate: 0.86, turb: 0.42, echo: 1.1 },
+      'arrow-3':        { gain: 1.6,  maxDist: 65, crackle: 0.37, crackHz: 1020, roar: 1.02, roarHz: 260, roarQ: 0.85, sub: 1.1,  subHz: 148, sizzle: 0.26, sizzleHz: 1500, whistle: 0.28, whistleHz: 660,  whistleQ: 3,   wob: 80,  rate: 0.8,  turb: 0.42, echo: 1.1 },
+      'davids-sling':   { gain: 1.7,  maxDist: 45, crackle: 0.28, crackHz: 1620, roar: 0.78, roarHz: 550, roarQ: 1.3,  sub: 0.47, subHz: 175, sizzle: 0.5,  sizzleHz: 1800, whistle: 1.7,  whistleHz: 1130, whistleQ: 3,   wob: 70,  rate: 0.95, turb: 0.26, echo: 0.9 }
     }
+  };
+
+  // Звук пуска по классам (у 'iron-dome' остаётся прежний удар зажигания внутри голоса шлейфа).
+  // crack — сухой хлопок [уровень, Гц, с]; sweep — свистящий срыв воздуха [уровень, Гц0, Гц1, Гц2, с, Q];
+  // sub — саб-бас [уровень, Гц0, Гц1, с]; blast — газовый удар о землю [уровень, Гц0, Гц1, нарастание с, с]
+  const LAUNCH = {
+    'rocket':         { gain: 1.8,  maxDist: 20, crack: [0.55, 1900, 0.07], sweep: [2.8, 900, 2600, 1400, 0.34, 3.5] },
+    'ballisticMid':   { gain: 1.7,  maxDist: 70, sub: [1.0, 90, 23, 1.3], blast: [1.1, 520, 190, 0.18, 1.5], crack: [0.25, 600, 0.12], echo: 1 },
+    'ballisticSpace': { gain: 1.95, maxDist: 80, sub: [1.15, 68, 21, 1.7], blast: [1.25, 420, 170, 0.24, 1.8], crack: [0.2, 480, 0.14], echo: 1.3 },
+    'arrow-2':        { gain: 1.55, maxDist: 65, crack: [0.9, 135, 0.16], sub: [0.8, 110, 34, 0.7], blast: [1.0, 260, 1200, 0.34, 0.75], echo: 1 },
+    'arrow-3':        { gain: 1.55, maxDist: 65, crack: [0.75, 115, 0.18], sub: [1.05, 92, 27, 0.9], blast: [1.0, 220, 950, 0.4, 0.8], echo: 1 },
+    'davids-sling':   { gain: 1.5,  maxDist: 45, crack: [1.0, 1150, 0.18], sweep: [1.9, 1100, 2100, 2000, 0.45, 2.8] }
   };
 
   const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
@@ -121,7 +138,8 @@
         const turbNode = gain(1);
         const turbSrc = loop(this.buffers.turb);
         turbSrc.playbackRate.value = 0.85 + Math.random() * 0.4;
-        turbSrc.connect(gain(CFG.turbDepth)).connect(turbNode.gain);
+        v.turbDepth = gain(0.34);
+        turbSrc.connect(v.turbDepth).connect(turbNode.gain);
         turbNode.connect(v.env).connect(v.airLP).connect(v.pan).connect(comp);
         v.airLP.connect(v.echo).connect(this.echoIn);
 
@@ -141,7 +159,16 @@
         v.subSrc.connect(v.subLP).connect(v.subG).connect(turbNode);
         v.sizzleSrc = loop(this.buffers.pink);
         v.sizzleG = gain(0);
-        v.sizzleSrc.connect(filter('highpass', 1600)).connect(v.sizzleG).connect(turbNode);
+        v.sizzleHP = filter('highpass', 1600);
+        v.sizzleSrc.connect(v.sizzleHP).connect(v.sizzleG).connect(turbNode);
+        // свист: узкая полоса шума, частота хаотично гуляет от буфера турбулентности
+        v.whistleBP = filter('bandpass', 1500, 3);
+        v.whistleG = gain(0);
+        loop(this.buffers.pink).connect(v.whistleBP).connect(v.whistleG).connect(turbNode);
+        v.wob = gain(0);
+        const wobSrc = loop(this.buffers.turb);
+        wobSrc.playbackRate.value = 0.6 + Math.random() * 0.5;
+        wobSrc.connect(v.wob).connect(v.whistleBP.frequency);
 
         // хлопок конуса Маха и удар зажигания: постоянные источники за закрытыми «воротами»
         v.boomG = gain(0);
@@ -157,14 +184,36 @@
         this.voices.push(v);
       }
 
+      // стартовые хлопки: постоянные источники, пуск — только автоматизация громкости и частот
+      this.launchers = [];
+      for (let i = 0; i < CFG.launchVoices; i++) {
+        const L = { pan: ctx.createStereoPanner(), air: filter('lowpass', 8000, 0.5), echo: gain(0), busyUntil: 0 };
+        L.air.connect(L.pan).connect(comp);
+        L.air.connect(L.echo).connect(this.echoIn);
+        L.crackF = filter('bandpass', 1500, 0.8); L.crackG = gain(0);
+        loop(this.buffers.crackle).connect(L.crackF).connect(L.crackG).connect(L.air);
+        loop(this.buffers.brown).connect(L.crackF); // для низкого хлопка контейнера (80–160 Гц)
+        L.sweepF = filter('bandpass', 1000, 3); L.sweepG = gain(0);
+        loop(this.buffers.pink).connect(L.sweepF).connect(L.sweepG).connect(L.air);
+        L.blastF = filter('lowpass', 400, 0.7); L.blastG = gain(0);
+        loop(this.buffers.brown).connect(L.blastF).connect(L.blastG).connect(L.air);
+        loop(this.buffers.pink).connect(L.blastF);
+        L.osc = ctx.createOscillator(); L.osc.frequency.value = 60;
+        const sh = ctx.createWaveShaper(); sh.curve = sat;
+        L.subG = gain(0);
+        L.osc.connect(sh).connect(L.subG).connect(L.air);
+        L.osc.start();
+        this.launchers.push(L);
+      }
+
       const N = CFG.historySize;
       this.tracks = [];
       for (let i = 0; i < CFG.trackSlots; i++) {
         this.tracks.push({
-          owner: null, n: 0, step: CFG.historyStepSec, lastT: 0, seen: 0, voice: -1, cls: 'heavy',
+          owner: null, n: 0, step: CFG.historyStepSec, lastT: 0, seen: 0, voice: -1, cls: 'ballisticMid',
           t: new Float64Array(N), x: new Float32Array(N), y: new Float32Array(N), z: new Float32Array(N), p: new Float32Array(N),
           boomDone: false, igniteDone: false, heard: false, dead: false, deadT: 0, deadX: 0, deadY: 0, deadZ: 0,
-          hVol: 0, hDist: 0, hPan: 0, hDoppler: 1, hAlt: 0, hPow: 0, boom: 0, ignite: 0
+          hVol: 0, hDist: 0, hPan: 0, hDoppler: 1, hAlt: 0, hPow: 0, boom: 0, ignite: 0, launched: false
         });
       }
       this.now = 0;       // часы симуляции, с
@@ -189,10 +238,10 @@
       if (!tr) {
         tr = free || oldest;
         tr.owner = owner; tr.n = 0; tr.step = CFG.historyStepSec; tr.voice = -1;
-        tr.boomDone = false; tr.igniteDone = false; tr.heard = false; tr.dead = false;
+        tr.boomDone = false; tr.igniteDone = false; tr.heard = false; tr.dead = false; tr.launched = false;
       }
       tr.seen = this.frame;
-      tr.cls = CFG.classes[cls] ? cls : 'heavy';
+      tr.cls = CFG.classes[cls] ? cls : 'ballisticMid';
       if (tr.n && this.now - tr.lastT < tr.step) return;
       if (tr.n >= CFG.historySize) { // прореживаем: история от самого старта сохраняется
         let k = 0;
@@ -236,6 +285,7 @@
       let found = -1, frac = 0, slope = 1;
       let a = this._arrival(tr, 0, c, kmToUnits, camKm, instant);
       const first = a;
+      if (!tr.launched && a <= T) { tr.launched = true; if (tr.cls !== 'iron-dome') this._launchFrom(tr, camera, kmToUnits, airK); }
       let anyPending = a > T;
       if (instant) {
         // монотонно: слышна самая свежая дошедшая точка
@@ -272,7 +322,8 @@
       const dx = x - c.x, dy = y - c.y, dz = z - c.z;
       const du = Math.sqrt(dx * dx + dy * dy + dz * dz);
       const dist = du / kmToUnits;
-      if (dist > CFG.maxDistKm) return;
+      const k = CFG.classes[tr.cls];
+      if (dist > k.maxDist) return;
       const m = camera.matrixWorld.elements;
       tr.hDist = dist;
       tr.hAlt = Math.max(0, y / kmToUnits);
@@ -280,8 +331,8 @@
       tr.hDoppler = instant ? 1 : clamp(1 / Math.max(0.2, Math.abs(slope)), 0.65, 1.5);
       tr.hPow = tr.p[found];
       const air = airK(tr.hAlt);
-      tr.hVol = (tr.hPow * air) / (1 + dist * CFG.distK);
-      if (!tr.igniteDone) {
+      tr.hVol = (k.gain * tr.hPow * air) / (1 + dist * CFG.distK);
+      if (!tr.igniteDone && tr.cls === 'iron-dome') {
         if (te - tr.t[0] < 0.5) tr.ignite = 1;
         tr.igniteDone = true;
       }
@@ -323,23 +374,31 @@
       const to = (p, x, t) => p.setTargetAtTime(x, now, t);
       const coast = tr.hPow < 0.3 ? 1 : 0; // двигатель погас — остаётся свист воздуха
       const r = k.rate * tr.hDoppler;
+      // «Праща» после бустера: меньше низа и рёва, свист выше
+      const sustain = tr.cls === 'davids-sling' && tr.hPow < 0.9 && !coast ? 1 : 0;
       const cut = airCutHz(tr.hDist);
       to(v.env.gain, tr.hVol, 0.06);
       to(v.airLP.frequency, cut, 0.08);
       to(v.pan.pan, clamp(tr.hPan, -1, 1), 0.08);
-      to(v.echo.gain, tr.hAlt < CFG.echoMaxAltKm ? 1 : 0, 0.2);
+      to(v.echo.gain, tr.hAlt < CFG.echoMaxAltKm ? k.echo : 0, 0.2);
       to(v.crackG.gain, k.crackle * (1 - coast), 0.05);
       to(v.crackBP.frequency, k.crackHz * tr.hDoppler, 0.1);
       to(v.crackSrc.playbackRate, r, 0.1);
-      to(v.roarG.gain, k.roar * (1 - 0.6 * coast), 0.05);
+      to(v.roarG.gain, k.roar * (1 - 0.6 * coast) * (1 - 0.2 * sustain), 0.05);
       to(v.roarBP.frequency, k.roarHz * tr.hDoppler * (coast ? 2.2 : 1), 0.1);
       to(v.roarBP.Q, coast ? 3 : k.roarQ, 0.2);
       to(v.roarSrc.playbackRate, r, 0.1);
-      to(v.subG.gain, k.sub * (1 - coast), 0.05);
+      to(v.subG.gain, k.sub * (1 - coast) * (1 - 0.3 * sustain), 0.05);
       to(v.subLP.frequency, k.subHz, 0.1);
       to(v.subSrc.playbackRate, 0.9 * r, 0.1);
       to(v.sizzleG.gain, k.sizzle * clamp(1.35 / (1 + tr.hDist), 0.15, 1), 0.05);
       to(v.sizzleSrc.playbackRate, 1.18 * r, 0.1);
+      to(v.sizzleHP.frequency, k.sizzleHz, 0.1);
+      to(v.whistleG.gain, k.whistle * (1 - coast), 0.05);
+      to(v.whistleBP.frequency, k.whistleHz * tr.hDoppler * (sustain ? 1.15 : 1), 0.1);
+      to(v.whistleBP.Q, k.whistleQ, 0.2);
+      to(v.wob.gain, k.wob, 0.2);
+      to(v.turbDepth.gain, k.turb, 0.2);
       if (tr.boom) { tr.boom = 0; tr.boomDone = true; this.lastBooms++; this._boom(v, now, tr); }
       if (tr.ignite) { tr.ignite = 0; this._ignite(v, now, tr); }
     }
@@ -359,13 +418,93 @@
     }
 
     _ignite(v, now, tr) {
-      const a = (CFG.ignitionGain * Math.min(1, tr.hVol * 3)) * (tr.cls === 'heavy' ? 1 : 0.7);
+      const a = CFG.ignitionGain * Math.min(1, tr.hVol * 3) * 0.7;
       const g = v.thumpG.gain;
       g.cancelScheduledValues(now);
       g.setValueAtTime(0.0001, now);
       g.linearRampToValueAtTime(a * 0.6, now + 0.02);
       g.exponentialRampToValueAtTime(0.0001, now + 0.6);
       g.setValueAtTime(0, now + 0.62);
+    }
+
+    // Пуск дошёл до камеры: громкость и фильтр по дистанции до пусковой
+    _launchFrom(tr, camera, kmToUnits, airK) {
+      const dx = tr.x[0] - camera.position.x, dy = tr.y[0] - camera.position.y, dz = tr.z[0] - camera.position.z;
+      const du = Math.sqrt(dx * dx + dy * dy + dz * dz);
+      const m = camera.matrixWorld.elements;
+      this.playLaunch(tr.cls, du / kmToUnits, du > 1e-9 ? (dx * m[0] + dy * m[1] + dz * m[2]) / du : 0, airK(Math.max(0, tr.y[0] / kmToUnits)));
+    }
+
+    playLaunch(cls, distKm, pan = 0, air = 1) {
+      const P = LAUNCH[cls];
+      if (!P || distKm > P.maxDist || air <= 0.01) return;
+      const now = this.ctx.currentTime + 0.005;
+      let L = this.launchers[0];
+      for (let i = 1; i < this.launchers.length; i++) if (this.launchers[i].busyUntil < L.busyUntil) L = this.launchers[i];
+      const a = (P.gain * air) / (1 + distKm * CFG.distK * 0.7);
+      const env = (param, peak, attack, sec) => {
+        param.cancelScheduledValues(now);
+        param.setValueAtTime(0.0001, now);
+        param.linearRampToValueAtTime(Math.max(0.0002, peak), now + attack);
+        param.exponentialRampToValueAtTime(0.0001, now + sec);
+        param.setValueAtTime(0, now + sec + 0.01);
+      };
+      const freq = (param, f0, f1, sec) => {
+        param.cancelScheduledValues(now);
+        param.setValueAtTime(f0, now);
+        param.exponentialRampToValueAtTime(f1, now + sec);
+      };
+      L.air.frequency.setValueAtTime(clamp(airCutHz(distKm) * (P.maxDist > 40 ? 1.4 : 1), 300, 11500), now);
+      L.pan.pan.setValueAtTime(clamp(pan, -1, 1), now);
+      L.echo.gain.setValueAtTime(P.echo || 0.5, now);
+      let len = 0;
+      for (const p of [L.crackG.gain, L.sweepG.gain, L.blastG.gain, L.subG.gain]) { p.cancelScheduledValues(now); p.setValueAtTime(0, now); }
+      if (P.crack) {
+        const [lvl, hz, sec] = P.crack;
+        L.crackF.frequency.setValueAtTime(hz, now);
+        env(L.crackG.gain, a * lvl * (hz < 300 ? 2.2 : 1), 0.004, sec);
+        len = Math.max(len, sec);
+      }
+      if (P.sweep) {
+        const [lvl, f0, f1, f2, sec, q] = P.sweep;
+        L.sweepF.Q.setValueAtTime(q, now);
+        L.sweepF.frequency.cancelScheduledValues(now);
+        L.sweepF.frequency.setValueAtTime(f0, now);
+        L.sweepF.frequency.exponentialRampToValueAtTime(f1, now + sec * 0.5);
+        L.sweepF.frequency.exponentialRampToValueAtTime(f2, now + sec);
+        env(L.sweepG.gain, a * lvl, sec * 0.2, sec * 1.25);
+        len = Math.max(len, sec * 1.25);
+      }
+      if (P.sub) {
+        const [lvl, f0, f1, sec] = P.sub;
+        freq(L.osc.frequency, f0, f1, sec * 0.7);
+        env(L.subG.gain, a * lvl, 0.02, sec);
+        len = Math.max(len, sec);
+      }
+      if (P.blast) {
+        const [lvl, f0, f1, attack, sec] = P.blast;
+        freq(L.blastF.frequency, f0, f1, Math.max(attack, sec * 0.6));
+        env(L.blastG.gain, a * lvl, attack, sec);
+        len = Math.max(len, sec);
+      }
+      L.busyUntil = now + len;
+    }
+
+    // Проверка из консоли: пуск класса и 4,5 с его шлейфа
+    test(cls = 'rocket', distKm = 0.8, pan = 0) {
+      const k = CFG.classes[cls];
+      if (!k) return;
+      const now = this.ctx.currentTime;
+      this.muted = false;
+      this.out.gain.cancelScheduledValues(now);
+      this.out.gain.setValueAtTime(CFG.masterGain, now);
+      let v = this.voices.find((q) => !q.track);
+      if (!v) v = this.voices[0];
+      const tr = { cls, hVol: k.gain / (1 + distKm * CFG.distK), hDist: distKm, hPan: pan, hDoppler: 1, hAlt: 0, hPow: 1, boom: 0, ignite: cls === 'iron-dome' ? 1 : 0 };
+      if (cls !== 'iron-dome') this.playLaunch(cls, distKm, pan, 1);
+      v.track = tr; this._drive(v, now); v.track = null;
+      v.env.gain.setTargetAtTime(0, now + 4.5, 0.25);
+      v.echo.gain.setTargetAtTime(0, now + 4.5, 0.25);
     }
 
     _quiet(v, now) {
@@ -385,6 +524,10 @@
     clear() {
       const now = this.ctx.currentTime;
       this.mute();
+      for (const L of this.launchers) {
+        L.busyUntil = 0;
+        for (const p of [L.crackG.gain, L.sweepG.gain, L.blastG.gain, L.subG.gain, L.echo.gain]) { p.cancelScheduledValues(now); p.setTargetAtTime(0, now, 0.01); }
+      }
       for (let i = 0; i < this.tracks.length; i++) { const tr = this.tracks[i]; tr.owner = null; tr.voice = -1; tr.n = 0; }
       for (let i = 0; i < this.voices.length; i++) {
         const v = this.voices[i];
@@ -395,5 +538,6 @@
   }
 
   window.PLUME_AUDIO_CONFIG = CFG;
+  window.LAUNCH_AUDIO_CONFIG = LAUNCH;
   window.PlumeAudio = PlumeAudio;
 })();

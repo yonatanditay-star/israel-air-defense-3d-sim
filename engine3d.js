@@ -667,7 +667,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
         altKm: [0.5, 6, 12],
         rStartKm: [0.05, 0.065, 0.085],
         rEndKm: [0.2, 0.27, 0.36],
-        cloudLifeSec: [140, 130, 105],
+        cloudLifeSec: [64, 59, 54], // тает на несколько секунд позже следа «Тамира» (48–60 с)
         density: [1, 1, 0.85],
         puffs: [8, 10], sootPuffs: [3, 4], soot: 0.88, stretch: 0.1,
         flashKm: 0.028, flashSec: 0.1, flashMul: 0.75,
@@ -4353,8 +4353,9 @@ ${LOG_V}${air}${traj}
         const burst = q.rb * (C.startFrac + (1 - C.startFrac) * (1 - Math.exp(-t / C.burstTauSec)));
         const rKm = burst + (q.r1 - q.rb) * Math.pow(x, 0.7);
         const R = rKm * U;
-        // Слабый ветер, как у дыма следов, и лёгкий подъём тёплого клуба
-        const wind = ((0.5 + Math.min(q.altKm, 14) * 0.13) / 1000) * U * (t - 10 * (1 - Math.exp(-t / 10)));
+        // Тот же ветер, что у дыма следов (solid-plume.js), и лёгкий подъём тёплого клуба
+        const W = window.SMOKE_WIND_CONFIG;
+        const wind = ((W.baseMs + Math.min(q.altKm, 14) * W.perKmMs) / 1000) * U * (t - W.rampSec * (1 - Math.exp(-t / W.rampSec)));
         e.group.position.set(e.origin.x + wind, e.origin.y + 0.012 * U * (1 - Math.exp(-t / 6)), e.origin.z + wind * 0.25);
         e.u.uAge.value = t;
         e.u.uCloudR.value = R;

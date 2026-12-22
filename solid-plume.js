@@ -25,6 +25,11 @@
   const diamonds = (y) => 1 - clamp01((y / 0.25 - 3) / 9);
   const SYS = { 'iron-dome': 'tamir', 'davids-sling': 'stunner', 'arrow-2': 'arrow2', 'arrow-3': 'arrow3' };
 
+  // Общий ветер для дыма следов, стартовых клубов и облака перехвата (м/с; растёт с высотой до 14 км)
+  const WIND = { baseMs: 4, perKmMs: 0.35, rampSec: 6 };
+  window.SMOKE_WIND_CONFIG = WIND;
+  const F = (v) => v.toFixed(3);
+
   // Общая для ленты и клубов часть: ветер, дымка, облака
   const COMMON = `
     #include <common>
@@ -41,11 +46,10 @@
     }
     vec3 drift(vec3 p, float age) {
       float a = max(age, 0.0), km = p.y * 4.0;
-      // Дым повисает там, где вышел: первые секунды почти стоит, потом его медленно сносит слабый ветер
-      // (у земли полметра в секунду, на высоте до 2,3 м/с)
-      float w = (0.5 + min(km, 14.0) * 0.13) * ${M};
+      // Дым повисает там, где вышел: первые секунды почти стоит, потом его плавно сносит ветер (WIND)
+      float w = (${F(WIND.baseMs)} + min(km, 14.0) * ${F(WIND.perKmMs)}) * ${M};
       vec3 q = vec3(sin(p.y * 210.0 + p.x * 90.0), 0.35 * sin(p.x * 170.0 + p.z * 130.0), cos(p.y * 170.0 + p.z * 80.0));
-      return vec3(w, 0.0, w * 0.25) * (a - 10.0 * (1.0 - exp(-a / 10.0))) + q * (1.0 - exp(-a / 25.0)) * 8.0 * ${M};
+      return vec3(w, 0.0, w * 0.25) * (a - ${F(WIND.rampSec)} * (1.0 - exp(-a / ${F(WIND.rampSec)}))) + q * (1.0 - exp(-a / 25.0)) * 8.0 * ${M};
     }
     // С высоты низкий дым рисуется до облаков (они его закрывают), остальной — после них; снизу наоборот
     float passWeight(float y) {

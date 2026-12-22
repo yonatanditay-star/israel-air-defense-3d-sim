@@ -70,8 +70,6 @@
     joinEndSimSec: 0.3, // к этому моменту переход завершён: кинокадр стартует ровно с того же кадра
     aimSpringOmega: 1.8, // 1/с: пружина поворота камеры между фазами
     cutSepUnits: 0.044, // расстояние между ракетами (в units) в момент склейки на смотровую точку в «Power»
-    atmoPullRadiusKm: 0.1, // «Power», дымный перехват: радиус кадрируемого клуба
-    atmoPullTauSimSec: 0.35, // темп раскрытия клуба (сек симуляции): взрыв выбрасывает его за ~0,1 с
     cruiseRealSec: 3, // реальные секунды обычного кадра полёта БЧ на ровном темпе
     finaleApproachSpeedup: 1, // темп сближения до удара — штатный, как в обычном замедленном перехвате
     cruiseDistKm: 0.08, // ракета видна весь подлёт; с этой же точки снимается перехват, затем только отъезд
@@ -656,13 +654,13 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
         cloudLifeSec: [140, 130, 105],
         density: [1, 1, 0.85],
         puffs: [8, 10], sootPuffs: [3, 4], soot: 0.88, stretch: 0.1,
-        flashKm: 0.038, flashSec: 0.12,
+        flashKm: 0.028, flashSec: 0.1, flashMul: 0.75,
         // плотный воздух: дуги гладкие (wobble — частота завитков), круто гнутся вниз (sag), вверх бьют слабо и коротко (upScale),
         // конус от тонкого начала к рыхлому прозрачному хвосту (cone), искры на концах крошечные (hotPx)
         sag: 0.42, bend: 0.55, grav: 0.55, wobble: 0.7, upScale: 0.45, cone: 0.7, hotPx: 5,
-        streaks: [8, 12], streakKm: [0.09, 0.15], streakFlySec: [1.0, 2.0], streakLifeSec: [3.8, 6.2], streakWidthKm: [0.0035, 0.0075], streakAlpha: 0.92,
+        streaks: [10, 14], streakKm: [0.07, 0.21], streakFlySec: [0.6, 2.4], streakLifeSec: [2.2, 7], streakWidthKm: [0.0018, 0.0065], streakAlpha: 0.92, ragged: 1,
         debris: [14, 20], debrisKm: [0.05, 0.16],
-        shockKm: 0.2, shockSec: 0.1
+        shockKm: 0.085, shockSec: 0.11, shockW: 0.16, shockAlpha: 0.2
       },
       'davids-sling': { // удар корпусом: сухой хлопок, мало копоти, редкие струи
         altKm: [5, 15, 30],
@@ -745,11 +743,11 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       rocket: { // РСЗО: выброс назад 10–18 м × 3–6 м, пыль 18–25 м, дым на ПУ 0,6–1 с, подсветка 0,2–0,5 с
         timers: { smokeLifeSec: [10, 18], dustLifeSec: [12, 22] }, // остаточный дым / пыль висят после выхода ПУ (glowDuration = glow.sec, engulfPeak = engulf.sec)
         dustShare: 0.55,
-        jet: { count: 12, lengthKm: [0.01, 0.018], widthKm: [0.003, 0.006], lifeSec: [2.5, 4], alpha: 0.72 },
-        roll: { count: 12, radiusKm: [0.008, 0.014], puffKm: [0.004, 0.007], lifeSec: [3, 5], alpha: 0.62 },
-        engulf: { boxFrac: 0.45, count: 22, padKm: 0.0015, swirlKm: 0.002, riseKm: 0.002, puffKm: [0.0038, 0.0065], sec: [1.0, 1.8], alpha: 0.86, revealSec: [1.5, 3] },
+        jet: { count: 15, lengthKm: [0.014, 0.026], widthKm: [0.005, 0.009], lifeSec: [3, 5], alpha: 0.76 },
+        roll: { count: 18, radiusKm: [0.013, 0.024], puffKm: [0.0065, 0.011], lifeSec: [4.5, 7], alpha: 0.7 },
+        engulf: { boxFrac: 0.6, count: 26, padKm: 0.003, swirlKm: 0.003, riseKm: 0.004, puffKm: [0.0055, 0.0095], sec: [1.0, 1.8], alpha: 0.86, revealSec: [1.5, 3] },
         column: { count: 10, heightKm: 0.03, sec: 0.3, accel: 150, puffKm: [0.004, 0.008], lifeSec: [2, 3], alpha: 0.5 },
-        dust: { count: 14, radiusKm: [0.018, 0.025], puffKm: [0.003, 0.006], lifeSec: [1.2, 2], alpha: 0.45 },
+        dust: { count: 18, radiusKm: [0.028, 0.042], puffKm: [0.005, 0.01], lifeSec: [2, 3.4], alpha: 0.5 },
         glow: { radiusKm: 0.008, sec: [0.3, 0.7], intensity: 0.8 },
         far: { radiusKm: 0.02, lifeSec: 5, alpha: 0.3 }
       },
@@ -3768,7 +3766,7 @@ ${LOG_V}${air}${traj}
         attribute vec4 iB; // время полёта, β, полуширина, случайное
         attribute vec4 iC; // вид (0 — осколок, 1 — стык со шлейфом), жизнь дыма, плотность
         uniform vec3 uCamRel;
-        uniform float uPx, uCloudR, uSag, uWob, uCone, uBend, uGrav;
+        uniform float uPx, uCloudR, uSag, uWob, uCone, uBend, uGrav, uRagS;
         varying vec2 vQ; varying float vA, vHaze, vNear, vSeed; varying vec3 vSide, vView;
         void main() {
           float s = position.x, T = iB.x, sd = iB.w * 6.2832;
@@ -3793,7 +3791,8 @@ ${LOG_V}${air}${traj}
           float wv = length(c) / max(iB.z, 1e-7) * uWob;
           vec3 wob = vec3(sin(wv * 0.31 + sd), sin(wv * 0.23 + sd * 1.7), cos(wv * 0.27 + sd * 0.6)) + 0.5 * vec3(cos(wv * 0.83 + sd), sin(wv * 0.71 + sd * 2.1), sin(wv * 0.77 + sd));
           c += wob * iB.z * 1.3 * (1.0 - exp(-sa / 1.1)) * smoothstep(0.0, 0.15, s);
-          if (iC.x < 0.5) { w *= mix(1.0, 0.4 + 1.3 * s, uCone); a *= mix(1.0, 1.0 - 0.65 * s, uCone); }
+          if (iC.x < 0.5) { w *= mix(1.0, 0.4 + 1.3 * s, uCone); a *= mix(1.0, 1.0 - 0.65 * s, uCone);
+            w *= 1.0 + uRagS * (0.55 * sin(wv * 0.47 + sd * 3.0) * sin(wv * 0.19 + sd)); }
           // Провисание: чем дальше от центра, тем сильнее след оседает вниз дугой
           float reach = length(c) / max(iA.w, 1e-7);
           if (iC.x < 0.5) { float sg = 2.0 * uSag * reach * (1.0 - exp(-uAge / 1.2)); c.y -= 0.5 * sg * reach * iA.w; tg = normalize(tg) - vec3(0.0, sg, 0.0);
@@ -3815,7 +3814,7 @@ ${LOG_V}${air}${traj}
           if (iC.y <= 0.0) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
         }`;
       const streakFrag = `${LOG_F}${HAZE_COLOR_GLSL}${light}
-        uniform sampler2D uNoise; uniform vec3 uCamRel; uniform float uGlow;
+        uniform sampler2D uNoise; uniform vec3 uCamRel; uniform float uGlow, uRagS;
         varying vec2 vQ; varying float vA, vHaze, vNear, vSeed; varying vec3 vSide, vView;
         void main() {
           #include <logdepthbuf_fragment>
@@ -3823,6 +3822,9 @@ ${LOG_V}${air}${traj}
           vec2 q = vec2(vQ.x * 0.045 + vSeed * 9.0, v * 0.16 + vSeed * 5.0);
           float n = texture2D(uNoise, q).r * 0.6 + texture2D(uNoise, q * 2.9 + 0.4).r * 0.4;
           float a = vA * smoothstep(0.0, 0.7, 1.0 - abs(v) - 0.75 * (1.0 - n)) * (0.5 + 0.95 * n);
+          // рваная дымка: сгустки и разрывы по длине, с разным краем
+          float g = texture2D(uNoise, vec2(vQ.x * 0.021 + vSeed * 7.0, vSeed * 3.0 + v * 0.05)).r * 0.65 + texture2D(uNoise, vec2(vQ.x * 0.067 + vSeed * 2.0, v * 0.3)).r * 0.35;
+          a *= mix(1.0, smoothstep(0.30, 0.66, g) * 1.5, uRagS);
           if (a < 0.006) discard;
           vec3 nr = normalize(vSide + vView * sqrt(max(0.0, 1.0 - v * v)) * 0.8 + (n - 0.5) * vec3(0.8, 1.4, 0.6));
           float lit = smoothstep(-0.6, 0.8, dot(nr, normalize(uHazeSunDir)));
@@ -3892,11 +3894,11 @@ ${LOG_V}${air}${traj}
           gl_FragColor = vec4(c, 1.0);
         }`;
       const shockFrag = `${LOG_F}${light}
-        uniform float uK; varying vec2 vQ;
+        uniform float uK, uW; varying vec2 vQ;
         void main() {
           #include <logdepthbuf_fragment>
           float r = length(vQ);
-          float a = uK * (exp(-pow((r - 0.9) / 0.022, 2.0)) + 0.12 * smoothstep(0.4, 0.9, r) * step(r, 0.9));
+          float a = uK * (exp(-pow((r - 0.9 + uW * 0.5) / uW, 2.0)) * (1.0 - smoothstep(0.9, 1.0, r)) + 0.12 * smoothstep(0.4, 0.9, r) * step(r, 0.9) * step(uW, 0.05));
           if (a < 0.003) discard;
           gl_FragColor = vec4(min(skyCol() * 1.2 + sunCol() * 0.4, vec3(0.96)), a);
         }`;
@@ -3937,7 +3939,8 @@ ${LOG_V}${air}${traj}
           uCone: { value: 0 },
           uHotPx: { value: 40 },
           uBend: { value: cfg.streak.bend },
-          uGrav: { value: 1 }
+          uGrav: { value: 1 },
+          uRagS: { value: 0 }
         };
         const cu = {
           ...u,
@@ -3948,7 +3951,7 @@ ${LOG_V}${air}${traj}
           uSigma: { value: 1 }, uErode: { value: 0 }, uEvo: { value: 0 }, uSeed: { value: 0 }, uSoot: { value: 0 }, uFade: { value: 0 }, uSteps: { value: 24 }
         };
         const fu = { uSize: { value: 0.001 }, uK: { value: 0 }, uHalo: { value: 1 } };
-        const su = { uSize: { value: 0.001 }, uK: { value: 0 }, uHazeSunDir: shared.uHazeSunDir };
+        const su = { uSize: { value: 0.001 }, uK: { value: 0 }, uW: { value: 0.022 }, uHazeSunDir: shared.uHazeSunDir };
         const cloud = new THREE.Mesh(ball, new THREE.ShaderMaterial({ uniforms: cu, vertexShader: cloudVert, fragmentShader: cloudFrag, ...base, blending: THREE.NormalBlending }));
         const sg = new THREE.InstancedBufferGeometry();
         sg.setIndex(idx);
@@ -4126,6 +4129,7 @@ ${LOG_V}${air}${traj}
       e.u.uHotPx.value = P.hotPx || 40;
       e.u.uBend.value = P.bend !== undefined ? P.bend : cfg.streak.bend;
       e.u.uGrav.value = P.grav !== undefined ? P.grav : 1;
+      e.u.uRagS.value = P.ragged || 0;
       let sMax = 0;
       let np = 0;
       const seedDir = Math.random() * 6.283;
@@ -4279,7 +4283,7 @@ ${LOG_V}${air}${traj}
         // Вспышка
         const fk = t < F.peakSec ? ss(0, F.peakSec, t + 0.008) : Math.exp(-(t - F.peakSec) / (P.flashSec * 0.3)) * (1 - ss(0.7, 1, t / P.flashSec));
         e.flash.visible = t < P.flashSec;
-        e.fu.uK.value = fk * (F.dayMul + (F.nightMul - F.dayMul) * dark);
+        e.fu.uK.value = fk * (F.dayMul + (F.nightMul - F.dayMul) * dark) * (P.flashMul || 1);
         e.fu.uHalo.value = F.dayHalo + (F.nightHalo - F.dayHalo) * dark;
         e.fu.uSize.value = Math.max(P.flashKm * U * (0.7 + 0.3 * fk) * (1 + 0.12 * dark), (F.minPx * dist) / px);
 
@@ -4287,7 +4291,8 @@ ${LOG_V}${air}${traj}
         const sx = t / P.shockSec;
         e.shock.visible = sx < 1 && q.damp > 0.01;
         e.su.uSize.value = P.shockKm * U * (0.25 + 0.75 * Math.min(1, sx));
-        e.su.uK.value = cfg.shock.alpha * q.damp * Math.pow(Math.max(0, 1 - sx), 1.5) * (1 - 0.7 * (1 - day));
+        e.su.uW.value = P.shockW || 0.022;
+        e.su.uK.value = (P.shockAlpha !== undefined ? P.shockAlpha : cfg.shock.alpha) * q.damp * Math.pow(Math.max(0, 1 - sx), 1.5) * (1 - 0.7 * (1 - day));
 
         e.streaks.visible = t < q.streakEnd;
         e.points.visible = t < 9;
@@ -9967,7 +9972,7 @@ ${LOG_V}${air}${traj}
     _powerScenario(kind) {
       // Поправки к POWER_SEQUENCE_CONFIG под темп конкретной ракеты (общая длина ~30 с, логика та же)
       if (kind === 2) return { kind: 2, threatKey: 'ballisticMid', sysId: 'arrow-2', launchers: () => (this.shahabLaunchers && this.shahabLaunchers.ballisticMid) || [], cfg: { jellyfishSlowFactor: 22, separationLeadKm: 1, cloudClear: 1, cloudClearR: [6, 10], afterHitRealSec: 2.3 } };
-      if (kind === 3) return { kind: 3, threatKey: 'rocket', sysId: 'iron-dome', launchers: () => this.mlrsLaunchers || [], cfg: { launchHoldSimSec: 3.0, warpAscent: 24, warpLambda: 7, cruiseWarpFixed: 6, completeHoldRealSec: 2.8, launchDistKm: 0.35, launchAimUpKm: 0.12, launchPitch: -0.25, launchMaxElevRad: 1.3, launchAimW: 0.45, cloudClear: 1, cloudClearR: [9, 14], cloudClearAll: true, ascentDistKm: 0.024, ascentDistPerKm: 0.0008, cruiseDistKm: 0.04 } };
+      if (kind === 3) return { kind: 3, threatKey: 'rocket', sysId: 'iron-dome', launchers: () => this.mlrsLaunchers || [], cfg: { launchHoldSimSec: 3.0, warpAscent: 24, warpLambda: 7, cruiseWarpFixed: 6, completeHoldRealSec: 2.8, launchDistKm: 0.35, launchAimUpKm: 0.12, launchPitch: -0.3, launchMaxElevRad: 1.3, launchAimW: 0.45, cloudClear: 1, cloudClearR: [9, 14], cloudClearAll: true, ascentDistKm: 0.024, ascentDistPerKm: 0.0008, cruiseDistKm: 0.04, finaleDistUnits: 0.056, cutSepUnits: 0.03, afterPullUnits: 0.072, afterPullSec: 3.6 } };
       return { kind: 1, cfg: { afterHitRealSec: 5 }, threatKey: 'ballisticSpace', sysId: 'arrow-3', launchers: () => (this.shahabLaunchers && this.shahabLaunchers.ballisticSpace) || [] };
     }
 
@@ -10250,6 +10255,12 @@ ${LOG_V}${air}${traj}
           P.phaseReal = 0;
         }
         if (P.phaseReal > 60) return this.stopPower('timeout');
+      }
+      // Атмосферный перехват: камера стоит до удара, затем очень плавно чуть отходит (телевик с земли)
+      if (C.afterPullUnits && !th.alive) {
+        if (P.pullAt === undefined) { P.pullAt = P.realT; P.pullFrom = this.camState.distance; }
+        const u = Math.min(1, (P.realT - P.pullAt) / C.afterPullSec);
+        if (!this.dragMode) this.camState.distance = this.targetCam.distance = P.pullFrom + Math.max(0, C.afterPullUnits - P.pullFrom) * u * u * (3 - 2 * u);
       }
       if (P.phase === 'COMPLETE_HOLD') {
         warp = 1;
@@ -14431,7 +14442,7 @@ ${LOG_V}${air}${traj}
           if (!ic.alive || !ic.threat || !ic.threat.alive) continue;
           const thPos = ic.threat.currentPos || this._threatPosAt(ic.threat, Math.min(1, ic.threat.t));
           const sepUnits = ic.pos.distanceTo(thPos);
-          if (sepUnits <= (this.powerRunning ? POWER_SEQUENCE_CONFIG.cutSepUnits : 0.036) && sepUnits < bestSep) {
+          if (sepUnits <= (this.powerRunning ? (this._power && this._power.cfg.cutSepUnits) || POWER_SEQUENCE_CONFIG.cutSepUnits : 0.036) && sepUnits < bestSep) {
             bestSep = sepUnits;
             bestIc = ic;
           }
@@ -14458,7 +14469,7 @@ ${LOG_V}${air}${traj}
           cinematicYaw = this.slowMoYaw;
           cinematicPitch = this.slowMoPitch;
           // Смотровая точка приближена в 2× (0.024) — цели входят с краёв кадра и летят до точного физического касания!
-          cinematicDist = 0.024;
+          cinematicDist = (this.powerRunning && this._power && this._power.cfg.finaleDistUnits) || 0.024;
           cinematicScale = this._cinEntryScale(closingKmS);
           this.slowMoFocusPos = cinematicMid.clone();
         } else if (this.slowMoHoldTimer > 0) {
@@ -14491,7 +14502,7 @@ ${LOG_V}${air}${traj}
           } else {
             cinematicActive = true;
             cinematicMid = this.slowMoFocusPos;
-            cinematicDist = 0.024;
+            cinematicDist = (this.powerRunning && this._power && this._power.cfg.finaleDistUnits) || 0.024;
             cinematicYaw = this.slowMoYaw !== undefined ? this.slowMoYaw : null;
             cinematicPitch = this.slowMoPitch !== undefined ? this.slowMoPitch : -0.06;
             cinematicScale = 0.32;
@@ -14504,17 +14515,8 @@ ${LOG_V}${air}${traj}
               if (dl.userAim) cinematicYaw = null;
               cinematicScale = dl.scale;
               this._stepExoDolly(dt);
-            } else if (this.powerRunning && this._power) {
-              // «Power», перехват в атмосфере (дым, без гало): в миг подрыва камера стоит, затем отъезжает вместе
-              // с раскрывающимся клубом и «усами», не оказываясь внутри дыма
-              const P = this._power;
-              P.atmoAge = (P.atmoAge || 0) + Math.min(dt, 0.05) * cinematicScale;
-              const q = P.atmoAge / POWER_SEQUENCE_CONFIG.atmoPullTauSimSec;
-              const Rkm = POWER_SEQUENCE_CONFIG.atmoPullRadiusKm * (1 - Math.exp(-Math.pow(q, 1.5)));
-              const vHalf = (this.camera.fov * Math.PI) / 360;
-              const hHalf = Math.atan(Math.tan(vHalf) * this.camera.aspect);
-              const want = (Rkm * window.KM_TO_UNITS) / (Math.sin(Math.min(vHalf, hHalf)) * EXO_DOLLY_CONFIG.fillFactor);
-              if (!this.dragMode && want > this.camState.distance) this.camState.distance = this.targetCam.distance = want;
+            } else if (this.powerRunning && this._power && this._power.cfg.afterPullUnits) {
+              // «Power», перехват в атмосфере (дым): дистанцией после подрыва ведает сценарий — без рывка
               cinematicDist = null;
             }
           }
@@ -14723,7 +14725,7 @@ ${LOG_V}${air}${traj}
           // Гарантированный перехват кадра ровно в момент входа целей в края смотровой точки (<= 0.036, видимая ширина кадра ~0.038!):
           // цели уже в кадре с 1-й миллисекунды, без пустого ожидания в небе!
           // «Power»: склейка в смотровую точку чуть раньше (176 м) — обе ракеты ещё за краями кадра и входят в него сами
-          if (this.cinematicIntercept && !cinematicActive && distToLive <= (this.powerRunning ? POWER_SEQUENCE_CONFIG.cutSepUnits : 0.036)) {
+          if (this.cinematicIntercept && !cinematicActive && distToLive <= (this.powerRunning ? (this._power && this._power.cfg.cutSepUnits) || POWER_SEQUENCE_CONFIG.cutSepUnits : 0.036)) {
             cinematicActive = true;
             cinematicPair = ic;
             cinematicMid = ic.pos.clone().add(liveTarget).multiplyScalar(0.5);
@@ -14732,7 +14734,7 @@ ${LOG_V}${air}${traj}
             cinematicYaw = lineYaw + Math.PI * 0.5;
             const midAltKm = (cinematicMid.y || 0) / window.KM_TO_UNITS;
             cinematicPitch = midAltKm > 25 ? -0.035 : -0.075;
-            cinematicDist = 0.024;
+            cinematicDist = (this.powerRunning && this._power && this._power.cfg.finaleDistUnits) || 0.024;
             if (!this.savedCamBeforeSlowMo) {
               this.savedCamBeforeSlowMo = { ...this.targetCam };
             }

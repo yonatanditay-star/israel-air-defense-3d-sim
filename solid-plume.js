@@ -881,6 +881,17 @@
         const ld = rr(T.dustLifeSec);
         this._puff(p, v, now + rnd(0.05, 0.2), ld, r1 * 0.5, r1 * 1.6, P.dust.alpha * rnd(0.6, 1), 1 | 16, R, G, plat(ld, 0.6));
       }
+      // 5а. «Power»: вал у ПУ после рывка не поджимается, а тормозит, медленно растёт вверх и в стороны и редеет
+      if (this.billow && kind === 'ballistic') {
+        for (let i = 0; i < 22; i++) {
+          const an = i * 2.39996;
+          const d = m(rnd(8, 42)) * U;
+          p.set(cx + Math.cos(an) * d, ground + m(rnd(3, 16)) * U, cz + Math.sin(an) * d);
+          v.set(Math.cos(an) * m(rnd(6, 16)) * U, m(rnd(3, 8)) * U, Math.sin(an) * m(rnd(6, 16)) * U);
+          const lb = rr(T.smokeLifeSec);
+          this._puff(p, v, now + rnd(0.6, 2.4), lb, m(rnd(8, 13)), m(rnd(22, 36)), 0.5, 4, R, G, plat(lb));
+        }
+      }
       // 6. Дальний вид: одно мягкое пятно, проявляется только издалека
       p.set(cx, ground, cz);
       // Дальнее пятно живёт столько же, сколько дым (раньше было короче — издалека облако исчезало первым)

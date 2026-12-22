@@ -134,7 +134,8 @@
     uHazeInCloud: { value: 0 }, // камера внутри облака: лёгкий белый туман, сквозь него не видно дальних облаков и земли
     uHazeSunDir: { value: SUN_DIRECTION },
     uSeaNoise: { value: null }, // общий шум облаков, для ряби на море
-    uSeaTime: { value: 0 }
+    uSeaTime: { value: 0 },
+    uDetail: { value: 0 } // микрорельеф земли вблизи (только сценарии с cfg.groundDetail)
   };
   // Цвет воздуха у горизонта: общий для неба, рельефа и облаков, чтобы даль сливалась с небом без силуэтов
   const HAZE_COLOR_GLSL = `
@@ -197,6 +198,14 @@ uniform sampler2D uSeaNoise;
 uniform float uSeaTime;
 varying vec3 vHazeWorld;
 float gSea = 0.0; // доля воды в пикселе, ставит шейдер тайла
+uniform float uDetail;
+float gdHash(vec2 p) { return fract(sin(dot(mod(p, 289.0), vec2(12.9898, 78.233))) * 43758.5453); }
+float gdNoise(vec2 q) {
+  vec2 i = floor(q), f = fract(q); f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(gdHash(i), gdHash(i + vec2(1.0, 0.0)), f.x), mix(gdHash(i + vec2(0.0, 1.0)), gdHash(i + vec2(1.0, 1.0)), f.x), f.y) - 0.5;
+}
+// Октава гаснет сама, когда её зерно мельче пикселя: ни ряби, ни переключения по высоте
+float gdOct(vec2 q) { vec2 w = fwidth(q); return gdNoise(q) * (1.0 - smoothstep(0.35, 1.4, sqrt(w.x * w.y) + 0.025 * max(w.x, w.y))); }
 ${HAZE_COLOR_GLSL}
 // Оптическая толщина слоя с высотой однородной атмосферы sh (км) на отрезке длиной d (км) между высотами h0 и h1
 float hazeDepth(float d, float h0, float h1, float sh) {
@@ -284,6 +293,13 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
     gl_FragColor.rgb = mix(gl_FragColor.rgb, sea, gSea);
   }`;
   const HAZE_FRAGMENT = `
+  if (uDetail > 0.0 && uHazeCamAltKm < 7.0) {
+    vec2 gd = vHazeWorld.xz;
+    float gdK = uDetail * (1.0 - smoothstep(1.5, 7.0, uHazeCamAltKm)) * (1.0 - gSea);
+    float gdN = 0.30 * gdOct(gd * 83.0) + 0.26 * gdOct(gd * 27.0 + 7.3) + 0.18 * gdOct(gd * 8.0 + 3.1) + 0.09 * gdOct(gd * 2.3 + 11.7) + 0.05 * gdOct(gd * 0.7 + 5.9);
+    float gdSt = smoothstep(0.22, 0.42, gdOct(gd * 140.0 + 2.2) + 0.5 * gdOct(gd * 47.0)); // камни
+    gl_FragColor.rgb *= 1.0 + gdK * (gdN * 1.25 - gdSt * 0.2);
+  }
   gl_FragColor.a *= hazeEdge(uHazeCamAltKm, (uHazeCamPos.y - vHazeWorld.y) / max(distance(vHazeWorld, uHazeCamPos), 1e-4));
   if (uHazeOn > 0.5) {
     vec3 hzRay = vHazeWorld - uHazeCamPos;
@@ -596,7 +612,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
     arrow2: {
       shellMaxKm: 1.7, shellLifeSec: 4.2, veilMaxKm: 3.4, veilLifeSec: 4.8, initFrac: 0.09, expandPow: 1.7,
       coreKm: 0.14, coreFadeSec: 0.3, rag: 0.85, driftKm: 0.5, driftTauSec: 2.0,
-      debrisKmS: [0.5, 1.3], debrisLifeSec: [2.2, 4.2], bundles: 7
+      debrisKmS: [0.5, 1.3], debrisLifeSec: [2.2, 4.2], bundles: 0, trails: 48, trailSec: 0.2
     },
     debris: {
       count: 100, // на одно событие; с 28 км (у «Хец-2» тоже)
@@ -2030,6 +2046,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
         inside = Math.max(0, Math.min(1, (f - 0.08) / 0.15)) * Math.min(1, (cam.y - 0.5) / 0.15, (2.4 - cam.y) / 0.4);
       }
       const ic = HAZE_UNIFORMS.uHazeInCloud;
+      HAZE_UNIFORMS.uDetail.value = this.powerRunning && this._power && this._power.cfg.groundDetail ? 1 : 0;
       // «Power»: ближние облака растворяются, чтобы не заливать кадр белым (у РСЗО — весь ролик, дальние остаются)
       const PW = this.powerRunning ? this._power : null;
       const flying = PW && (PW.cfg.cloudClearAll || PW.phase === 'LAUNCH_CLOSEUP' || PW.phase === 'ASCENT_TRACK_WARP' || PW.phase === 'INTERCEPT_CRUISE_WARP');
@@ -3086,6 +3103,11 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       const high = smooth(cfg.fullAltKm, cfg.highAltKm, altKm); // 80–100 км: добор до верхнего предела
       h.maxRadiusKm = (cfg.maxRadius + (cfg.highAltMaxRadius - cfg.maxRadius) * high) * (cfg.transitionRadiusMul + (1 - cfg.transitionRadiusMul) * vac);
       h.opacityMul = soft * (cfg.transitionOpacityMul + (1 - cfg.transitionOpacityMul) * vac);
+      const pf = this.powerRunning && this._power && this._power.cfg.sepPuff; // «Power»: маленькое читаемое облачко в стыке
+      if (pf) {
+        h.maxRadiusKm = pf.radiusKm;
+        h.opacityMul *= pf.opacityMul;
+      }
       h.shellU.uSeed.value = h.seed;
       h.group.position.copy(pos);
       h.group.quaternion.setFromUnitVectors(this._haloTmp.zAxis, h.axis);
@@ -3115,7 +3137,8 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       const expand = (1 - Math.exp(-k * p)) / (1 - Math.exp(-k)); // быстро → медленно
 
       // Радиус — только физический: издалека гало не раздуваем, с орбиты читается одна искра в центре
-      const r = Math.max(1e-6, (cfg.initialRadius + (h.maxRadiusKm - cfg.initialRadius) * expand) * K);
+      const r0 = Math.min(cfg.initialRadius, h.maxRadiusKm * 0.2);
+      const r = Math.max(1e-6, (r0 + (h.maxRadiusKm - r0) * expand) * K);
       const drift = Math.min(r * 0.35, cfg.driftKm * K * (1 - Math.exp(-h.age / cfg.driftTauSec)));
       h.group.position.copy(h.origin).addScaledVector(h.axis, drift);
       h.shell.scale.setScalar(r);
@@ -3298,14 +3321,14 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       dg.getAttribute('position').setUsage(THREE.DynamicDrawUsage);
       dg.setAttribute('aVel', aVel);
       dg.setAttribute('aLife', aLife);
-      this.exoDebrisU = { uClock: { value: 0 }, uPx: { value: 1000 }, uSize: { value: D.sizeKm * window.KM_TO_UNITS }, uDrag: { value: D.dragSec }, uMinPx: { value: D.minPx }, uNight: shared.uNight, uBrightness: { value: cfg.brightnessScale } };
+      this.exoDebrisU = { uClock: { value: 0 }, uPx: { value: 1000 }, uSize: { value: D.sizeKm * window.KM_TO_UNITS }, uDrag: { value: D.dragSec }, uMinPx: { value: D.minPx }, uNight: shared.uNight, uBrightness: { value: cfg.brightnessScale }, uA2V: { value: 1 }, uTrail: { value: 0.3 } };
       const debris = new THREE.Points(
         dg,
         new THREE.ShaderMaterial({
           uniforms: this.exoDebrisU,
           vertexShader: `
             attribute vec4 aVel; attribute vec4 aLife;
-            uniform float uClock, uPx, uSize, uDrag, uMinPx;
+            uniform float uClock, uPx, uSize, uDrag, uMinPx, uA2V;
             varying vec3 vC; varying float vA;
             #include <common>
             #include <logdepthbuf_pars_vertex>
@@ -3320,11 +3343,19 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
               gl_PointSize = clamp(px, uMinPx, 3.0 + 2.5 * aLife.z); // вблизи — мелкие искры, не боке
               float cold = step(aLife.w, 0.0), peak = abs(aLife.w);
               // Горячие: бело-голубой / ярко-белый → тёпло-янтарный → тусклый; холодные — бледно-серебристые до конца
-              vec3 c0 = mix(vec3(0.88, 0.94, 1.0), vec3(1.0, 0.98, 0.94), aLife.y);
+              float a2 = step(1.5, aLife.y);
+              vec3 c0 = mix(vec3(0.88, 0.94, 1.0), vec3(1.0, 0.98, 0.94), fract(aLife.y));
               vec3 hot = mix(mix(c0, vec3(1.0, 0.74, 0.4), smoothstep(0.18, 0.5, t)), vec3(0.55, 0.46, 0.38), smoothstep(0.55, 0.95, t));
               vC = mix(hot, mix(vec3(0.8, 0.85, 0.92), vec3(0.62, 0.66, 0.72), t), cold);
               // Отчётливо видны первую половину жизни, затем плавно гаснут (холодные тусклее, но дольше)
               vA = (1.0 - smoothstep(mix(0.55, 0.65, cold), 1.0, t)) * smoothstep(0.0, 0.01, t) * peak * mix(1.0, 0.7, cold);
+              if (a2 > 0.5) {
+                // «Хец-2»: бело-золотое ядро → янтарь у самых быстрых → остывание в серебристо-серый
+                float fast = smoothstep(0.3, 0.85, length(aVel.xyz) / uA2V);
+                vC = mix(vec3(1.0, 0.92, 0.72), mix(vec3(1.0, 0.80, 0.52), vec3(1.0, 0.52, 0.18), fast), smoothstep(0.03, 0.2, t));
+                vC = mix(vC, vec3(0.6, 0.63, 0.68), smoothstep(0.55, 0.92, t));
+                vA *= mix(0.3, 1.0, smoothstep(0.0, 0.5, age)); // в первый миг не слипается в белый комок
+              }
               #include <logdepthbuf_vertex>
             }`,
           fragmentShader: `
@@ -3349,6 +3380,54 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       this.scene.add(debris);
       this.exoDebris = debris;
       this.exoClock = 0;
+
+      // Короткие тонкие газо-дымовые следы за основными осколками «Хец-2»: по отрезку на осколок
+      const nTr = cfg.poolSize * cfg.arrow2.trails * 2;
+      const tg = new THREE.BufferGeometry();
+      for (const [name, size] of [['position', 3], ['aVel', 4], ['aEnd', 1]]) {
+        const at = new THREE.Float32BufferAttribute(new Float32Array(nTr * size), size);
+        at.setUsage(THREE.DynamicDrawUsage);
+        tg.setAttribute(name, at);
+      }
+      const trails = new THREE.LineSegments(
+        tg,
+        new THREE.ShaderMaterial({
+          uniforms: this.exoDebrisU,
+          vertexShader: `
+            attribute vec4 aVel; attribute float aEnd;
+            uniform float uClock, uDrag, uTrail, uA2V;
+            varying vec3 vC; varying float vA;
+            #include <common>
+            #include <logdepthbuf_pars_vertex>
+            void main() {
+              float age = uClock - aVel.w, back = max(0.0, age - aEnd * uTrail * (0.4 + length(aVel.xyz) / uA2V));
+              vec3 wp = position + aVel.xyz * uDrag * (1.0 - exp(-back / uDrag));
+              gl_Position = projectionMatrix * viewMatrix * vec4(wp, 1.0);
+              float live = step(0.0001, dot(aVel.xyz, aVel.xyz)) * step(0.0, age);
+              vC = mix(vec3(1.0, 0.78, 0.5), vec3(0.62, 0.66, 0.72), smoothstep(0.2, 0.9, age));
+              vA = live * (1.0 - aEnd) * 0.6 * (1.0 - smoothstep(0.7, 2.2, age));
+              #include <logdepthbuf_vertex>
+            }`,
+          fragmentShader: `
+            uniform float uBrightness;
+            varying vec3 vC; varying float vA;
+            #include <common>
+            #include <logdepthbuf_pars_fragment>
+            void main() {
+              #include <logdepthbuf_fragment>
+              float a = vA * uBrightness;
+              if (a < 0.004) discard;
+              gl_FragColor = vec4(vC, a);
+            }`,
+          ...blend,
+          blending: THREE.NormalBlending
+        })
+      );
+      trails.frustumCulled = false;
+      trails.renderOrder = cfg.renderOrder + 1.5;
+      trails.visible = false;
+      this.scene.add(trails);
+      this.exoTrails = trails;
 
       this.exoGroup = new THREE.Group();
       this.scene.add(this.exoGroup);
@@ -3488,7 +3567,8 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
         d.set(Math.random() * 2 - 1, Math.random() * 2 - 1, Math.random() * 2 - 1);
         if (d.lengthSq() < 1e-4) d.set(0, 1, 0);
         d.normalize();
-        if (A2) {
+        if (A2) d.addScaledVector(h.dir, 0.28).normalize(); // неравномерный 3D-веер со смещением по импульсу
+        if (A2 && A2.bundles) {
           // пучки: направление пучка по равномерному вееру, внутри — узкий разброс
           const b = j % A2.bundles;
           const y = 1 - (2 * (b + 0.5)) / A2.bundles;
@@ -3501,13 +3581,29 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
         }
         const cone = impulse && Math.random() < D.coneShare * (A2 ? 0.5 : 1);
         if (cone) d.multiplyScalar(0.45).add(h.dir).normalize();
-        const sp = (A2 ? A2.debrisKmS[0] + (A2.debrisKmS[1] - A2.debrisKmS[0]) * Math.random() : vLo + (vHi - vLo) * Math.random()) * U * (cone ? D.coneSpeedMul : impulse ? 0.85 : 1);
+        const sp = (A2 ? A2.debrisKmS[0] * 0.5 + (A2.debrisKmS[1] - A2.debrisKmS[0] * 0.5) * Math.pow(Math.random(), 1.5) * (Math.random() < 0.12 ? 1.4 : 1) : vLo + (vHi - vLo) * Math.random()) * U * (cone ? D.coneSpeedMul : impulse ? 0.85 : 1);
         pa.setXYZ(idx, pos.x, pos.y, pos.z);
         va.setXYZW(idx, d.x * sp, d.y * sp, d.z * sp, this.exoClock);
         const rs = Math.random();
         const size = D.sizeMul[0] + (D.sizeMul[1] - D.sizeMul[0]) * rs * rs;
         const peak = D.peakMul[0] + (D.peakMul[1] - D.peakMul[0]) * Math.random();
-        la.setXYZW(idx, A2 ? A2.debrisLifeSec[0] + (A2.debrisLifeSec[1] - A2.debrisLifeSec[0]) * Math.random() : lifeA + (lifeB - lifeA) * Math.random(), Math.random(), size, Math.random() < D.coldShare ? -peak : peak);
+        la.setXYZW(idx, A2 ? A2.debrisLifeSec[0] + (A2.debrisLifeSec[1] - A2.debrisLifeSec[0]) * Math.random() : lifeA + (lifeB - lifeA) * Math.random(), (A2 ? 2 : 0) + Math.random() * 0.999, size, Math.random() < D.coldShare ? -peak : peak);
+        if (A2 && j < A2.trails) {
+          const tr = this.exoTrails.geometry;
+          for (let e = 0; e < 2; e++) {
+            const v = (h.i * A2.trails + j) * 2 + e;
+            tr.getAttribute('position').setXYZ(v, pos.x, pos.y, pos.z);
+            tr.getAttribute('aVel').setXYZW(v, d.x * sp, d.y * sp, d.z * sp, this.exoClock);
+            tr.getAttribute('aEnd').setX(v, e);
+          }
+        }
+      }
+      if (A2) {
+        const tr = this.exoTrails.geometry;
+        tr.getAttribute('position').needsUpdate = tr.getAttribute('aVel').needsUpdate = tr.getAttribute('aEnd').needsUpdate = true;
+        this.exoDebrisU.uA2V.value = A2.debrisKmS[1] * U;
+        this.exoDebrisU.uTrail.value = A2.trailSec;
+        this.exoTrails.visible = true;
       }
       pa.needsUpdate = va.needsUpdate = la.needsUpdate = true;
       this.exoDebrisDeath = Math.max(this.exoDebrisDeath || 0, this.exoClock + D.lifeHighSec[1]);
@@ -3526,7 +3622,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
           this.exoPool.push(h);
         }
       }
-      if (this.exoDebris.visible && this.exoClock > (this.exoDebrisDeath || 0)) this.exoDebris.visible = false;
+      if (this.exoDebris.visible && this.exoClock > (this.exoDebrisDeath || 0)) this.exoDebris.visible = this.exoTrails.visible = false;
     }
 
     _resetExoHalos() {
@@ -3540,6 +3636,9 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       la.array.fill(0);
       la.needsUpdate = true;
       this.exoDebris.visible = false;
+      this.exoTrails.geometry.getAttribute('aVel').array.fill(0);
+      this.exoTrails.geometry.getAttribute('aVel').needsUpdate = true;
+      this.exoTrails.visible = false;
       this.exoClock = 0;
       this.exoDebrisDeath = 0;
     }
@@ -4373,7 +4472,7 @@ ${LOG_V}${air}${traj}
         uniform float uColorMix;
         uniform float uCore;
         uniform float uBell;
-        uniform float uDayLen, uInL, uInW, uVeil, uVeilDay;
+        uniform float uDayLen, uInL, uInW, uVeil, uVeilDay, uSoft;
         varying vec3 vP;
         #include <common>
         #include <logdepthbuf_pars_fragment>
@@ -4399,6 +4498,9 @@ ${LOG_V}${air}${traj}
             float xv = ro / Rv;
             float nv = tex(p.xy * 0.45 + vec2(u * 0.8 - uScroll * 0.05, uSeed * 0.3));
             float veil = uVeil * mix(uVeilDay, 1.0, uNight) * exp(-xv * xv * 2.0) * exp(-u * 1.3) * (1.0 - smoothstep(0.5 + 0.3 * nv, 1.0, u)) * (0.6 + 0.8 * nv) / (0.15 + Rv);
+            // Мягкая передняя кромка и более лёгкий хвост (cfg.jellySoft)
+            float head = mix(1.0, smoothstep(0.0, 0.34, u), uSoft);
+            veil *= head * (1.0 - 0.45 * uSoft * smoothstep(0.25, 0.8, u));
             // Плотная часть: своя длина и ширина внутри вуали, колокол раскрывается сразу за соплом
             float ui = u / uInL;
             u = clamp(ui, 0.0, 1.0);
@@ -4419,7 +4521,7 @@ ${LOG_V}${air}${traj}
             float w1 = 0.5 + 0.5 * cos(phi * 9.0 + (n - 0.5) * 7.0 + uSeed);
             float w2 = 0.5 + 0.5 * cos(phi * 20.0 - (n - 0.5) * 9.0 + uSeed * 2.0);
             float thread = w1 * w1 * 0.8 + w2 * w2 * w2 * 0.7;
-            float s = (x - 0.80) / (x > 0.80 ? 0.34 : 0.30); // боковая граница мягче
+            float s = (x - 0.80) / (x > 0.80 ? 0.34 + 0.2 * uSoft : 0.30); // боковая граница мягче
             float wall = exp(-s * s) * mix(0.8, 0.30 + 1.15 * thread, smoothstep(0.05, 0.4, u) * uColorMix) * mix(0.55, 1.0, uNight);
             float inner = 0.40 * exp(-x * x * 2.2);
             // Мягкий продольный градиент: плотность плавно убывает по всей длине, хвост тает с шумом (без обреза).
@@ -4427,7 +4529,7 @@ ${LOG_V}${air}${traj}
             float along = exp(-u * 1.5) * (1.0 - 0.55 * u);
             float tipEnd = mix(uDayLen, 1.0, uNight);
             float tip = 1.0 - smoothstep(tipEnd * (0.35 + 0.3 * n), tipEnd, u);
-            float den = (wall + inner) * along * tip * (0.45 + 1.1 * n) * 0.55 / (0.10 + R / max(uInW, 0.05)) + veil;
+            float den = (wall + inner) * along * tip * (0.45 + 1.1 * n) * 0.55 / (0.10 + R / max(uInW, 0.05)) * head + veil;
             float core = uCore * exp(-u * 15.0) * exp(-x * x * 2.0) * 5.0;
             float lit = clamp(dot(normalize(vec3(p.xy, 0.12)), uSun) * 0.5 + 0.5, 0.0, 1.0);
             vec3 hot = mix(vec3(1.0, 0.93, 0.80), vec3(1.0, 0.72, 0.38), smoothstep(0.0, 0.6, u));
@@ -4516,6 +4618,7 @@ ${LOG_V}${air}${traj}
           uColorMix: { value: 0 },
           uCore: { value: 1 },
           uBell: { value: 0.7 },
+          uSoft: { value: 0 },
           uDayLen: { value: cfg.dayLengthMul },
           uInL: { value: 1 },
           uInW: { value: 1 },
@@ -4709,6 +4812,7 @@ ${LOG_V}${air}${traj}
         u.uOpacity.value = baseOpacity * fade * nearMul * vis * (0.2 + 0.8 * dk * dk * (3 - 2 * dk));
         u.uScroll.value = p.scroll;
         u.uColorMix.value = Math.min(1, widen * 0.6 + vac * 0.4);
+        u.uSoft.value = this.powerRunning && this._power && this._power.cfg.jellySoft ? 1 : 0;
         u.uBell.value = lerp(0.8, 0.32, Math.max(widen * 0.6, vac)); // колокол раскрывается сразу за соплом
         // Ниже 22 км — как раньше (одна плотная часть на весь меш); выше — ядро внутри широкой вуали
         const inL = lerp(lerp(cfg.innerLenFrac[0], cfg.innerLenFrac[1], vac), cfg.innerLenFrac[2], hi);
@@ -9971,7 +10075,7 @@ ${LOG_V}${air}${traj}
     // Сценарии «Power»: 1 — «Шахаб-3» / «Хец-3», 2 — «Гадр» / «Хец-2», 3 — РСЗО / «Железный купол»
     _powerScenario(kind) {
       // Поправки к POWER_SEQUENCE_CONFIG под темп конкретной ракеты (общая длина ~30 с, логика та же)
-      if (kind === 2) return { kind: 2, threatKey: 'ballisticMid', sysId: 'arrow-2', launchers: () => (this.shahabLaunchers && this.shahabLaunchers.ballisticMid) || [], cfg: { jellyfishSlowFactor: 22, separationLeadKm: 1, cloudClear: 1, cloudClearR: [6, 10], afterHitRealSec: 2.3 } };
+      if (kind === 2) return { kind: 2, threatKey: 'ballisticMid', sysId: 'arrow-2', launchers: () => (this.shahabLaunchers && this.shahabLaunchers.ballisticMid) || [], cfg: { jellyfishSlowFactor: 22, separationLeadKm: 1, cloudClear: 1, cloudClearR: [6, 10], afterHitRealSec: 2.7, groundDetail: 1, padBillow: true, jellyEaseSec: 2.8, jellySoft: 1, sepPuff: { radiusKm: 0.014, opacityMul: 3.2 }, separationHoldRealSec: 1.8, cruiseRealSec: 1.2, cruiseDistKm: 0.045, cruisePitch: -0.1, afterOrbitRadS: 0.06, cruiseYawOff: 0.85, launchPitch: 0.1 } };
       if (kind === 3) return { kind: 3, threatKey: 'rocket', sysId: 'iron-dome', launchers: () => this.mlrsLaunchers || [], cfg: { launchHoldSimSec: 3.0, warpAscent: 24, warpLambda: 7, cruiseWarpFixed: 6, completeHoldRealSec: 2.8, launchDistKm: 0.35, launchAimUpKm: 0.12, launchPitch: -0.3, launchMaxElevRad: 1.3, launchAimW: 0.45, cloudClear: 1, cloudClearR: [9, 14], cloudClearAll: true, ascentDistKm: 0.024, ascentDistPerKm: 0.0008, cruiseDistKm: 0.04, finaleDistUnits: 0.056, cutSepUnits: 0.03, afterPullUnits: 0.072, afterPullSec: 3.6 } };
       return { kind: 1, cfg: { afterHitRealSec: 5 }, threatKey: 'ballisticSpace', sysId: 'arrow-3', launchers: () => (this.shahabLaunchers && this.shahabLaunchers.ballisticSpace) || [] };
     }
@@ -9990,7 +10094,9 @@ ${LOG_V}${air}${traj}
       this.cinematicIntercept = true; // финал — штатный замедленный перехват (и авто-отъезд Типа C в вакууме)
       this._lookOn = false;
       if (launcher) this._focusOnLauncher(launcher, true);
+      this.solidPlume.billow = !!(sc.cfg && sc.cfg.padBillow);
       this.launchThreat(sc.threatKey, 0, false, null, launcher);
+      this.solidPlume.billow = false;
       const th = this.threats[this.threats.length - 1] || null;
       this._powerInternal = false;
       if (!th) {
@@ -10192,7 +10298,15 @@ ${LOG_V}${air}${traj}
         }
       } else if (P.phase === 'JELLYFISH_SHOWCASE') {
         warp = C.jellyfishSlowFactor;
-        aimDist.call(this, kc, C.jellyfishDistKm * Math.min(1, 0.35 + (alt - C.jellyfishStartAltKm) / 30));
+        {
+          let jd = C.jellyfishDistKm * Math.min(1, 0.35 + (alt - C.jellyfishStartAltKm) / 30);
+          if (C.jellyEaseSec) { // отъезд вместе с раскрытием конуса, а не раньше него: без пустого проноса
+            const u = Math.min(1, P.phaseReal / C.jellyEaseSec);
+            const d0 = C.ascentDistKm + Math.max(0, alt - 2) * (C.ascentDistPerKm !== undefined ? C.ascentDistPerKm : 0.004);
+            jd = d0 * Math.pow(Math.max(1, jd / d0), u * u * (3 - 2 * u));
+          }
+          aimDist.call(this, kc, jd);
+        }
         aimYaw.call(this, kc, Math.atan2(hz, -hx), -0.15); // сбоку и чуть снизу: веер читается на фоне тёмного неба
         if (th.stageSeparated || alt >= sepAlt - C.separationLeadKm) {
           P.phase = 'SEPARATION_ZOOM';
@@ -10228,7 +10342,7 @@ ${LOG_V}${air}${traj}
         {
           P.joinW = 0;
           aimDist.call(this, kc, C.cruiseDistKm);
-          aimYaw.call(this, kc, rearYaw, 0.14);
+          aimYaw.call(this, kc, rearYaw + (C.cruiseYawOff || 0), C.cruisePitch !== undefined ? C.cruisePitch : 0.14);
         }
         if (this.savedCamBeforeSlowMo || !th.alive) {
           P.phase = 'INTERCEPT_SLOWMO_FINALE';
@@ -10255,6 +10369,16 @@ ${LOG_V}${air}${traj}
           P.phaseReal = 0;
         }
         if (P.phaseReal > 60) return this.stopPower('timeout');
+      }
+      // «Гадр»: на 93 км отъезд на километры почти не сдвигает Землю — после удара камера ещё и очень мягко обходит облако
+      if (C.afterOrbitRadS && !th.alive) {
+        P.orbitAge = (P.orbitAge || 0) + rdt;
+        if (!this.dragMode) {
+          const d = C.afterOrbitRadS * rdt * Math.min(1, P.orbitAge / 1.5);
+          if (this.slowMoYaw !== undefined && this.slowMoYaw !== null) this.slowMoYaw += d;
+          this.camState.yaw += d;
+          this.targetCam.yaw += d;
+        }
       }
       // Атмосферный перехват: камера стоит до удара, затем очень плавно чуть отходит (телевик с земли)
       if (C.afterPullUnits && !th.alive) {

@@ -458,3 +458,9 @@ html.is-mobile .tm-val { font-size: 12.5px; white-space: nowrap; overflow: hidde
   html.is-mobile :is(.m-follow, .placement-banner, .toast-stack) { right: calc(126px + var(--m-r)); width: 240px; }
   .m-hint { right: calc(126px + var(--m-r)); }
 }
+
+/* «Power»: меню сценариев — крупные пункты под палец */
+html.is-mobile .power-menu { min-width: min(300px, calc(100vw - 16px)); padding: 8px; gap: 6px; border-radius: 14px; z-index: 400; }
+html.is-mobile .power-opt { min-height: 52px; justify-content: center; padding: 8px 12px; border-radius: 12px; background: rgba(148, 163, 184, 0.08); border-color: var(--panel-border-soft); }
+html.is-mobile .power-opt b { font-size: 14px; }
+html.is-mobile .power-opt span { font-size: 12.5px; }

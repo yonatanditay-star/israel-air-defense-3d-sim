@@ -1250,15 +1250,47 @@
       b.classList.toggle('active', !active && Number(b.dataset.timescale) === ts);
     });
   };
+  // Под кнопкой — выбор сценария: 1 «Шахаб-3»/«Хец-3», 2 «Гадр»/«Хец-2», 3 РСЗО/«Железный купол»
+  const powerMenu = document.getElementById('powerMenu');
+  const setPowerMenu = (open) => {
+    if (!powerMenu || !btnPower) return;
+    powerMenu.hidden = !open;
+    btnPower.setAttribute('aria-expanded', open ? 'true' : 'false');
+    btnPower.classList.toggle('menu-open', open);
+    if (!open) return;
+    const r = btnPower.getBoundingClientRect();
+    const mw = powerMenu.offsetWidth;
+    const mh = powerMenu.offsetHeight;
+    const left = Math.max(8, Math.min(window.innerWidth - mw - 8, r.left + r.width / 2 - mw / 2));
+    const below = r.bottom + 6;
+    const top = below + mh <= window.innerHeight - 8 ? below : Math.max(8, r.top - mh - 6);
+    powerMenu.style.left = left + 'px';
+    powerMenu.style.top = top + 'px';
+  };
   if (btnPower) {
-    btnPower.addEventListener('click', () => {
+    btnPower.addEventListener('click', (ev) => {
+      ev.stopPropagation();
       if (engine.powerRunning) {
+        setPowerMenu(false);
         engine.stopPower('user');
       } else {
-        if (engine.soundEnabled) engine._ensureRocketAudio();
-        engine.startPower(onPowerState);
+        setPowerMenu(!!powerMenu && powerMenu.hidden);
       }
     });
+  }
+  if (powerMenu) {
+    powerMenu.addEventListener('click', (ev) => {
+      const opt = ev.target.closest('.power-opt');
+      if (!opt) return;
+      setPowerMenu(false);
+      if (engine.powerRunning) return;
+      if (engine.soundEnabled) engine._ensureRocketAudio();
+      engine.startPower(onPowerState, Number(opt.dataset.power) || 1);
+    });
+    document.addEventListener('pointerdown', (ev) => {
+      if (!powerMenu.hidden && !powerMenu.contains(ev.target) && ev.target !== btnPower) setPowerMenu(false);
+    });
+    window.addEventListener('resize', () => setPowerMenu(false));
   }
 
   if (btnTrailerPrev) btnTrailerPrev.addEventListener('click', () => engine.stepTrailerChapter(-1));
@@ -1471,7 +1503,9 @@
       });
       engine.setCameraPreset(preset);
     } else if (e.code === 'Escape') {
-      if (engine.powerRunning) {
+      if (powerMenu && !powerMenu.hidden) {
+        setPowerMenu(false);
+      } else if (engine.powerRunning) {
         engine.stopPower('user');
       } else if (helpModal && helpModal.style.display !== 'none') {
         toggleHelp(false);

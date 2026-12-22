@@ -253,7 +253,7 @@
   // ---------- Карточки уступают место карте, когда действие происходит на ней ----------
   document.addEventListener('click', (e) => {
     const t = e.target.closest(
-      '#btnDetailFly, #btnPuFly, #btnDetailTest, #btnPuFire, .target-group-row, #btnHelp, #btnOpenMenu, #btnTrailer, #btnPower'
+      '#btnDetailFly, #btnPuFly, #btnDetailTest, #btnPuFire, .target-group-row, #btnHelp, #btnOpenMenu, #btnTrailer, .power-opt'
     );
     if (t) setSheet(null);
     if (e.target.closest('#btnStartSim')) {

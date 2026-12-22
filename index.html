@@ -4,8 +4,8 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>ПВО / ПРО Израиля — Интерактивная 3D-визуализация эшелонов</title>
-  <link rel="stylesheet" href="styles.css?v=20261222k" />
-  <link rel="stylesheet" href="mobile.css?v=20261220m7" />
+  <link rel="stylesheet" href="styles.css?v=20261226a" />
+  <link rel="stylesheet" href="mobile.css?v=20261226a" />
   <script>
     // Телефон или планшет: включаем мобильный интерфейс (mobile.css + mobile.js). На ПК класс не ставится.
     // Для проверки на компьютере: ?mobile=1
@@ -84,7 +84,7 @@
         <div class="control-group" role="group" aria-label="Инструменты">
           <button class="cam-btn icon-toggle active" id="btnSound" title="Включить/выключить звук двигателей и взрывов">Звук</button>
           <button class="cam-btn icon-toggle" id="btnTrailer" title="Запустить кинематографичный 3D-трейлер всех систем ПВО">Трейлер</button>
-          <button class="cam-btn icon-toggle" id="btnPower" title="Power: пуск «Шахаб-3» → «медуза» → отделение ступени → заатмосферный перехват «Хец-3» (повторное нажатие или Esc — стоп)">Power</button>
+          <button class="cam-btn icon-toggle" id="btnPower" title="Power: выбор сценария — пуск, полёт и замедленный перехват на реальной симуляции (повторное нажатие или Esc — стоп)" aria-haspopup="menu" aria-expanded="false">Power</button>
           <button class="cam-btn icon-toggle" id="btnToggleHud" title="Скрыть/показать боковые панели для чистого обзора неба (клавиша H)">Чистый экран</button>
           <button class="cam-btn icon-toggle" id="btnOpenMenu" title="Открыть стартовое меню, шаблон и настройки КПД ПВО">Меню</button>
           <button class="cam-btn icon-toggle" id="btnHelp" title="Краткая инструкция и горячие клавиши">Справка</button>
@@ -819,13 +819,19 @@
     </div>
   </div>
 
+  <!-- «Power»: выбор сценария под кнопкой -->
+  <div class="power-menu" id="powerMenu" role="menu" aria-label="Сценарии Power" hidden>
+    <button class="power-opt" role="menuitem" data-power="1"><b>Power 1</b><span>«Шахаб-3» → перехват «Хец-3»</span></button>
+    <button class="power-opt" role="menuitem" data-power="2"><b>Power 2</b><span>«Гадр» → перехват «Хец-2»</span></button>
+    <button class="power-opt" role="menuitem" data-power="3"><b>Power 3</b><span>РСЗО → «Железный купол»</span></button>
+  </div>
   <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/build/three.min.js"></script>
   <script src="data.js?v=20261224a"></script>
   <script src="staging3d.js?v=20261221s"></script>
   <script src="solid-plume.js?v=20261224v"></script>
   <script src="reentry-sound.js?v=20261220m7"></script>
-  <script src="engine3d.js?v=20261225p"></script>
-  <script src="app.js?v=20261222l"></script>
-  <script src="mobile.js?v=20261222b"></script>
+  <script src="engine3d.js?v=20261226g"></script>
+  <script src="app.js?v=20261226a"></script>
+  <script src="mobile.js?v=20261226a"></script>
 </body>
 </html>

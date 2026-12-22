@@ -66,7 +66,7 @@
     joinRealSec: 0.9, // темп на переходе ≤ остаток/0,9 с: поворот растянут по часам
     joinEndSimSec: 0.3, // к этому моменту переход завершён: кинокадр стартует ровно с того же кадра
     aimSpringOmega: 1.8, // 1/с: пружина поворота камеры между фазами
-    finaleApproachSpeedup: 2.5, // замедленное сближение до удара в «Power» в 2,5× быстрее штатного
+    finaleApproachSpeedup: 1, // темп сближения до удара — штатный, как в обычном замедленном перехвате
     cruiseDistKm: 0.08, // ракета видна весь подлёт; с этой же точки снимается перехват, затем только отъезд
     camLambda: 1.6, // 1/с: плавность дистанции/углов
     warpLambda: 2.5, // 1/с: плавность темпа
@@ -14239,6 +14239,8 @@ ${LOG_V}${air}${traj}
           cinematicActive = true;
           cinematicPair = bestIc;
           cinematicMid = bestIc.pos.clone().add(thPos).multiplyScalar(0.5);
+          // Центр кадра — неподвижная точка встречи (упреждение перехватчика): ракеты входят с краёв и сходятся в центре
+          if (bestIc.targetPos && bestIc.targetPos.distanceTo(cinematicMid) < 0.1) cinematicMid.copy(bestIc.targetPos);
           // Фиксируем угол смотровой точки ОДИН раз при входе (чтобы камера НИКОГДА не прыгала на 180° в момент сближения!)
           if (isNewSlowMo || this.slowMoYaw === undefined || this.slowMoYaw === null) {
             const lineYaw = Math.atan2(thPos.x - bestIc.pos.x, thPos.z - bestIc.pos.z);
@@ -14501,6 +14503,7 @@ ${LOG_V}${air}${traj}
             cinematicActive = true;
             cinematicPair = ic;
             cinematicMid = ic.pos.clone().add(liveTarget).multiplyScalar(0.5);
+            if (ic.targetPos && ic.targetPos.distanceTo(cinematicMid) < 0.1) cinematicMid.copy(ic.targetPos);
             const lineYaw = Math.atan2(liveTarget.x - ic.pos.x, liveTarget.z - ic.pos.z);
             cinematicYaw = lineYaw + Math.PI * 0.5;
             const midAltKm = (cinematicMid.y || 0) / window.KM_TO_UNITS;
@@ -15075,13 +15078,17 @@ ${LOG_V}${air}${traj}
       }
       // «Power»: перехват снимается штатным ракурсом замедленного перехвата; подлёт заранее сведён к нему,
       // после удара — только отъезд назад (_stepExoDolly)
-      // В «Power» взгляд до самого удара держится на боеголовке: перехватчик входит в кадр сбоку и бьёт в центр.
-      // Угол и дистанция — штатного кинокадра, к ним подлёт сведён заранее
-      if (this.powerRunning && cinematicActive && cinematicMid) {
+      // «Power» на подлёте: центр кадра плавно переезжает с боеголовки на точку встречи (последние ~1,2 км),
+      // к входу в замедление он уже там же, где центр штатного кинокадра
+      if (this.powerRunning && !cinematicActive && focusedPos && this._power.joinW > 0) {
         const pth = this._power.th;
-        if (pth.alive && pth.currentPos) {
-          cinematicMid = pth.currentPos;
-          this.slowMoFocusPos.copy(pth.currentPos);
+        const pic = this.interceptors.find((i) => i.alive && i.threat === pth);
+        if (pic && pic.targetPos && pth.currentPos) {
+          const dKm = pth.currentPos.distanceTo(pic.targetPos) / window.KM_TO_UNITS;
+          const s = Math.max(0, Math.min(1, (1.2 - dKm) / 1.1));
+          const m = this._powerMid || (this._powerMid = new THREE.Vector3());
+          m.copy(pic.targetPos).sub(pth.currentPos).multiplyScalar(this._power.joinW * s * s * (3 - 2 * s)).add(pth.currentPos);
+          focusedPos = m;
         }
       }
       const activeCamFocus = cinematicMid || focusedPos;

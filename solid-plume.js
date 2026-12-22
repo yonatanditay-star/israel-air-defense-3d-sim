@@ -11,7 +11,8 @@
   // tail — где кончается сопло (в единицах модели); burn — время работы двигателя, с (0 — конец разгона из расчёта, -1 — до отделения)
   const KINDS = {
     rocket: { r0: 3.2, r1: 22, seg: 40, gap: 9, puffMaxM: 40, life: [34, 44], alpha: 0.82, rag: 1, small: 1, tail: 1.4, burn: 5 },
-    tamir: { r0: 1.6, r1: 10, seg: 30, gap: 8, puffMaxM: 45, life: [30, 40], alpha: 0.8, rag: 0.6, small: 1, tail: 1.9, burn: 0 },
+    // «Тамир»: лента держится плотной 20–30 с (гаснет с 42% жизни), затем медленно редеет
+    tamir: { r0: 1.6, r1: 10, seg: 30, gap: 8, puffMaxM: 45, life: [48, 60], alpha: 0.8, rag: 0.6, small: 1, tail: 1.9, burn: 0 },
     stunner: { r0: 3, r1: 24, seg: 55, gap: 15, puffMaxM: 70, life: [42, 55], alpha: 0.85, rag: 0.85, small: 0, tail: 2, burn: 0 },
     arrow2: { r0: 4, r1: 34, seg: 80, gap: 24, puffMaxM: 100, life: [48, 60], alpha: 0.88, rag: 0.9, small: 0, tail: 2.3, burn: 0 },
     arrow3: { r0: 4.4, r1: 38, seg: 80, gap: 26, puffMaxM: 100, life: [48, 60], alpha: 0.9, rag: 0.9, small: 0, tail: 2.2, burn: -1 },

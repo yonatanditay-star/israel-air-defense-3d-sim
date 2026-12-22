@@ -12637,16 +12637,18 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       if (inEnvelopeNow && !threat.isCruise) {
         const totalDistKm =
           Math.hypot(threat.target.x - threat.origin.x, threat.target.z - threat.origin.z) / window.KM_TO_UNITS;
-        const hitDistToImpactKm =
-          Math.hypot(hitPt.x - threat.target.x, hitPt.z - threat.target.z) / window.KM_TO_UNITS;
 
         if (sid === 'iron-dome' && threat.modelType === 'rocket') {
-          // Сбиваем ПОСЛЕ апогея и вблизи цели (до ~18 км перед точкой падения, но не позже t = 0.85, чтобы всегда успеть!)
-          const maxHoldDistKm = Math.max(8, Math.min(18, totalDistKm * 0.36));
-          const pastApogee = solved.hitT >= 0.68;
-          const nearImpactZone = hitDistToImpactKm <= maxHoldDistKm;
-          const mustFireNow = solved.hitT >= 0.80 || threat.t >= 0.72;
-          optimalFireWindow = (pastApogee && nearImpactZone) || mustFireNow;
+          // Перехват РСЗО на нисходящей ветви на высоте 2–5 км (не выше 5): чем дальше летит ракета, тем выше точка
+          // встречи (~2 км для ближних, до 5 км для дальних). Пуск — в момент, когда расчётная высота встречи опустилась
+          // до этой отметки; у низких траекторий отметка ниже апогея. Физика и решатель встречи не меняются
+          const peakKm = (threat.peakY || 0) / window.KM_TO_UNITS;
+          let wantAltKm = 2.3 + 2.4 * Math.max(0, Math.min(1, (totalDistKm - 15) / 55)); // встреча 2,3–4,7 км (запас на разброс скорости ±0,1 км)
+          wantAltKm = Math.min(wantAltKm, Math.max(0.6, peakKm * 0.75));
+          const pastApogee = solved.hitT >= 0.5;
+          const descendedToBand = hitAltKm <= wantAltKm;
+          const mustFireNow = hitAltKm <= 5 && (solved.hitT >= 0.97 || threat.t >= 0.9); // крайний срок, если отметку проскочили
+          optimalFireWindow = (pastApogee && descendedToBand) || mustFireNow;
         } else if (sid === 'davids-sling') {
           optimalFireWindow = solved.hitT >= 0.58;
         } else if (sid === 'arrow-2') {

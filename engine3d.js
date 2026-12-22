@@ -41,23 +41,25 @@
   // Сценарий «Power»: реальный пуск «Шахаб-3» и реальный перехват «Хец-3», режиссура только камерой и темпом времени.
   // Высоты в км, время сцены — секунды симуляции (simDt), сглаживание камеры/темпа — по реальному dt (≤ 0,05 с)
   const POWER_SEQUENCE_CONFIG = {
-    launchHoldSimSec: 7, // 1× на старте: установка, вал пыли, выход ракеты
+    launchHoldSimSec: 6, // 1× на старте: установка, вал пыли, выход ракеты
     warpAscent: 8, // разгон подъёма до зоны «медузы»
     jellyfishStartAltKm: 30, // факел-«медуза» (Тип B) раскрывается с 22 км, читается с ~30 км
-    jellyfishSlowFactor: 1.5, // темп во время раскрытия «медузы»
+    jellyfishSlowFactor: 2.8, // темп во время раскрытия «медузы»
     separationLeadKm: 4, // за столько км до высоты отделения — приближение к корпусу
     separationSlowFactor: 0.5, // темп на отделении ступени (Тип A)
     separationHoldRealSec: 3.2, // крупный план после отделения, секунды по часам
     warpIntercept: 30, // разгон до перехвата
     interceptSlowFactor: 0.2, // справка: замедление удара ведёт штатный кинокадр (0,004–0,35×), далее авто-отъезд Типа C
-    preInterceptLeadSimSec: 2.0, // к этому запасу до входа в кинокадр темп снижен до ~1×
+    preInterceptMinScale: 1, // перед входом в кинокадр темп спадает до 1×, не ниже: дальше замедляет сам кинокадр
     minEventFrames: 24, // темп ≤ остаток_до_события / (0,05 с · кадры): событие не пролетит даже при 20 FPS
-    launchDistKm: 0.7, // вне облака пыли (вал 0,1–0,25 км), установка и выход ракеты в кадре
-    launchAimUpKm: 0.12, // точка взгляда над установкой: видно и ПУ, и начало подъёма
+    launchDistKm: 0.3, // сбоку от установки, сразу за краем дымного вала: установка, вал и выход ракеты в кадре
+    launchAimUpKm: 0.03, // точка взгляда чуть над установкой
+    launchMaxElevRad: 0.38, // ракета не уходит выше ~22° над камерой: дальше камера отъезжает назад
+    launchRiseKmPerKm: 0.12, // при отъезде камера поднимается на 0,12 км на каждый км отъезда
     ascentDistKm: 0.09,
     jellyfishDistKm: 16,
     separationDistKm: 0.035,
-    cruiseDistKm: 1.2,
+    cruiseDistKm: 0.08, // ракета видна весь подлёт; с этой же точки снимается перехват, затем только отъезд
     camLambda: 1.6, // 1/с: плавность дистанции/углов
     warpLambda: 1.2, // 1/с: плавность темпа
     safetyTimeoutSec: 300 // аварийный выход по часам
@@ -8966,7 +8968,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       const veilKm = Math.min(this._exoLayerKm(cfg.veil, P.veilMax, P.veilLife, h.age), shellKm * D.veilWeight);
       const drag = cfg.debris.dragSec;
       const debrisKm = (P.debrisVmax || 0) * cfg.debris.coneSpeedMul * drag * (1 - Math.exp(-h.age / drag));
-      const shift = debrisKm * D.centerShift;
+      const shift = this.powerRunning ? 0 : debrisKm * D.centerShift; // в «Power» взгляд не смещается: чистый отъезд
       const R = (Math.max(shellKm * (1 + (P.stretch - 1) * 0.85), veilKm * P.stretch, debrisKm, P.coreR) + shift) * U;
       // Центр кадра плавно смещается по импульсу — туда, куда уходит основная масса обломков
       dl.center.copy(h.origin).addScaledVector(h.dir, shift * U);
@@ -8981,7 +8983,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       // Ближе стартовой дистанции (кинокадр стоял в 100 м от точки встречи) — быстро, но плавно выходим на неё,
       // чтобы не оказаться внутри вспышки; дальше — медленный отъезд
       const near = this.camState.distance < D.minDistKm * U;
-      const lam = near ? 6 : D.pullBackLambda * s * s * (3 - 2 * s) * (dl.ending ? 2.5 : 1);
+      const lam = near ? (this.powerRunning ? 6 * qi : 6) : D.pullBackLambda * s * s * (3 - 2 * s) * (dl.ending ? 2.5 : 1);
       const k = 1 - Math.exp(-lam * Math.min(dt, 0.05));
       this.camState.distance += (dl.peak - this.camState.distance) * k;
       this.targetCam.distance = this.camState.distance;
@@ -9013,7 +9015,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       this.setTimeScale(1);
       // Камера: чуть сбоку и снизу на установку, вне облака пыли
       this.targetCam.distance = POWER_SEQUENCE_CONFIG.launchDistKm * window.KM_TO_UNITS;
-      this.targetCam.pitch = -0.07; // чуть снизу: камера ~45 м над землёй, взгляд немного вверх
+      this.targetCam.pitch = -0.04; // чуть снизу: камера ~20 м над землёй, взгляд немного вверх
       if (launcher) this.targetCam.targetY = this.getTerrainY(launcher.basePos.x, launcher.basePos.z) + POWER_SEQUENCE_CONFIG.launchAimUpKm * window.KM_TO_UNITS;
       this.camState = { ...this.targetCam };
       const c0 = this.targetCam;
@@ -9024,6 +9026,11 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       this._power.camX = c0.targetX + Math.sin(c0.yaw) * h0;
       this._power.camY = c0.targetY + Math.sin(c0.pitch) * c0.distance;
       this._power.camZ = c0.targetZ + Math.cos(c0.yaw) * h0;
+      this._power.camUX = Math.sin(c0.yaw);
+      this._power.camUZ = Math.cos(c0.yaw);
+      this._power.camH0 = this._power.camH = Math.max(1e-4, h0);
+      this._power.camY0 = this._power.camY;
+      this._power.groundY = launcher ? this.getTerrainY(launcher.basePos.x, launcher.basePos.z) : 0;
       if (this._powerOnState) this._powerOnState(true, 1);
     }
 
@@ -9083,6 +9090,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       const ic = this.interceptors.find((i) => i.alive && i.threat === th) || null;
       // Остаток времени симуляции до ближайшего события, которое нельзя пролететь
       let remain = Infinity;
+      let remainIc = Infinity; // отдельно до встречи с перехватчиком
       const vy = Math.max(0.05, P.vy);
       if (P.phase === 'ASCENT_TRACK_WARP' && alt < C.jellyfishStartAltKm) remain = Math.min(remain, (C.jellyfishStartAltKm - alt) / vy);
       if (!th.stageSeparated) remain = Math.min(remain, Math.max(0, sepAlt - alt) / vy);
@@ -9090,9 +9098,10 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
         const sep = ic.mesh.position.distanceTo(th.currentPos) / U;
         if (P.prevSep >= 0 && simDt > 1e-6) P.closing += ((P.prevSep - sep) / simDt - P.closing) * Math.min(1, rdt * 4);
         P.prevSep = sep;
-        if (P.closing > 0.1) remain = Math.min(remain, Math.max(0, sep - 9) / P.closing - C.preInterceptLeadSimSec);
+        if (P.closing > 0.1) remainIc = sep / P.closing;
       }
-      const cap = Math.max(0.35, Math.max(0, remain) / (0.05 * C.minEventFrames));
+      const evSec = 0.05 * C.minEventFrames;
+      const cap = Math.min(Math.max(0.35, remain / evSec), Math.max(C.preInterceptMinScale, remainIc / evSec));
       const kc = 1 - Math.exp(-C.camLambda * rdt);
       const tc = this.targetCam;
       const aimDist = this._powerAimDist;
@@ -9120,8 +9129,16 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       let warp = 1;
       if (P.phase === 'LAUNCH_CLOSEUP') {
         warp = 1;
-        // Камера стоит на месте, взгляд плавно переходит с установки на уходящую ракету
+        // Камера низко сбоку от установки, взгляд плавно переходит на уходящую ракету. Когда ракета уходит выше
+        // ~22° над камерой, камера плавно отъезжает назад по той же линии и чуть поднимается — в кадре остаются
+        // земля, дымный вал и ракета со шлейфом, а не одно небо
         if (th.currentPos) {
+          const rise = Math.max(0, th.currentPos.y - P.groundY);
+          const wantH = Math.max(P.camH0, rise / Math.tan(C.launchMaxElevRad));
+          P.camH += (wantH - P.camH) * (1 - Math.exp(-2.5 * Math.min(simDt, 0.05)));
+          P.camX = P.aimX + P.camUX * P.camH;
+          P.camZ = P.aimZ + P.camUZ * P.camH;
+          P.camY = P.camY0 + (P.camH - P.camH0) * C.launchRiseKmPerKm;
           const g = Math.max(0, Math.min(1, (P.simT - 0.6) / 2.4));
           const w = 0.6 * g * g * (3 - 2 * g); // взгляд между установкой и ракетой: внизу земля и дымный вал, вверху уходящая ракета
           tc.targetX = P.aimX + (th.currentPos.x - P.aimX) * w;
@@ -9189,6 +9206,12 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
         if (this.savedCamBeforeSlowMo || !th.alive) {
           P.phase = 'INTERCEPT_SLOWMO_FINALE';
           P.phaseReal = 0;
+          // Ракурс замирает ровно в текущем кадре: дальше камера только отъезжает
+          if (!this.dragMode) {
+            tc.yaw = this.camState.yaw;
+            tc.pitch = this.camState.pitch;
+            tc.distance = this.camState.distance;
+          }
         }
       }
       if (P.phase === 'INTERCEPT_SLOWMO_FINALE') {
@@ -13729,8 +13752,8 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
                 this.systemPk && Number.isFinite(this.systemPk[sysKey])
                   ? this.systemPk[sysKey]
                   : 95;
-              // В Трейлере всегда 100% чистое попадание с 1-го раза (никаких двойных перехватов в одном кадре!)
-              const isHit = this.trailerRunning || pkPct >= 100 || Math.random() * 100 < pkPct;
+              // В Трейлере и «Power» всегда 100% чистое попадание с 1-го раза (никаких двойных перехватов в одном кадре!)
+              const isHit = this.trailerRunning || (this.powerRunning && ic.threat === this._power.th) || pkPct >= 100 || Math.random() * 100 < pkPct;
               if (isHit) {
                 if (this.cinematicIntercept && cinematicPair === ic) {
                   this.slowMoHoldTimer = 1.65;
@@ -14163,6 +14186,14 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
         const k = Math.min(1, g.age / 1.4);
         focusedPos = focusedPos.clone().addScaledVector(g.off, 1 - k * k * (3 - 2 * k));
         if (k >= 1) this._followGlide = null;
+      }
+      // «Power»: перехват снимается с того же ракурса, что и подлёт — ни смены угла, ни скачка дистанции.
+      // До удара взгляд остаётся на цели, после — только отъезд назад (_stepExoDolly)
+      if (this.powerRunning && cinematicActive && cinematicMid) {
+        cinematicYaw = null;
+        cinematicDist = null;
+        const pth = this._power.th;
+        if (pth.alive && pth.currentPos) cinematicMid = pth.currentPos;
       }
       const activeCamFocus = cinematicMid || focusedPos;
       if (activeCamFocus) {

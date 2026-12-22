@@ -39,8 +39,6 @@
       doubleDelaySec: [0.032, 0.062], doubleLevel: [0.45, 0.62], tailDelaySec: 0.11, flutterDepth: 0.38,
       irSec: 2.6, reverbLowpassHz: 1200, reverbGain: 0.42, sendBase: 0.28, sendPerKm: 0.14, sendMax: 0.85
     },
-    ironDomeClassic: true, // false — «Железный купол» тоже звучит новым «па-пах»
-    classic: { masterGain: 1.15, pulseRate: 1.0, crackHz: 2400, crackSec: 0.085, crackMaxKm: 3.0, subHz: 118, subEndHz: 24, subGain: 0.95, subSec: 0.52, bodySec: 2.6, bodyHz: 2600, echoDelaysSec: [0.14, 0.31, 0.58] },
     // level — громкость; thump [Гц начало, Гц конец, с, уровень]; tail [Гц старт, с]; doubleChance — шанс «па-пах»
     classes: {
       'iron-dome':    { level: 1.0,  rate: 1.02, crackHz: 2350, thump: [280, 90, 0.14, 0.95],  tail: [1250, 1.75], doubleChance: 0.6 },
@@ -95,8 +93,6 @@
       this.crackBuf = this._crack(CFG.pop.crackSec);
       this.flutter = this._flutter(3.5);
       this.skyIR = this._outdoorIR(CFG.pop.irSec);
-      this.white = this._noise(1.2, false);
-      this.pulse = this._friedlander(0.012, 0.18);
       this.drive = new Float32Array(2048);
       for (let i = 0; i < 2048; i++) this.drive[i] = Math.tanh(((i * 2) / 2048 - 1) * 2.6) / Math.tanh(2.6);
       const drv = CFG.pop.drive, norm = Math.max(Math.abs(Math.tanh(drv + 0.14)), Math.abs(Math.tanh(-drv + 0.14)));
@@ -105,11 +101,6 @@
       this.bus = ctx.createGain(); // пауза гасит всё, вместе с хвостами
       this.bus.connect(ctx.destination);
       this.paused = false;
-      this.classicComp = ctx.createDynamicsCompressor();
-      this.classicComp.threshold.value = -14;
-      this.classicComp.knee.value = 18;
-      this.classicComp.ratio.value = 6;
-      this.classicComp.connect(this.bus);
       this.comp = ctx.createDynamicsCompressor();
       this.comp.threshold.value = -12;
       this.comp.knee.value = 16;
@@ -244,18 +235,6 @@
       return buf;
     }
 
-    // Профиль Фридландера: резкий скачок давления и фаза разрежения
-    _friedlander(tp, sec) {
-      const sr = this.ctx.sampleRate;
-      const buf = this.ctx.createBuffer(1, Math.floor(sr * sec), sr);
-      const d = buf.getChannelData(0);
-      for (let i = 0; i < d.length; i++) {
-        const t = i / sr, tau = t / tp;
-        d[i] = Math.min(1, t / 0.0009) * (1 - tau) * Math.exp(-tau * 1.15);
-      }
-      return buf;
-    }
-
     // Взрыв в мировой точке (позиция в единицах сцены, 1 ед. = 1 / kmToUnits км)
     emit(x, y, z, altKm, cls, intensity) {
       let e = null;
@@ -331,7 +310,6 @@
     }
 
     play(distKm, cls, pan = 0, gainMul = 1, rate = 1, double = null) {
-      if (CFG.ironDomeClassic && (cls === 'iron-dome' || !CFG.classes[cls])) { this.playClassic(distKm, pan, gainMul, rate); return; }
       const ctx = this.ctx, P = CFG.pop;
       const k = CFG.classes[cls] || CFG.classes['iron-dome'];
       const now = ctx.currentTime + 0.005;
@@ -400,89 +378,6 @@
       for (const s of [tail, flutSrc]) { s.start(now, Math.random() * 1.5); s.stop(now + dur + 0.05); }
 
       v.end = now + dur + 0.2;
-      this.voices.push(v);
-    }
-
-    // Прежний хлопок (до «па-пах»): возвращён для «Железного купола» по просьбе пользователя, без осколков
-    playClassic(distKm, pan = 0, gainMul = 1, rate = 1) {
-      const ctx = this.ctx;
-      const k = CFG.classic;
-      const now = ctx.currentTime + 0.005;
-      const J = CFG.jitter;
-      const rnd = (a, b) => a + Math.random() * (b - a);
-      const jit = () => rnd(1 - J, 1 + J);
-      while (this.voices.length && this.voices[0].end < now) this._drop(this.voices.shift());
-      while (this.voices.length >= CFG.voiceLimit) this._drop(this.voices.shift());
-      const v = { nodes: [], sources: [], end: 0 };
-      const node = (n) => { v.nodes.push(n); return n; };
-      const gain = (val) => { const g = node(ctx.createGain()); g.gain.value = val; return g; };
-      const filter = (type, f, q) => { const n = node(ctx.createBiquadFilter()); n.type = type; n.frequency.value = f; if (q) n.Q.value = q; return n; };
-      const source = (buffer, r) => { const s = ctx.createBufferSource(); s.buffer = buffer; s.playbackRate.value = r; v.sources.push(s); return s; };
-
-      const airCut = airCutoffHz(distKm);
-      const master = gain((CFG.classic.masterGain * gainMul) / (1 + distKm / CFG.refKm));
-      const airLP = filter('lowpass', airCut, 0.6);
-      const panner = node(ctx.createStereoPanner());
-      panner.pan.value = clamp(pan, -1, 1);
-      master.connect(airLP).connect(panner).connect(this.classicComp);
-
-      // 1. Фронт Фридландера и сверхзвуковой щелчок вблизи
-      const pulse = source(this.pulse, k.pulseRate * jit() * rate);
-      const pg = gain(0.95);
-      pg.gain.setValueAtTime(0.95, now);
-      pg.gain.exponentialRampToValueAtTime(0.0001, now + 0.22);
-      pulse.connect(pg).connect(master);
-      pulse.start(now);
-      if (distKm < k.crackMaxKm) {
-        const crack = source(this.white, jit() * rate);
-        const bp = filter('bandpass', k.crackHz * jit(), 0.9);
-        const g = gain(0.001);
-        g.gain.setValueAtTime(0.001, now);
-        g.gain.linearRampToValueAtTime(0.9, now + 0.002);
-        g.gain.exponentialRampToValueAtTime(0.0001, now + k.crackSec);
-        crack.connect(bp).connect(g).connect(master);
-        crack.start(now, Math.random() * 0.4, 0.12);
-      }
-
-      // 2. Суб-бас со скольжением вниз
-      const sub = ctx.createOscillator();
-      v.sources.push(sub);
-      sub.type = 'triangle';
-      sub.frequency.setValueAtTime(k.subHz * jit() * rate, now);
-      sub.frequency.exponentialRampToValueAtTime(k.subEndHz * rate, now + 0.28);
-      const shaper = node(ctx.createWaveShaper());
-      shaper.curve = this.drive;
-      const sg = gain(0.001);
-      sg.gain.setValueAtTime(0.001, now);
-      sg.gain.linearRampToValueAtTime(k.subGain, now + 0.006);
-      sg.gain.exponentialRampToValueAtTime(0.0001, now + k.subSec);
-      sub.connect(shaper).connect(sg).connect(master);
-      sub.start(now);
-      sub.stop(now + k.subSec + 0.05);
-
-      // 3. Тело взрыва и раскат: чем дальше, тем длиннее
-      const bodySec = Math.min(6, k.bodySec + distKm * 0.32);
-      const body = source(this.pink, jit() * rate);
-      const blp = filter('lowpass', k.bodyHz);
-      blp.frequency.setValueAtTime(k.bodyHz * jit(), now);
-      blp.frequency.exponentialRampToValueAtTime(160, now + bodySec * 0.85);
-      const bg = gain(0.001);
-      bg.gain.setValueAtTime(0.001, now);
-      bg.gain.linearRampToValueAtTime(0.85, now + 0.012);
-      bg.gain.exponentialRampToValueAtTime(0.0001, now + bodySec);
-      body.connect(blp).connect(bg).connect(master);
-      body.start(now, Math.random() * 0.3, bodySec + 0.1);
-
-      // 4. Отражения от рельефа и зданий, каждое глуше
-      k.echoDelaysSec.forEach((d, i) => {
-        const dn = node(ctx.createDelay(1.0));
-        dn.delayTime.value = d * jit();
-        const lp = filter('lowpass', Math.min(airCut, 1100 / (i + 1)));
-        const eg = gain((0.34 / (i + 1.1)) * gainMul / (1 + distKm / CFG.refKm));
-        bg.connect(dn).connect(lp).connect(eg).connect(panner);
-      });
-
-      v.end = now + bodySec + 1.0;
       this.voices.push(v);
     }
 

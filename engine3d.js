@@ -4142,6 +4142,21 @@ ${LOG_V}${air}${traj}
       return false;
     }
 
+    // Промах: перехватчик самоликвидируется — небольшой, но заметный клуб (меньше и короче, чем при попадании)
+    _spawnMissBurst(pos, ic) {
+      if (this.plumeAudio) this.plumeAudio.kill(ic, pos.x, pos.y, pos.z);
+      const sys = ic.system.typeId || ic.system.id;
+      const altKm = pos.y / window.KM_TO_UNITS;
+      const cls = this._atmoInterceptClass(sys, altKm);
+      if (!cls || !this.atmoPool) { this._spawnParticle(pos, new THREE.Vector3(), 0xffb703, 0.002, 0.012, 0.45, true, 0.85); return; }
+      this._spawnAtmoIntercept(pos, cls, 'other', ic.velDir || null, null, ic);
+      const q = this.atmoActive[this.atmoActive.length - 1].q;
+      q.r0 *= 0.55; q.r1 *= 0.55; q.rb *= 0.55; q.life *= 0.5;
+      if (this.soundEnabled && !this.trailerRunning && this._ensureRocketAudio()) {
+        this.interceptAudio.emit(pos.x, pos.y, pos.z, altKm, sys === 'davids-sling' || sys === 'arrow-2' ? sys : 'iron-dome', 0.55);
+      }
+    }
+
     _spawnAtmoIntercept(pos, cls, modelType, impulse, threat, ic) {
       if (!this.atmoPool) return;
       const cfg = ATMOSPHERIC_INTERCEPT_VFX_CONFIG;
@@ -15080,7 +15095,7 @@ ${LOG_V}${air}${traj}
               } else {
                 // Промах по заданному КПД — малая вспышка самоликвидации в стороне и передача цели дальше (без двойного взрыва в кадре!)
                 const missOffset = impactPoint.clone().add(new THREE.Vector3(0.004, 0.002, 0.004));
-                this._spawnParticle(missOffset, new THREE.Vector3(), 0xffb703, 0.002, 0.012, 0.45, true, 0.85);
+                this._spawnMissBurst(missOffset, ic);
                 ic.threat.interceptorLaunched = false;
                 if (cinematicPair === ic) {
                   this.slowMoHoldTimer = 0;

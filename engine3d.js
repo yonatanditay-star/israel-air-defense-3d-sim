@@ -9666,7 +9666,20 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       const d = this._keyDes;
       if (!this._lookOn) {
         v.x = v.y = v.z = 0;
+        this._wheelPend = 0;
         return;
+      }
+      // Колесо в режиме полёта: остаток пути вдоль взгляда выбирается плавно (~0,25 с)
+      const wp = this._wheelPend || 0;
+      if (wp !== 0) {
+        const s = Math.abs(wp) < 1e-6 ? wp : wp * (1 - Math.exp(-12 * dt));
+        this._wheelPend = wp - s;
+        const dir = this.camera.getWorldDirection(this._camDir);
+        const Cw = this.camCtl;
+        const Pw = this._lookP;
+        Pw.x = Math.max(-420, Math.min(480, Pw.x + dir.x * s));
+        Pw.z = Math.max(-360, Math.min(380, Pw.z + dir.z * s));
+        Pw.y = Math.max(this.getTerrainY(Pw.x, Pw.z) + Cw.minAltKm * window.KM_TO_UNITS, Math.min(Cw.maxAltKm * window.KM_TO_UNITS, Pw.y + dir.y * s));
       }
       const k = 1 - Math.exp(-this._camLambda() * 1.4 * dt);
       v.x += (d.x - v.x) * k;
@@ -10298,13 +10311,23 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
         (e) => {
           if (this.menuLocked) return;
           e.preventDefault();
-          this._lookOn = false; // зум — от текущей точки взгляда (она уже согласована с позицией камеры)
           this._endExoDolly(true);
           // deltaMode: 0 — пиксели, 1 — строки (~16 px), 2 — страницы; тачпад даёт мелкие шаги, мышь — ~100 px
           const C = this.camCtl;
           const px = e.deltaY * (e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? this.canvas.clientHeight : 1);
           const mod = e.shiftKey ? C.shiftMultiplier : e.altKey ? C.slowMultiplier : 1;
           const factor = Math.exp(Math.max(-300, Math.min(300, px)) * C.wheelZoomPerPx * C.zoomSensitivity * mod);
+          // Во время полёта клавишами или осмотра ЛКМ колесо не выключает их: камера сама летит вдоль взгляда
+          // к точке, на которую смотрит (или от неё), а движение и поворот продолжаются
+          if (this._lookOn && this._canLookInPlace() && ((this._keyDes && this._keyDes.on) || this.dragMode === 'orbit')) {
+            const d0 = this.targetCam.distance;
+            const d1 = Math.max(0.0012, Math.min(620, d0 * factor));
+            this._wheelPend = (this._wheelPend || 0) + (d0 - d1);
+            this.targetCam.distance = d1;
+            this.camState.distance = d1;
+            return;
+          }
+          this._lookOn = false; // зум — от текущей точки взгляда (она уже согласована с позицией камеры)
           // От 0.0012 единиц (вплотную к реальным 3–16 м ракетам и дулам ПВО) до 620 (весь Ближний Восток без краёв карты)
           this.targetCam.distance = Math.max(0.0012, Math.min(620, this.targetCam.distance * factor));
           // В обычном режиме при приближении плавно опускаем фокус к земле, чтобы не зависать высоко в небе

@@ -606,7 +606,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
     exoAltKm: 70, // «Хец-2» и «Праща Давида»: с этой высоты вместо дыма — гало Типа C
     poolSize: 24, // событий одновременно; каждое несёт свои 16 лент и 48 точек. Нет свободного — берётся самое поблёкшее
     poolSizeMobile: 12,
-    maxStreaks: 16, // 14 «усов» + 2 стыка со шлейфами ракеты и цели
+    maxStreaks: 16, // 14 «усов» + до 2 стыков с дымом ещё работающих двигателей
     maxPoints: 48, // искры на концах «усов», тёмные обломки, искры топлива
     steps: [40, 18], // шагов луча сквозь клуб: ПК, телефон (вдали меньше)
     coreFlash: { peakSec: 0.05, minPx: 5, dayMul: 0.8, nightMul: 1.2, dayHalo: 0.45, nightHalo: 0.75 }, // minPx — издалека вспышка остаётся точкой
@@ -662,10 +662,10 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
     },
     // Поправка на цель: копоть, белизна и тёплые искры топлива
     targets: {
-      uav: { soot: 1.3, sparks: 6, entry: 0.3 },
-      cruise: { soot: 1.3, sparks: 8, entry: 0.45 },
-      rocket: { soot: 0.6, sparks: 0, entry: 1 },
-      other: { soot: 1, sparks: 0, entry: 1 }
+      uav: { soot: 1.3, sparks: 6 },
+      cruise: { soot: 1.3, sparks: 8 },
+      rocket: { soot: 0.6, sparks: 0 },
+      other: { soot: 1, sparks: 0 }
     }
   };
 
@@ -4003,15 +4003,16 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
           Q.aB.setXYZW(np, fly, beta, w * 0.4, Math.random());
           Q.aC.setXYZW(np++, 0, Math.min(fly, 0.5 + 0.9 * Math.random()), 0.9, 0);
         } else if (i < nStreak + 2) {
-          // Стык: короткий дымный хвост от самого центра назад по пути ракеты и цели
+          // Стык: дымный хвост от центра назад по пути — только если двигатель ещё дымил в миг встречи.
+          // Топливо кончилось раньше (или это БПЛА / крылатая) — дымного шлейфа у взрыва нет
           const own = i === nStreak;
-          const ok = this._atmoBackDir(own ? ic : threat, pos, d);
-          const op = own ? 1 : tgt.entry;
+          const src = own ? ic : threat;
+          const ok = !!(src && src._solid && src._solid.on) && this._atmoBackDir(src, pos, d);
           const life = 4 + 3 * Math.random();
           A.iA.setXYZW(i, d.x, d.y, d.z, Math.max(q.r0 * 4.5, P.streakKm[0] * 1.3) * U);
           A.iB.setXYZW(i, 1, 1, P.streakWidthKm[1] * 0.9 * U, Math.random());
-          A.iC.setXYZW(i, 1, ok ? life : 0, P.streakAlpha * op * 0.85, 0);
-          sMax = Math.max(sMax, life);
+          A.iC.setXYZW(i, 1, ok ? life : 0, P.streakAlpha * 0.85, 0);
+          if (ok) sMax = Math.max(sMax, life);
         } else A.iC.setXYZW(i, 0, 0, 0, 0);
       }
       const nCold = Math.min(cnt(P.debris), cfg.maxPoints - np - tgt.sparks);

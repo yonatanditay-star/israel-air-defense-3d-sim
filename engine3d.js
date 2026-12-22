@@ -9324,6 +9324,7 @@ ${LOG_V}${air}${traj}
 
       // Слой 3: рёв боеголовки, горящей в атмосфере (отдельный модуль reentry-sound.js)
       this.reentryAudio = new window.ReentrySound(ctx, ctx.destination);
+      this.plumeAudio = new window.PlumeAudio(ctx); // рёв двигателей с запаздыванием и Доплером
       this.interceptAudio = new window.InterceptAudio(ctx);
       this.interceptAudio.onStatus = (s) => this.onInterceptSoundStatus && this.onInterceptSoundStatus(s);
 
@@ -9387,6 +9388,7 @@ ${LOG_V}${air}${traj}
 
       this._ensureRocketAudio();
       if (!this.audioCtx) return;
+      if (this.plumeAudio && !this.trailerRunning) return; // пуск слышен через plume-audio.js, когда звук долетит
       const ctx = this.audioCtx;
       const now = ctx.currentTime;
       const trailerSfxMult = this.trailerRunning ? 0.38 : 1.0;
@@ -9432,6 +9434,7 @@ ${LOG_V}${air}${traj}
 
       this._ensureRocketAudio();
       if (!this.audioCtx) return;
+      if (this.plumeAudio && !this.trailerRunning) return; // пуск слышен через plume-audio.js, когда звук долетит
 
       const ctx = this.audioCtx;
       const now = ctx.currentTime;
@@ -9613,6 +9616,7 @@ ${LOG_V}${air}${traj}
 
       this._ensureRocketAudio();
       if (!this.audioCtx) return;
+      if (this.plumeAudio && !this.trailerRunning) return; // пуск слышен через plume-audio.js, когда звук долетит
       const ctx = this.audioCtx;
       const now = ctx.currentTime;
       const trailerSfxMult = this.trailerRunning ? 0.38 : 1.0;
@@ -9647,15 +9651,47 @@ ${LOG_V}${air}${traj}
       src.stop(now + dur + 0.05);
     }
 
+    // Шлейфы ракет: кормим plume-audio.js живыми точками, он сам решает, что уже долетело до камеры
+    _updatePlumeAudio(simDt, scale) {
+      const A = this.plumeAudio;
+      if (!A) return;
+      if (!this.soundEnabled || this.trailerRunning) { A.mute(); return; }
+      A.begin(simDt);
+      if (simDt > 0) {
+        for (let i = 0; i < this.threats.length; i++) {
+          const t = this.threats[i];
+          const m = t.modelType;
+          if (!t.alive || t.stageSeparated || !t.currentPos || (m !== 'ballistic' && m !== 'ghadr' && m !== 'rocket')) continue;
+          const p = t.currentPos;
+          const power = m === 'rocket' && t.elapsedSim >= 3.5 ? Math.max(0.2, 1 - (t.elapsedSim - 3.5) / 1.5) : 1;
+          A.feed(t, p.x, p.y, p.z, m === 'rocket' ? 'grad' : 'heavy', power);
+        }
+        for (let i = 0; i < this.interceptors.length; i++) {
+          const ic = this.interceptors[i];
+          if (!ic.alive || !ic.system) continue;
+          const sid = ic.system.typeId || ic.system.id;
+          if (sid !== 'arrow-3' && sid !== 'arrow-2' && sid !== 'davids-sling' && sid !== 'iron-dome') continue;
+          const power = sid === 'arrow-3' && ic.stage2Sep ? 0.08 : sid === 'arrow-2' && ic.stage1Sep ? 0.6 : 1;
+          A.feed(ic, ic.pos.x, ic.pos.y, ic.pos.z, sid === 'iron-dome' ? 'tamir' : sid === 'davids-sling' ? 'stunner' : 'heavy', power);
+        }
+      }
+      const slow = !!this.savedCamBeforeSlowMo || !!this.powerRunning || (scale > 0 && scale < 0.99);
+      if (!this._airSoundFn) this._airSoundFn = (altKm) => this._airSoundK(altKm);
+      A.end(simDt, this.camera, window.KM_TO_UNITS, slow, this._airSoundFn);
+    }
+
     _updateBallisticAudio() {
       if (!this.soundEnabled || this.timeScale === 0) {
         if (this.audioCtx) {
           if (this.rocketAudio) this.rocketAudio.masterGain.gain.setTargetAtTime(0, this.audioCtx.currentTime, 0.08);
           if (this.uavAudio) this.uavAudio.masterGain.gain.setTargetAtTime(0, this.audioCtx.currentTime, 0.08);
           if (this.reentryAudio) this.reentryAudio.silence(0.08);
+          if (this.plumeAudio) this.plumeAudio.mute();
         }
         return;
       }
+      // двигатели ракет озвучивает plume-audio.js; здесь остаются крылатые, БПЛА и вход боеголовки (трейлер — по-старому)
+      const plume = !!this.plumeAudio && !this.trailerRunning;
 
       // 3. Рёв боеголовок «Гадр» и «Шахаб-3», горящих в атмосфере: сила по скорости и плотности воздуха, слышно до 4 км
       const maxReentryDist = 4.0 * window.KM_TO_UNITS;
@@ -9708,6 +9744,7 @@ ${LOG_V}${air}${traj}
 
         if (t.stageSeparated) continue;
         if (t.modelType !== 'ballistic' && t.modelType !== 'ghadr' && t.modelType !== 'rocket' && t.modelType !== 'cruise') continue;
+        if (plume && t.modelType !== 'cruise') continue;
         if (d < maxHearDist) {
           const prox = Math.max(0, 1 - d / maxHearDist);
           const isMlrs = t.modelType === 'rocket';
@@ -9736,7 +9773,7 @@ ${LOG_V}${air}${traj}
       }
 
       for (const ic of this.interceptors) {
-        if (!ic.alive || !ic.system) continue;
+        if (plume || !ic.alive || !ic.system) continue;
         const sid = ic.system.typeId || ic.system.id;
         if (sid !== 'arrow-3' && sid !== 'arrow-2' && sid !== 'davids-sling' && sid !== 'iron-dome') continue;
         const d = this.camera.position.distanceTo(ic.pos);
@@ -10745,7 +10782,10 @@ ${LOG_V}${air}${traj}
       // Управление с клавиатуры (e.code работает и на русской, и на английской раскладке)
       window.addEventListener('keydown', (e) => {
         const tg = e.target;
-        if (tg && (tg.tagName === 'INPUT' || tg.tagName === 'TEXTAREA' || tg.tagName === 'SELECT' || tg.isContentEditable)) return;
+        // только поля, куда печатают: фокус на галочке, ползунке или кнопке не должен отключать Q/E и WASD
+        const typing = tg && (tg.tagName === 'TEXTAREA' || tg.isContentEditable || (tg.tagName === 'INPUT' && !/^(checkbox|radio|range|button|submit)$/i.test(tg.type)));
+        if (typing) return;
+        if (tg && (tg.tagName === 'SELECT' || tg.tagName === 'INPUT') && (e.code.startsWith('Arrow') || tg.tagName === 'SELECT')) return;
         // Системные сочетания браузера (Ctrl/⌘ + …) камера не перехватывает
         if (e.ctrlKey || e.metaKey) return;
         // Alt — медленный точный режим; гасим только одиночный Alt, чтобы он не уводил фокус в меню браузера
@@ -14080,6 +14120,7 @@ ${LOG_V}${air}${traj}
     }
 
     clearSimulation() {
+      if (this.plumeAudio) this.plumeAudio.clear();
       if (this.interceptAudio) this.interceptAudio.clear();
       if (this.powerRunning && !this._powerInternal) this.stopPower('clear');
       if (this._dolly) {
@@ -14530,6 +14571,9 @@ ${LOG_V}${air}${traj}
           }
           if (vert) {
             // Вместе с WASD: точка взгляда сдвигается по высоте, дистанция и наклон прежние
+            const floorY = this.getTerrainY(this.targetCam.targetX, this.targetCam.targetZ);
+            // точка взгляда уже на земле — Q продолжает снижать камеру, подъезжая к этой точке (иначе во время кинокадра Q «не работает»)
+            if (vert < 0 && this.targetCam.targetY <= floorY + 1e-6) this.targetCam.distance = Math.max(0.0015, this.targetCam.distance * Math.pow(0.45, dt * boost));
             this.targetCam.targetY = Math.max(0, Math.min(C.maxAltKm * window.KM_TO_UNITS, this.targetCam.targetY + vert * vertSpeed));
             moved = true;
           }
@@ -15612,6 +15656,7 @@ ${LOG_V}${air}${traj}
 
       // Обновляем пространственный звук двигателей «Гадр» и «Шахаб-3» с затуханием от расстояния до камеры
       this._updateBallisticAudio();
+      this._updatePlumeAudio(simDt, dt > 1e-6 ? simDt / dt : 0);
       // Фронты ударных волн растут только от simDt: пауза замораживает и их
       if (this.interceptAudio && this.soundEnabled) this.interceptAudio.update(simDt, this.camera, window.KM_TO_UNITS, dt > 1e-6 ? simDt / dt : 0,
         !!this.savedCamBeforeSlowMo || !!(this.powerRunning && this._power && this._power.phase === 'INTERCEPT_SLOWMO_FINALE'));

@@ -30,17 +30,15 @@
       knockHz: 215, knockSec: 0.19, knockGain: 1.9,            // «стук», слышный на динамике телефона
       subHz: 72, subEndHz: 29, subSec: [1.6, 2.1], subGain: 0.55,
       hullHz: [118, 187, 293, 431], hullQ: 24, hullSec: [2.6, 1.3], hullGain: 7, // отклик корпуса
-      debrisDelaySec: 0.16, debrisLowpassHz: [1500, 2600], debrisGain: 1.3,
       reverbSec: 2.8, reverbGain: 1.6, reverbLowpassHz: 1400,
       airTailSec: 2.4, airTailHz: [900, 180], airTailGain: 0.9  // только там, где остался воздух
     },
     crackMaxKm: 3.0,
-    debrisMaxKm: 2.2,
     echoDelaysSec: [0.14, 0.31, 0.58],
     classes: {
-      'iron-dome':    { pulseRate: 1.0,  crackHz: 2400, crackSec: 0.085, subHz: 118, subEndHz: 24, subGain: 0.95, subSec: 0.52, bodySec: 2.6, bodyHz: 2600, debris: 9 },
-      'davids-sling': { pulseRate: 1.25, crackHz: 3200, crackSec: 0.055, subHz: 155, subEndHz: 36, subGain: 0.72, subSec: 0.34, bodySec: 1.8, bodyHz: 3400, debris: 5 },
-      'arrow-2':      { pulseRate: 0.8,  crackHz: 2100, crackSec: 0.09,  subHz: 82,  subEndHz: 19, subGain: 1.0,  subSec: 0.7,  bodySec: 4.2, bodyHz: 2800, debris: 8 }
+      'iron-dome':    { pulseRate: 1.0,  crackHz: 2400, crackSec: 0.085, subHz: 118, subEndHz: 24, subGain: 0.95, subSec: 0.52, bodySec: 2.6, bodyHz: 2600 },
+      'davids-sling': { pulseRate: 1.25, crackHz: 3200, crackSec: 0.055, subHz: 155, subEndHz: 36, subGain: 0.72, subSec: 0.34, bodySec: 1.8, bodyHz: 3400 },
+      'arrow-2':      { pulseRate: 0.8,  crackHz: 2100, crackSec: 0.09,  subHz: 82,  subEndHz: 19, subGain: 1.0,  subSec: 0.7,  bodySec: 4.2, bodyHz: 2800 }
     }
   };
 
@@ -87,7 +85,6 @@
       this.white = this._noise(1.2, false);
       this.pulse = this._friedlander(0.012, 0.18);
       this.brown = this._brown(2.5);
-      this.debrisBuf = this._debris(2.4);
       this.room = this._impulse(CFG.cinematicSpace.reverbSec);
       this.drive = new Float32Array(2048);
       for (let i = 0; i < 2048; i++) this.drive[i] = Math.tanh(((i * 2) / 2048 - 1) * 2.6) / Math.tanh(2.6);
@@ -124,26 +121,6 @@
       for (let i = 0; i < len; i++) {
         v = (v + 0.02 * (Math.random() * 2 - 1)) / 1.02;
         d[i] = clamp(v * 3.5, -1, 1);
-      }
-      return buf;
-    }
-
-    // Осыпь осколков по корпусу: редеющие глухие зёрна разной яркости, отдельно в каждом канале
-    _debris(sec) {
-      const sr = this.ctx.sampleRate, len = Math.floor(sr * sec);
-      const buf = this.ctx.createBuffer(2, len, sr);
-      for (let g = 0; g < 170; g++) {
-        const u = Math.random(), at = Math.floor(u * u * (len - sr * 0.08));
-        const n = Math.floor(sr * (0.004 + Math.random() * 0.028));
-        const amp = Math.pow(Math.random(), 2.2) * Math.exp(-(at / sr) / 0.8);
-        const k = 0.06 + Math.random() * 0.4, side = Math.random();
-        const L = buf.getChannelData(0), R = buf.getChannelData(1);
-        let y = 0;
-        for (let i = 0; i < n && at + i < len; i++) {
-          y += k * ((Math.random() * 2 - 1) - y);
-          const s = y * amp * Math.exp((-5 * i) / n) * Math.min(1, i / 40);
-          L[at + i] += s * (1 - side); R[at + i] += s * side;
-        }
       }
       return buf;
     }
@@ -324,25 +301,11 @@
         bg.connect(dn).connect(lp).connect(eg).connect(panner);
       });
 
-      // 5. Треск осколков только вблизи
-      if (distKm < CFG.debrisMaxKm) {
-        const n = Math.max(3, Math.floor(k.debris * (1 - distKm / 2.6)));
-        for (let i = 0; i < n; i++) {
-          const t = now + rnd(0.07, 1.2);
-          const snap = source(this.white, rate);
-          const bp = filter('bandpass', rnd(1800, 5600), rnd(1.5, 4));
-          const g = gain(0.001);
-          g.gain.setValueAtTime(rnd(0.08, 0.28), t);
-          g.gain.exponentialRampToValueAtTime(0.0001, t + rnd(0.015, 0.05));
-          snap.connect(bp).connect(g).connect(master);
-          snap.start(t, Math.random() * 0.5, 0.08);
-        }
-      }
       v.end = now + bodySec + 1.0;
       this.voices.push(v);
     }
 
-    // Удар в вакууме «для кадра»: стук и глухой удар, просадка низа, гул корпуса, осыпь осколков и мягкий хвост
+    // Удар в вакууме «для кадра»: стук и глухой удар, просадка низа, гул корпуса и мягкий хвост (без звука осколков)
     playSpace(altKm, pan = 0, gainMul = 1) {
       const ctx = this.ctx, C = CFG.cinematicSpace;
       const now = ctx.currentTime + 0.005;
@@ -417,12 +380,6 @@
         out(g, true);
       });
 
-      // осыпь осколков чуть позже удара
-      const dg = gain(C.debrisGain);
-      play(this.debrisBuf, now + C.debrisDelaySec, this.debrisBuf.duration)
-        .connect(filter('lowpass', mix(C.debrisLowpassHz), 0.5)).connect(dg);
-      out(dg, true);
-
       if (air > 0.02) { // разрежённый воздух (93 км): короткий шелестящий хвост
         const tlp = filter('lowpass', C.airTailHz[0], 0.5);
         tlp.frequency.setValueAtTime(C.airTailHz[0], now);
@@ -431,7 +388,7 @@
         play(this.pink, now, C.airTailSec + 0.05).connect(tlp).connect(tg);
         out(tg, true);
       }
-      v.end = now + C.debrisDelaySec + this.debrisBuf.duration + C.reverbSec;
+      v.end = now + Math.max(sec, C.hullSec[0], C.airTailSec) + C.reverbSec;
       this.voices.push(v);
     }
 

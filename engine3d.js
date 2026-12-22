@@ -541,7 +541,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
     highAltMaxRadius: 0.22, // км: верхний предел, только выше highAltKm
     highAltKm: 100, // 80–100 км: плавный добор до highAltMaxRadius
     transitionRadiusMul: 0.4, // в слое 30–60 км: ~0,06 км, едва заметно
-    lifetimeSec: 1.2, // с: короткий выброс
+    lifetimeSec: 2.4, // с: короткий выброс
     expansionSharpness: 4.5, // крутизна кривой «быстро расширилось → замедлилось»
     noiseScale: 2.1, // масштаб клочьев и волокон газа
     sunGlowStrength: 0.85,      // сила тёплой стороны к Солнцу
@@ -591,6 +591,8 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
     limbKm: 110,
     underMul: 0.8,
     coreFlash: { peakSec: 0.08, fadeSec: 0.55, radiusKm: 0.5, radiusHighKm: 1.6 }, // R: «Хец-2» ~0,5 км, «Хец-3» до 1,6 км
+    // Кинетический удар «Хец-3»: маленькая бело-голубая вспышка, всегда много меньше облака
+    vacuum: { expandPow: 1.45, coreFadeSec: 0.16, coreMinKm: 0.012, coreShellFrac: 0.07, coreMaxKm: 0.35 },
     // «Хец-2» (осколочно-фугасная БЧ в разреженном воздухе) — не вакуумное гало «Хец-3»: компактное рваное облако,
     // растёт из ядра всё время жизни с торможением и сносится по импульсу; осколки летят пучками
     arrow2: {
@@ -3426,7 +3428,14 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       P.coreFade = cfg.coreFlash.fadeSec;
       P.drift = 0;
       P.driftTau = 1;
-      P.sizeFollow = A2 ? 0.55 : 1;
+      P.sizeFollow = A2 ? 0.55 : 0.6;
+      P.frameMul = !A2 && sysId === 'arrow-3' ? 0.66 : 1; // «Хец-3»: гало занимает в кадре столько же, сколько раньше
+      // «Хец-3» в вакууме: газ расширяется по инерции почти равномерно, без резкого «тормоза» на первой секунде
+      P.vac = !A2 && sysId === 'arrow-3';
+      if (P.vac) {
+        P.shellPow = P.veilPow = cfg.vacuum.expandPow;
+        P.coreFade = cfg.vacuum.coreFadeSec;
+      }
       if (A2) {
         P.shellMax = A2.shellMaxKm;
         P.shellLife = A2.shellLifeSec;
@@ -3566,8 +3575,11 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
         const C = cfg.coreFlash;
         const rise = Math.min(1, h.age / C.peakSec);
         const fall = h.age <= C.peakSec ? 1 : Math.exp(-((h.age - C.peakSec) / (P.coreFade / 3)));
-        h.coreU.uCoreSize.value = P.coreR * U * (0.5 + 0.5 * rise); // мировой масштаб
-        h.coreU.uOpacity.value = rise * fall * Math.min(1, P.strength * 1.3) * cfg.brightnessScale;
+        if (P.vac) {
+          const V = cfg.vacuum;
+          h.coreU.uCoreSize.value = Math.min(V.coreMaxKm, V.coreMinKm + V.coreShellFrac * (h.shell.scale.x / U)) * U;
+        } else h.coreU.uCoreSize.value = P.coreR * U * (0.5 + 0.5 * rise); // мировой масштаб
+        h.coreU.uOpacity.value = (P.vac ? Math.max(0.85, rise) : rise) * fall * Math.min(1, P.strength * 1.3) * cfg.brightnessScale;
         h.core.visible = h.age < C.peakSec + P.coreFade;
       }
     }
@@ -4841,7 +4853,9 @@ ${LOG_V}${air}${traj}
       const s = distScale * caliber * (isMiss ? 0.85 : 1.0);
       const spreadVel = Math.max(0.012, s * 0.55);
 
-      this._spawnParticle(pos, new THREE.Vector3(), 0xffffff, 0.06 * s, 0.36 * s, 0.3, true, 1.0);
+      // У «Хец-3» вспышку рисует само гало (coreFlash): старый спрайт-вспышка не дублирует его
+      const vacHit = !isMiss && keep < 0.02 && ic && ic.system && (ic.system.typeId || ic.system.id) === 'arrow-3';
+      if (!vacHit) this._spawnParticle(pos, new THREE.Vector3(), 0xffffff, 0.06 * s, 0.36 * s, 0.3, true, 1.0);
       if (!isMiss || keep < 0.02) return; // экзоатмосфера: только белая вспышка и гало перехвата, без старого дыма под ним
       this._spawnParticle(pos, new THREE.Vector3(), isMiss ? 0xff4444 : 0xff9f1c, 0.1 * s, 0.68 * s, 0.55, true, 0.9 * keep);
       this._spawnParticle(pos, new THREE.Vector3(), colorHex, 0.08 * s, 0.85 * s, 0.7, true, 0.6 * keep);
@@ -9909,6 +9923,7 @@ ${LOG_V}${air}${traj}
       const vHalf = (cam.fov * Math.PI) / 360;
       const hHalf = Math.atan(Math.tan(vHalf) * cam.aspect);
       let raw = R / (Math.sin(Math.min(vHalf, hHalf)) * D.fillFactor);
+      if (dl.withHalo) raw *= P.frameMul || 1;
       // «Хец-2»: камера отстаёт от роста (R^0.6) — видно, как облако расширяется, а не стоит одним размером
       if (dl.withHalo && P.sizeFollow < 1) raw *= Math.pow(Math.min(1, Math.max(0.05, R / (P.veilMax * P.stretch * U))), P.sizeFollow - 1);
       if (!dl.ending) dl.peak = Math.min(D.maxDistKm * U, Math.max(dl.peak, raw));
@@ -9953,7 +9968,7 @@ ${LOG_V}${air}${traj}
       // Поправки к POWER_SEQUENCE_CONFIG под темп конкретной ракеты (общая длина ~30 с, логика та же)
       if (kind === 2) return { kind: 2, threatKey: 'ballisticMid', sysId: 'arrow-2', launchers: () => (this.shahabLaunchers && this.shahabLaunchers.ballisticMid) || [], cfg: { jellyfishSlowFactor: 22, separationLeadKm: 1, cloudClear: 1, cloudClearR: [6, 10], afterHitRealSec: 2.3 } };
       if (kind === 3) return { kind: 3, threatKey: 'rocket', sysId: 'iron-dome', launchers: () => this.mlrsLaunchers || [], cfg: { launchHoldSimSec: 3.0, warpAscent: 24, warpLambda: 7, cruiseWarpFixed: 6, completeHoldRealSec: 2.8, launchDistKm: 0.35, launchAimUpKm: 0.12, launchPitch: -0.25, launchMaxElevRad: 1.3, launchAimW: 0.45, cloudClear: 1, cloudClearR: [9, 14], cloudClearAll: true, ascentDistKm: 0.024, ascentDistPerKm: 0.0008, cruiseDistKm: 0.04 } };
-      return { kind: 1, threatKey: 'ballisticSpace', sysId: 'arrow-3', launchers: () => (this.shahabLaunchers && this.shahabLaunchers.ballisticSpace) || [] };
+      return { kind: 1, cfg: { afterHitRealSec: 5 }, threatKey: 'ballisticSpace', sysId: 'arrow-3', launchers: () => (this.shahabLaunchers && this.shahabLaunchers.ballisticSpace) || [] };
     }
 
     startPower(onState, kind = 1) {
@@ -12089,7 +12104,7 @@ ${LOG_V}${air}${traj}
           opacity: 1
         });
         const steelBandM = new THREE.MeshStandardMaterial({ color: 0x64748b, metalness: 0.65, roughness: 0.3, transparent: true, opacity: 1 });
-        const darkTipM = new THREE.MeshStandardMaterial({ color: 0x3a424c, emissive: 0x1a232e, metalness: 0.45, roughness: 0.4, transparent: true, opacity: 1 });
+        const darkTipM = new THREE.MeshStandardMaterial({ color: 0x4a545f, emissive: 0x333f4d, metalness: 0.45, roughness: 0.4, transparent: true, opacity: 1 });
 
         const boosterGroup = new THREE.Group();
         const warheadGroup = new THREE.Group();
@@ -12174,14 +12189,14 @@ ${LOG_V}${air}${traj}
         // Иранская баллистическая ракета «Шахаб-3» (Shahab-3) — с реальной текстурой песочно-жёлтого металла (расшивка панелей, заклёпки, нагар у сопла)
         const sandYellowM = new THREE.MeshStandardMaterial({
           color: 0xffffff,
-          emissive: 0x262b30,
+          emissive: 0x3d444c,
           map: this._makeMilitarySurfaceTexture(0xc7b058, 'missile'),
           metalness: 0.24,
           roughness: 0.48,
           transparent: true,
           opacity: 1
         });
-        const darkRingM = new THREE.MeshStandardMaterial({ color: 0x3a424c, emissive: 0x1a232e, metalness: 0.45, roughness: 0.45, transparent: true, opacity: 1 });
+        const darkRingM = new THREE.MeshStandardMaterial({ color: 0x4a545f, emissive: 0x333f4d, metalness: 0.45, roughness: 0.45, transparent: true, opacity: 1 });
 
         const boosterGroup = new THREE.Group();
         const warheadGroup = new THREE.Group();

@@ -60,8 +60,9 @@
     jellyfishDistKm: 16,
     separationDistKm: 0.035,
     joinStartSimSec: 6, // за столько секунд симуляции до встречи камера начинает переход в ракурс перехвата
-    joinRealSec: 1.6, // темп на переходе ≤ остаток/1,6 с: поворот растянут по часам
+    joinRealSec: 0.9, // темп на переходе ≤ остаток/0,9 с: поворот растянут по часам
     joinEndSimSec: 0.3, // к этому моменту переход завершён: кинокадр стартует ровно с того же кадра
+    finaleApproachSpeedup: 2.5, // замедленное сближение до удара в «Power» в 2,5× быстрее штатного
     cruiseDistKm: 0.08, // ракета видна весь подлёт; с этой же точки снимается перехват, затем только отъезд
     camLambda: 1.6, // 1/с: плавность дистанции/углов
     warpLambda: 2.5, // 1/с: плавность темпа
@@ -14199,6 +14200,8 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
           // Смотровая точка приближена в 2× (0.024) — цели входят с краёв кадра и летят до точного физического касания!
           cinematicDist = 0.024;
           cinematicScale = Math.max(0.004, Math.min(0.35, 0.03 / (closingKmS * window.KM_TO_UNITS * 2.0)));
+          // В «Power» сближение до удара идёт быстрее (тот же ракурс, ракеты в центре кадра)
+          if (this.powerRunning) cinematicScale = Math.min(0.9, cinematicScale * POWER_SEQUENCE_CONFIG.finaleApproachSpeedup);
           this.slowMoFocusPos = cinematicMid.clone();
         } else if (this.slowMoHoldTimer > 0) {
           this.slowMoHoldTimer = Math.max(0, this.slowMoHoldTimer - dt);

@@ -13015,6 +13015,11 @@ ${LOG_V}${air}${traj}
       const effectivePeakKm =
         customRoute && Number.isFinite(customRoute.peakHeightKmOverride)
           ? customRoute.peakHeightKmOverride
+          : preset.modelType === 'rocket'
+            ? // РСЗО: H/D ≈ 0,30 (угол старта ~50°, tg = 4H/D); на коротких пусках плавно от 0,14 (2 км) до 0,30 (10 км), без ступеньки
+              distKm < 10
+              ? distKm * (0.14 + 0.16 * (((x) => x * x * (3 - 2 * x))(Math.max(0, Math.min(1, (distKm - 2) / 8)))))
+              : Math.min(distKm * 0.34, preset.peakHeightKm * Math.min(1.0, distKm / Math.max(1, refKm)))
           : distKm <= 10
             ? Math.min(0.2, preset.peakHeightKm)
             : preset.isCruise

@@ -24,6 +24,9 @@
     // Если файл не загрузился, играет процедурный хлопок.
     sampleMode: 'auto', // 'auto' (double с вероятностью doubleChance) | 'single' | 'double'
     sampleRefDistKm: 0.8,
+    // Громкость записей: sampleBoost — разгон в мягкий ограничитель (пики не клипуют); sampleDensPow — насколько
+    // разрежённость воздуха приглушает запись (1 — как в физике, меньше — мягче)
+    sampleBoost: 2.0, sampleOut: 0.86, sampleDensPow: 0.3,
     samples: {
       'iron-dome':    { single: './audio/iron_dome_single.wav',    double: './audio/iron_dome_double.wav',    doubleChance: 0.72, refGainKm: 1.5, baseGain: 1.15, maxAudibleDistKm: 18 },
       'davids-sling': { single: './audio/davids_sling_single.wav', double: './audio/davids_sling_double.wav', doubleChance: 0.65, refGainKm: 2.1, baseGain: 1.30, maxAudibleDistKm: 26 },
@@ -118,14 +121,15 @@
       this.comp.attack.value = 0.002;
       this.comp.release.value = 0.16;
       this.comp.connect(this.bus);
-      // записи идут почти как есть: только лимитер от перегруза
-      this.sampleLim = ctx.createDynamicsCompressor();
-      this.sampleLim.threshold.value = -3;
-      this.sampleLim.knee.value = 3;
-      this.sampleLim.ratio.value = 20;
-      this.sampleLim.attack.value = 0.002;
-      this.sampleLim.release.value = 0.2;
-      this.sampleLim.connect(this.bus);
+      // записи: мягкий ограничитель — громко, но выше sampleOut сигнал не выходит
+      const curve = new Float32Array(2048);
+      for (let i = 0; i < 2048; i++) curve[i] = Math.tanh(((i * 2) / 2047 - 1) * 2);
+      this.sampleIn = ctx.createWaveShaper();
+      this.sampleIn.curve = curve;
+      this.sampleIn.oversample = '2x';
+      const sampleOut = ctx.createGain();
+      sampleOut.gain.value = CFG.sampleOut;
+      this.sampleIn.connect(sampleOut).connect(this.bus);
       this.samples = {};
       this.ready = this._loadSamples();
       this.skyLP = ctx.createBiquadFilter();
@@ -279,7 +283,7 @@
       if (distKm >= S.maxAudibleDistKm) return;
       const edge = clamp((S.maxAudibleDistKm - distKm) / (S.maxAudibleDistKm * 0.15), 0, 1);
       // громкость и фильтр — относительно дистанции записи: на 0,8 км файл звучит как есть
-      const g = Math.min(1.4, S.baseGain * (1 + ref / S.refGainKm) / (1 + distKm / S.refGainKm)) * edge * gainMul;
+      const g = CFG.sampleBoost * Math.min(1.4, S.baseGain * (1 + ref / S.refGainKm) / (1 + distKm / S.refGainKm)) * edge * Math.pow(gainMul, CFG.sampleDensPow);
       while (this.voices.length && this.voices[0].end < now) this._drop(this.voices.shift());
       while (this.voices.length >= CFG.voiceLimit) this._drop(this.voices.shift(), true);
       const src = ctx.createBufferSource();
@@ -293,7 +297,7 @@
       gain.gain.value = g;
       const panner = ctx.createStereoPanner();
       panner.pan.value = clamp(pan, -1, 1);
-      src.connect(lp).connect(gain).connect(panner).connect(this.sampleLim);
+      src.connect(lp).connect(gain).connect(panner).connect(this.sampleIn);
       src.start(now);
       this.voices.push({ sources: [src], nodes: [lp, gain, panner], out: gain, end: now + buf.duration / src.playbackRate.value + 0.1 });
     }

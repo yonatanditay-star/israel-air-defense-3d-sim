@@ -1,0 +1,287 @@
+// Процедурный звук атмосферного перехвата (Web Audio, без файлов) с задержкой по скорости звука.
+// Фронты живут в пуле и растут строго от simDt; буферы шума создаются один раз; в кадре без аллокаций.
+(function () {
+  'use strict';
+
+  const CFG = {
+    speedOfSoundEnabled: true,
+    vacuumSilence: true,
+    minAltCutoffKm: 85,      // выше — тишина (воздуха нет)
+    cutoffFadeKm: 15,        // плавный уход в ноль под границей
+    scaleHeightKm: 7.8,      // плотность воздуха ≈ exp(−h / H)
+    refKm: 1.4,              // громкость 1 / (1 + d / refKm)
+    airCutRefKm: 0.55,
+    airCutPow: 1.35,
+    groundTempK: 295,
+    voiceLimit: 7,
+    poolSize: 56,
+    cameraJumpKm: 0.6,       // скачок камеры (склейка) — прошедший фронт гасится
+    warpCooldownFrom: 6,
+    warpCooldownSec: 0.1,
+    jitter: 0.11,            // ±11 % к высоте тона, фильтрам и задержкам
+    masterGain: 1.15,
+    crackMaxKm: 3.0,
+    debrisMaxKm: 2.2,
+    echoDelaysSec: [0.14, 0.31, 0.58],
+    classes: {
+      'iron-dome':    { pulseRate: 1.0,  crackHz: 2400, crackSec: 0.085, subHz: 118, subEndHz: 24, subGain: 0.95, subSec: 0.52, bodySec: 2.6, bodyHz: 2600, debris: 9 },
+      'davids-sling': { pulseRate: 1.25, crackHz: 3200, crackSec: 0.055, subHz: 155, subEndHz: 36, subGain: 0.72, subSec: 0.34, bodySec: 1.8, bodyHz: 3400, debris: 5 },
+      'arrow-2':      { pulseRate: 0.8,  crackHz: 2100, crackSec: 0.09,  subHz: 82,  subEndHz: 19, subGain: 1.0,  subSec: 0.7,  bodySec: 4.2, bodyHz: 2800, debris: 8 }
+    }
+  };
+
+  const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
+  const airCutoffHz = (d) => clamp(14000 / (1 + Math.pow(d / CFG.airCutRefKm, CFG.airCutPow)), 120, 14000);
+
+  // Температура по ISA → скорость звука, км/с
+  function soundKmS(h) {
+    const T0 = CFG.groundTempK;
+    let T;
+    if (h < 11) T = T0 - 6.5 * Math.max(0, h);
+    else if (h < 20) T = 216.65;
+    else if (h < 32) T = 216.65 + (h - 20);
+    else if (h < 47) T = 228.65 + 2.8 * (h - 32);
+    else if (h < 51) T = 270.65;
+    else T = Math.max(190, 270.65 - 2.4 * (h - 51));
+    return (20.05 * Math.sqrt(T)) / 1000;
+  }
+  function meanSoundKmS(h0, h1) {
+    let s = 0;
+    for (let i = 0; i < 5; i++) s += soundKmS(h0 + ((h1 - h0) * (i + 0.5)) / 5);
+    return s / 5;
+  }
+  // Ослабление по плотности воздуха между высотами источника и камеры
+  function densityGain(srcKm, camKm) {
+    let g = Math.exp(-Math.max(0, (srcKm + camKm) / 2) / CFG.scaleHeightKm);
+    if (CFG.vacuumSilence) {
+      const v = clamp((Math.max(srcKm, camKm) - (CFG.minAltCutoffKm - CFG.cutoffFadeKm)) / CFG.cutoffFadeKm, 0, 1);
+      g *= 1 - v * v * (3 - 2 * v);
+    }
+    return g;
+  }
+
+  class InterceptAudio {
+    constructor(ctx) {
+      this.ctx = ctx;
+      this.onStatus = null;
+      this.lastStatus = '';
+      this.lastRealTrigger = -1;
+      this.voices = [];
+      this.pool = [];
+      for (let i = 0; i < CFG.poolSize; i++) this.pool.push({ on: false, x: 0, y: 0, z: 0, altKm: 0, cls: 'iron-dome', intensity: 1, radiusKm: 0, ageSimSec: 0, prevDist: -1 });
+      this.pink = this._noise(6.5, true);
+      this.white = this._noise(1.2, false);
+      this.pulse = this._friedlander(0.012, 0.18);
+      this.drive = new Float32Array(2048);
+      for (let i = 0; i < 2048; i++) this.drive[i] = Math.tanh(((i * 2) / 2048 - 1) * 2.6) / Math.tanh(2.6);
+      this.comp = ctx.createDynamicsCompressor();
+      this.comp.threshold.value = -14;
+      this.comp.knee.value = 18;
+      this.comp.ratio.value = 6;
+      this.comp.connect(ctx.destination);
+    }
+
+    _noise(sec, pink) {
+      const len = Math.floor(this.ctx.sampleRate * sec);
+      const buf = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
+      const d = buf.getChannelData(0);
+      let b0 = 0, b1 = 0, b2 = 0;
+      for (let i = 0; i < len; i++) {
+        const w = Math.random() * 2 - 1;
+        if (!pink) d[i] = w;
+        else {
+          b0 = 0.997 * b0 + w * 0.029;
+          b1 = 0.985 * b1 + w * 0.032;
+          b2 = 0.95 * b2 + w * 0.048;
+          d[i] = clamp((b0 + b1 + b2 + w * 0.18) * 2.2, -1, 1);
+        }
+      }
+      return buf;
+    }
+
+    // Профиль Фридландера: резкий скачок давления и фаза разрежения
+    _friedlander(tp, sec) {
+      const sr = this.ctx.sampleRate;
+      const buf = this.ctx.createBuffer(1, Math.floor(sr * sec), sr);
+      const d = buf.getChannelData(0);
+      for (let i = 0; i < d.length; i++) {
+        const t = i / sr, tau = t / tp;
+        d[i] = Math.min(1, t / 0.0009) * (1 - tau) * Math.exp(-tau * 1.15);
+      }
+      return buf;
+    }
+
+    // Взрыв в мировой точке (позиция в единицах сцены, 1 ед. = 1 / kmToUnits км)
+    emit(x, y, z, altKm, cls, intensity) {
+      let e = null;
+      for (let i = 0; i < this.pool.length; i++) if (!this.pool[i].on) { e = this.pool[i]; break; }
+      if (!e) { // пул занят — самый старый фронт
+        e = this.pool[0];
+        for (let i = 1; i < this.pool.length; i++) if (this.pool[i].ageSimSec > e.ageSimSec) e = this.pool[i];
+      }
+      e.on = true; e.x = x; e.y = y; e.z = z; e.altKm = altKm;
+      e.cls = CFG.classes[cls] ? cls : 'iron-dome';
+      e.intensity = intensity || 1;
+      e.radiusKm = 0; e.ageSimSec = 0; e.prevDist = -1;
+    }
+
+    // camera — THREE.PerspectiveCamera; scale — действующий темп симуляции
+    update(simDt, camera, kmToUnits, scale) {
+      const c = camera.position, m = camera.matrixWorld.elements;
+      const camKm = Math.max(0, c.y / kmToUnits);
+      for (let i = 0; i < this.pool.length; i++) {
+        const e = this.pool[i];
+        if (!e.on) continue;
+        const dx = e.x - c.x, dy = e.y - c.y, dz = e.z - c.z;
+        const du = Math.sqrt(dx * dx + dy * dy + dz * dz);
+        const dist = du / kmToUnits;
+        const jumped = e.prevDist >= 0 && Math.abs(dist - e.prevDist) > CFG.cameraJumpKm;
+        e.prevDist = dist;
+        if (simDt > 0) {
+          e.ageSimSec += simDt;
+          e.radiusKm += meanSoundKmS(e.altKm, camKm) * simDt;
+        }
+        if (CFG.speedOfSoundEnabled) {
+          if (jumped && e.radiusKm - dist > CFG.cameraJumpKm) { e.on = false; continue; }
+          if (e.radiusKm < dist) {
+            if (e.ageSimSec > 600) e.on = false;
+            continue;
+          }
+        }
+        e.on = false;
+        const pan = du > 1e-9 ? (dx * m[0] + dy * m[1] + dz * m[2]) / du : 0;
+        this._arrive(e, dist, camKm, pan, scale);
+      }
+    }
+
+    _arrive(e, dist, camKm, pan, scale) {
+      const now = this.ctx.currentTime;
+      const dens = densityGain(e.altKm, camKm);
+      const c = meanSoundKmS(e.altKm, camKm);
+      const delay = CFG.speedOfSoundEnabled ? e.ageSimSec : 0;
+      this._status(`${dist.toFixed(dist < 1 ? 2 : 1)} км · задержка ${delay.toFixed(1)} с · ${Math.round(c * 1000)} м/с${dens < 0.01 ? ' · почти неслышно' : ''}`);
+      if (dens < 0.004) return;
+      if (scale > CFG.warpCooldownFrom && now - this.lastRealTrigger < CFG.warpCooldownSec) return;
+      this.lastRealTrigger = now;
+      const rate = scale >= 0.1 && scale <= 0.5 ? 0.78 + 0.22 * ((scale - 0.1) / 0.4) : 1;
+      this.play(dist, e.cls, pan, dens * e.intensity, rate);
+    }
+
+    _status(s) {
+      this.lastStatus = s;
+      if (this.onStatus) this.onStatus(s);
+    }
+
+    play(distKm, cls, pan = 0, gainMul = 1, rate = 1) {
+      const ctx = this.ctx;
+      const k = CFG.classes[cls] || CFG.classes['iron-dome'];
+      const now = ctx.currentTime + 0.005;
+      const J = CFG.jitter;
+      const rnd = (a, b) => a + Math.random() * (b - a);
+      const jit = () => rnd(1 - J, 1 + J);
+      while (this.voices.length && this.voices[0].end < now) this._drop(this.voices.shift());
+      while (this.voices.length >= CFG.voiceLimit) this._drop(this.voices.shift());
+      const v = { nodes: [], sources: [], end: 0 };
+      const node = (n) => { v.nodes.push(n); return n; };
+      const gain = (val) => { const g = node(ctx.createGain()); g.gain.value = val; return g; };
+      const filter = (type, f, q) => { const n = node(ctx.createBiquadFilter()); n.type = type; n.frequency.value = f; if (q) n.Q.value = q; return n; };
+      const source = (buffer, r) => { const s = ctx.createBufferSource(); s.buffer = buffer; s.playbackRate.value = r; v.sources.push(s); return s; };
+
+      const airCut = airCutoffHz(distKm);
+      const master = gain((CFG.masterGain * gainMul) / (1 + distKm / CFG.refKm));
+      const airLP = filter('lowpass', airCut, 0.6);
+      const panner = node(ctx.createStereoPanner());
+      panner.pan.value = clamp(pan, -1, 1);
+      master.connect(airLP).connect(panner).connect(this.comp);
+
+      // 1. Фронт Фридландера и сверхзвуковой щелчок вблизи
+      const pulse = source(this.pulse, k.pulseRate * jit() * rate);
+      const pg = gain(0.95);
+      pg.gain.setValueAtTime(0.95, now);
+      pg.gain.exponentialRampToValueAtTime(0.0001, now + 0.22);
+      pulse.connect(pg).connect(master);
+      pulse.start(now);
+      if (distKm < CFG.crackMaxKm) {
+        const crack = source(this.white, jit() * rate);
+        const bp = filter('bandpass', k.crackHz * jit(), 0.9);
+        const g = gain(0.001);
+        g.gain.setValueAtTime(0.001, now);
+        g.gain.linearRampToValueAtTime(0.9, now + 0.002);
+        g.gain.exponentialRampToValueAtTime(0.0001, now + k.crackSec);
+        crack.connect(bp).connect(g).connect(master);
+        crack.start(now, Math.random() * 0.4, 0.12);
+      }
+
+      // 2. Суб-бас со скольжением вниз
+      const sub = ctx.createOscillator();
+      v.sources.push(sub);
+      sub.type = 'triangle';
+      sub.frequency.setValueAtTime(k.subHz * jit() * rate, now);
+      sub.frequency.exponentialRampToValueAtTime(k.subEndHz * rate, now + 0.28);
+      const shaper = node(ctx.createWaveShaper());
+      shaper.curve = this.drive;
+      const sg = gain(0.001);
+      sg.gain.setValueAtTime(0.001, now);
+      sg.gain.linearRampToValueAtTime(k.subGain, now + 0.006);
+      sg.gain.exponentialRampToValueAtTime(0.0001, now + k.subSec);
+      sub.connect(shaper).connect(sg).connect(master);
+      sub.start(now);
+      sub.stop(now + k.subSec + 0.05);
+
+      // 3. Тело взрыва и раскат: чем дальше, тем длиннее
+      const bodySec = Math.min(6, k.bodySec + distKm * 0.32);
+      const body = source(this.pink, jit() * rate);
+      const blp = filter('lowpass', k.bodyHz);
+      blp.frequency.setValueAtTime(k.bodyHz * jit(), now);
+      blp.frequency.exponentialRampToValueAtTime(160, now + bodySec * 0.85);
+      const bg = gain(0.001);
+      bg.gain.setValueAtTime(0.001, now);
+      bg.gain.linearRampToValueAtTime(0.85, now + 0.012);
+      bg.gain.exponentialRampToValueAtTime(0.0001, now + bodySec);
+      body.connect(blp).connect(bg).connect(master);
+      body.start(now, Math.random() * 0.3, bodySec + 0.1);
+
+      // 4. Отражения от рельефа и зданий, каждое глуше
+      CFG.echoDelaysSec.forEach((d, i) => {
+        const dn = node(ctx.createDelay(1.0));
+        dn.delayTime.value = d * jit();
+        const lp = filter('lowpass', Math.min(airCut, 1100 / (i + 1)));
+        const eg = gain((0.34 / (i + 1.1)) * gainMul / (1 + distKm / CFG.refKm));
+        bg.connect(dn).connect(lp).connect(eg).connect(panner);
+      });
+
+      // 5. Треск осколков только вблизи
+      if (distKm < CFG.debrisMaxKm) {
+        const n = Math.max(3, Math.floor(k.debris * (1 - distKm / 2.6)));
+        for (let i = 0; i < n; i++) {
+          const t = now + rnd(0.07, 1.2);
+          const snap = source(this.white, rate);
+          const bp = filter('bandpass', rnd(1800, 5600), rnd(1.5, 4));
+          const g = gain(0.001);
+          g.gain.setValueAtTime(rnd(0.08, 0.28), t);
+          g.gain.exponentialRampToValueAtTime(0.0001, t + rnd(0.015, 0.05));
+          snap.connect(bp).connect(g).connect(master);
+          snap.start(t, Math.random() * 0.5, 0.08);
+        }
+      }
+      v.end = now + bodySec + 1.0;
+      this.voices.push(v);
+    }
+
+    _drop(v) {
+      for (const s of v.sources) { try { s.stop(); } catch (_) {} s.disconnect(); }
+      for (const n of v.nodes) n.disconnect();
+    }
+
+    clear() {
+      for (let i = 0; i < this.pool.length; i++) this.pool[i].on = false;
+      while (this.voices.length) this._drop(this.voices.pop());
+      this.lastRealTrigger = -1;
+      this._status('');
+    }
+  }
+
+  window.INTERCEPT_AUDIO_CONFIG = CFG;
+  window.InterceptAudio = InterceptAudio;
+  window.interceptAudioMath = { airCutoffHz, meanSoundKmS, densityGain };
+})();

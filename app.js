@@ -1145,6 +1145,39 @@
   }
   if (btnSlowMo) btnSlowMo.addEventListener('click', toggleSlowMo);
 
+  // Звук перехвата: переключатель задержки, строка о последнем перехвате и пробные взрывы
+  window.testInterceptSound = (distKm = 0.4, classType = 'iron-dome', pan = 0) => {
+    if (!engine.soundEnabled || !engine._ensureRocketAudio()) return;
+    engine.interceptAudio.play(distKm, classType, pan);
+  };
+  const btnSoundMore = document.getElementById('btnSoundMore');
+  if (btnSoundMore) {
+    const box = document.createElement('div');
+    box.id = 'soundPanel';
+    box.hidden = true;
+    box.style.cssText = 'position:fixed;z-index:60;min-width:230px;padding:10px 12px;border-radius:10px;background:rgba(10,16,28,.94);border:1px solid rgba(148,163,184,.3);color:#e2e8f0;font-size:12px;display:none;flex-direction:column;gap:8px';
+    box.innerHTML = '<label style="display:flex;gap:6px;align-items:center"><input type="checkbox" checked> Задержка звука (скорость звука)</label>' +
+      '<div style="color:#94a3b8">Перехватов ещё не было</div><div style="display:flex;gap:4px">' +
+      [0.3, 1.5, 5, 12].map((d) => `<button class="cam-btn" data-km="${d}">${d} км</button>`).join('') + '</div>';
+    document.body.appendChild(box);
+    const check = box.querySelector('input');
+    const status = box.children[1];
+    check.addEventListener('change', () => { window.INTERCEPT_AUDIO_CONFIG.speedOfSoundEnabled = check.checked; });
+    engine.onInterceptSoundStatus = (s) => { status.textContent = s ? 'Последний перехват: ' + s : 'Перехватов ещё не было'; };
+    box.addEventListener('click', (e) => { const km = e.target.dataset && e.target.dataset.km; if (km) window.testInterceptSound(+km); });
+    btnSoundMore.addEventListener('click', () => {
+      const open = box.style.display === 'none';
+      box.hidden = !open;
+      box.style.display = open ? 'flex' : 'none';
+      btnSoundMore.setAttribute('aria-expanded', String(open));
+      if (open) {
+        const r = btnSoundMore.getBoundingClientRect();
+        box.style.left = Math.max(8, Math.min(window.innerWidth - box.offsetWidth - 8, r.left)) + 'px';
+        box.style.top = (r.bottom + box.offsetHeight + 8 > window.innerHeight ? r.top - box.offsetHeight - 6 : r.bottom + 6) + 'px';
+      }
+    });
+  }
+
   if (btnSound) {
     btnSound.addEventListener('click', () => {
       const next = !engine.soundEnabled;

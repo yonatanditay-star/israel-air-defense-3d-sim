@@ -4934,7 +4934,13 @@ ${LOG_V}${air}${traj}
     // а из космоса/издалека остаётся чётко видимой вспышкой!
     // impulse — направление суммарного импульса двух тел (для гало перехвата Типа C), если известно
     _spawnExplosionFX(pos, colorHex, isMiss, modelType = 'rocket', impulse = null, threat = null, ic = null) {
-      this._playInterceptExplosionSound(pos, isMiss);
+      // Перехват звучит после прихода ударной волны (intercept-audio.js); удар о землю — как раньше
+      if (isMiss) this._playInterceptExplosionSound(pos, isMiss);
+      else if (this.soundEnabled && this._ensureRocketAudio()) {
+        const sys = ic && ic.system ? ic.system.typeId || ic.system.id : '';
+        const cls = sys === 'davids-sling' ? 'davids-sling' : sys === 'arrow-2' || sys === 'arrow-3' ? 'arrow-2' : 'iron-dome';
+        this.interceptAudio.emit(pos.x, pos.y, pos.z, pos.y / window.KM_TO_UNITS, cls, this.trailerRunning ? 0.38 : 1);
+      }
       // Перехват рисует ровно один эффект: атмосферный (ниже exoAltKm) или гало Типа C. Дальше — Тип C и удары о землю
       if (!isMiss) {
         const cls = this._atmoInterceptClass(ic ? ic.system.typeId || ic.system.id : '', pos.y / window.KM_TO_UNITS);
@@ -9318,6 +9324,8 @@ ${LOG_V}${air}${traj}
 
       // Слой 3: рёв боеголовки, горящей в атмосфере (отдельный модуль reentry-sound.js)
       this.reentryAudio = new window.ReentrySound(ctx, ctx.destination);
+      this.interceptAudio = new window.InterceptAudio(ctx);
+      this.interceptAudio.onStatus = (s) => this.onInterceptSoundStatus && this.onInterceptSoundStatus(s);
 
       const masterGain = ctx.createGain();
       masterGain.gain.value = 0;
@@ -9382,7 +9390,8 @@ ${LOG_V}${air}${traj}
       const ctx = this.audioCtx;
       const now = ctx.currentTime;
       const trailerSfxMult = this.trailerRunning ? 0.38 : 1.0;
-      const vol = (forceFull ? 1.0 : Math.pow(Math.max(0, 1 - d / maxHearDist), 1.4)) * trailerSfxMult;
+      const soft = this.powerRunning ? 0.7 : 1;
+      const vol = (forceFull ? 1.0 : Math.pow(Math.max(0, 1 - d / maxHearDist), 1.4)) * trailerSfxMult * soft;
 
       const dur = 1.65;
       const sr = ctx.sampleRate;
@@ -9390,7 +9399,7 @@ ${LOG_V}${air}${traj}
       const ch = buf.getChannelData(0);
       for (let i = 0; i < ch.length; i++) {
         const w = Math.random() * 2 - 1;
-        const crack = Math.random() < 0.03 ? (Math.random() * 2 - 1) * 1.7 : 0;
+        const crack = Math.random() < (this.powerRunning ? 0.008 : 0.03) ? (Math.random() * 2 - 1) * 1.7 : 0;
         ch[i] = Math.max(-1, Math.min(1, w * 0.65 + crack * 0.5));
       }
       const src = ctx.createBufferSource();
@@ -9428,7 +9437,7 @@ ${LOG_V}${air}${traj}
       const now = ctx.currentTime;
       const prox = forceFull ? 1.0 : Math.max(0, 1 - d / maxHearDist);
       const trailerSfxMult = this.trailerRunning ? 0.38 : 1.0;
-      const vol = Math.pow(prox, 1.4) * trailerSfxMult;
+      const vol = Math.pow(prox, 1.4) * trailerSfxMult * (this.powerRunning ? 0.65 : 1);
 
       // 1. Ударная волна воспламенения двигателя (глубокий суббасовый удар 100 -> 26 Гц)
       const thumpOsc = ctx.createOscillator();
@@ -9454,7 +9463,7 @@ ${LOG_V}${air}${traj}
         const w = Math.random() * 2 - 1;
         brown = (brown + 0.09 * w) / 1.09;
         // Агрессивный треск ударных волн (характерный «рвущийся» ракетный шорох!)
-        const grit = Math.random() < 0.045 ? (Math.random() * 2 - 1) * 1.9 : 0;
+        const grit = Math.random() < (this.powerRunning ? 0.01 : 0.045) ? (Math.random() * 2 - 1) * 1.9 : 0;
         ch[i] = Math.max(-1, Math.min(1, brown * 1.9 + w * 0.48 + grit * 0.65));
       }
 
@@ -14071,6 +14080,7 @@ ${LOG_V}${air}${traj}
     }
 
     clearSimulation() {
+      if (this.interceptAudio) this.interceptAudio.clear();
       if (this.powerRunning && !this._powerInternal) this.stopPower('clear');
       if (this._dolly) {
         this._dolly.on = false;
@@ -15602,6 +15612,8 @@ ${LOG_V}${air}${traj}
 
       // Обновляем пространственный звук двигателей «Гадр» и «Шахаб-3» с затуханием от расстояния до камеры
       this._updateBallisticAudio();
+      // Фронты ударных волн растут только от simDt: пауза замораживает и их
+      if (this.interceptAudio && this.soundEnabled) this.interceptAudio.update(simDt, this.camera, window.KM_TO_UNITS, dt > 1e-6 ? simDt / dt : 0);
 
       // Динамическая подгрузка чётких тайлов с учётом реальной высоты камеры НАД РЕЛЬЕФОМ (100% одинаковая прорисовка в обычном режиме и в Трейлере!)
       const fastChase = !!(this.focusedThreatId && cinematicScale > 6.0);

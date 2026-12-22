@@ -629,7 +629,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       glowSec: 0.2, // янтарная подсветка изнутри: спад в e раз (заметна ~0,35 с, дальше слабый отсвет)
       sootLifeSec: 16 // копоть перемешивается с белым дымом
     },
-    streak: { gravityMul: 4, dragPerSec: [8, 32], sag: 0.16, impulseBias: 0.4, minPx: 1.1 }, // торможение: [разреженный воздух, у земли] — 90% пути за ~0,1 с; sag — провисание следа, доля длины
+    streak: { gravityMul: 2, dragPerSec: [8, 32], sag: 0.32, bend: 0.2, impulseBias: 0.4, minPx: 1.1 }, // торможение: [разреженный воздух, у земли] — 90% пути за ~0,1 с; sag — провисание следа, bend — изгиб вбок, доли длины. streakKm считается от центра: «усы» лишь немного выходят за клуб
     debris: { sizeKm: [0.0008, 0.0024], gravityMul: 2.2, minPx: 1.6 },
     shock: { fadeAltKm: [10, 15], alpha: 0.075 },
     renderOrder: 23.2,
@@ -642,11 +642,11 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
         density: [1, 1, 0.85],
         puffs: [8, 10], sootPuffs: [3, 4], soot: 0.88, stretch: 0.1,
         flashKm: 0.05, flashSec: 0.2,
-        streaks: [8, 12], streakKm: [0.15, 0.45], streakFlySec: [1.3, 2.6], streakLifeSec: [15, 35], streakWidthKm: [0.003, 0.0065], streakAlpha: 0.95,
+        streaks: [8, 12], streakKm: [0.13, 0.2], streakFlySec: [1.3, 2.6], streakLifeSec: [15, 35], streakWidthKm: [0.003, 0.0065], streakAlpha: 0.95,
         debris: [14, 20], debrisKm: [0.05, 0.16],
         shockKm: 0.2, shockSec: 0.1
       },
-      'davids-sling': { // удар корпусом: сухой хлопок, мало копоти, длинные струи
+      'davids-sling': { // удар корпусом: сухой хлопок, мало копоти, редкие струи
         altKm: [5, 15, 30],
         rStartKm: [0.085, 0.12, 0.19],
         rEndKm: [0.32, 0.45, 0.64],
@@ -654,11 +654,11 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
         density: [0.85, 0.65, 0.4],
         puffs: [6, 8], sootPuffs: [2, 2], soot: 0.35, stretch: 0.3,
         flashKm: 0.09, flashSec: 0.2,
-        streaks: [5, 8], streakKm: [0.3, 0.8], streakFlySec: [1.2, 2.4], streakLifeSec: [14, 30], streakWidthKm: [0.004, 0.008], streakAlpha: 0.75,
+        streaks: [5, 8], streakKm: [0.23, 0.38], streakFlySec: [1.2, 2.4], streakLifeSec: [14, 30], streakWidthKm: [0.004, 0.008], streakAlpha: 0.75,
         debris: [10, 16], debrisKm: [0.1, 0.3],
         shockKm: 0.32, shockSec: 0.14
       },
-      'arrow-2': { // верхняя атмосфера: широкое разреженное облако без сажи, редкие длинные почти прямые струи
+      'arrow-2': { // верхняя атмосфера: широкое разреженное облако без сажи, редкие короткие струи
         altKm: [8, 28, 45, 60],
         rStartKm: [0.12, 0.3, 0.45, 0.6],
         rEndKm: [0.45, 1.0, 1.5, 2.0], // 45–60 км — размер прежней оболочки «Хец-2»
@@ -666,7 +666,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
         density: [0.8, 0.42, 0.28, 0.2],
         puffs: [6, 8], sootPuffs: [2, 2], soot: 0.1, stretch: 0.35,
         flashKm: 0.32, flashSec: 0.34,
-        streaks: [3, 6], streakKm: [1.0, 2.8], streakFlySec: [1.6, 3], streakLifeSec: [10, 20], streakWidthKm: [0.012, 0.024], streakAlpha: 0.7,
+        streaks: [3, 6], streakKm: [0.7, 1.25], streakFlySec: [1.6, 3], streakLifeSec: [10, 20], streakWidthKm: [0.012, 0.024], streakAlpha: 0.7,
         debris: [8, 12], debrisKm: [0.4, 1.2],
         shockKm: 0.45, shockSec: 0.14
       }
@@ -3656,6 +3656,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
         }`;
       // 2. «Усы»: лента вдоль пройденного пути, дым остаётся в точке выброса, ширится, извивается и тает
       const streakVert = `#define SAG ${cfg.streak.sag.toFixed(3)}
+#define BEND ${cfg.streak.bend.toFixed(3)}
 ${LOG_V}${air}${traj}
         attribute vec4 iA; // направление, дальность
         attribute vec4 iB; // время полёта, β, полуширина, случайное
@@ -3685,10 +3686,12 @@ ${LOG_V}${air}${traj}
           // Завитки: старый дым расползается в стороны от прямой
           float wv = length(c) / max(iB.z, 1e-7);
           vec3 wob = vec3(sin(wv * 0.31 + sd), sin(wv * 0.23 + sd * 1.7), cos(wv * 0.27 + sd * 0.6)) + 0.5 * vec3(cos(wv * 0.83 + sd), sin(wv * 0.71 + sd * 2.1), sin(wv * 0.77 + sd));
-          c += wob * iB.z * 0.75 * (1.0 - exp(-sa / 1.1)) * smoothstep(0.0, 0.15, s);
+          c += wob * iB.z * 1.3 * (1.0 - exp(-sa / 1.1)) * smoothstep(0.0, 0.15, s);
           // Провисание: чем дальше от центра, тем сильнее след оседает вниз дугой
           float reach = length(c) / max(iA.w, 1e-7);
-          if (iC.x < 0.5) { float sg = 2.0 * SAG * reach * (1.0 - exp(-uAge / 1.2)); c.y -= 0.5 * sg * reach * iA.w; tg = normalize(tg) - vec3(0.0, sg, 0.0); }
+          if (iC.x < 0.5) { float sg = 2.0 * SAG * reach * (1.0 - exp(-uAge / 1.2)); c.y -= 0.5 * sg * reach * iA.w; tg = normalize(tg) - vec3(0.0, sg, 0.0);
+            vec3 bd = cross(iA.xyz, vec3(sin(sd), cos(sd * 1.7), sin(sd * 2.3))) * BEND * (1.0 - exp(-uAge / 0.8));
+            c += bd * reach * reach * iA.w; tg += bd * 2.0 * reach; }
           vec3 to = uCamRel - c;
           float dist = max(length(to), 1e-6);
           vec3 side = cross(normalize(tg), to / dist);
@@ -4034,7 +4037,7 @@ ${LOG_V}${air}${traj}
           const src = own ? ic : threat;
           const ok = !!(src && src._solid && src._solid.on) && this._atmoBackDir(src, pos, d);
           const life = 20 + 12 * Math.random();
-          A.iA.setXYZW(i, d.x, d.y, d.z, Math.max(q.r0 * 4.5, P.streakKm[0] * 1.3) * U);
+          A.iA.setXYZW(i, d.x, d.y, d.z, Math.max(q.r0 * 3.2, P.streakKm[0] * 1.3) * U);
           A.iB.setXYZW(i, 1, 1, P.streakWidthKm[1] * 0.9 * U, Math.random());
           A.iC.setXYZW(i, 1, ok ? life : 0, P.streakAlpha * 0.85, 0);
           if (ok) sMax = Math.max(sMax, life);

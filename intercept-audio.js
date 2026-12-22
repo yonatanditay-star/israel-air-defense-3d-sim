@@ -20,6 +20,13 @@
     warpCooldownSec: 0.1,
     jitter: 0.11,            // ±11 % к высоте тона, фильтрам и задержкам
     masterGain: 1.15,
+    // Кино-звук удара в вакууме (только замедленный кинокадр): не ударная волна, а «толчок через корпус»
+    cinematicSpace: {
+      belowDensity: 0.05,   // где воздушный звук практически не слышен
+      airFullKm: 50, airNoneKm: 150, // «остаток воздуха»: 93 км → 0,57, 358 км → 0
+      gain: 0.85, thumpHz: 88, thumpEndHz: 32, thumpSec: [0.45, 0.75], // с: вакуум → 93 км
+      lowpassHz: [1500, 3200], rumbleSec: [0.35, 1.1], rumbleHz: 170, ticks: [7, 11], tickSec: [0.06, 0.9], tickGain: 0.09
+    },
     crackMaxKm: 3.0,
     debrisMaxKm: 2.2,
     echoDelaysSec: [0.14, 0.31, 0.58],
@@ -128,6 +135,7 @@
     // camera — THREE.PerspectiveCamera; scale — действующий темп симуляции
     // instant — замедленный кинокадр перехвата: хлопок сразу в момент удара, без задержки по скорости звука
     update(simDt, camera, kmToUnits, scale, instant = false) {
+      this.instant = instant;
       const c = camera.position, m = camera.matrixWorld.elements;
       const camKm = Math.max(0, c.y / kmToUnits);
       for (let i = 0; i < this.pool.length; i++) {
@@ -161,6 +169,11 @@
       const dens = densityGain(e.altKm, camKm);
       const c = meanSoundKmS(e.altKm, camKm);
       const delay = delayed ? e.ageSimSec : 0;
+      if (dens < CFG.cinematicSpace.belowDensity && this.instant) {
+        this._status(`кинокадр · ${Math.round(e.altKm)} км высоты · глухой толчок`);
+        this.playSpace(e.altKm, pan, e.intensity);
+        return;
+      }
       this._status(`${dist.toFixed(dist < 1 ? 2 : 1)} км · задержка ${delay.toFixed(1)} с · ${Math.round(c * 1000)} м/с${dens < 0.01 ? ' · почти неслышно' : ''}`);
       if (dens < 0.004) return;
       if (scale > CFG.warpCooldownFrom && now - this.lastRealTrigger < CFG.warpCooldownSec) return;
@@ -267,6 +280,61 @@
         }
       }
       v.end = now + bodySec + 1.0;
+      this.voices.push(v);
+    }
+
+    // Удар в вакууме «для кадра»: низкий глухой толчок и тихий шелест осколков, без эха и раската
+    playSpace(altKm, pan = 0, gainMul = 1) {
+      const ctx = this.ctx, C = CFG.cinematicSpace;
+      const now = ctx.currentTime + 0.005;
+      const air = clamp((C.airNoneKm - altKm) / (C.airNoneKm - C.airFullKm), 0, 1);
+      const mix = (a) => a[0] + (a[1] - a[0]) * air;
+      const rnd = (a, b) => a + Math.random() * (b - a);
+      while (this.voices.length >= CFG.voiceLimit) this._drop(this.voices.shift());
+      const v = { nodes: [], sources: [], end: 0 };
+      const node = (n) => { v.nodes.push(n); return n; };
+      const gain = (val) => { const g = node(ctx.createGain()); g.gain.value = val; return g; };
+      const filter = (type, f, q) => { const n = node(ctx.createBiquadFilter()); n.type = type; n.frequency.value = f; if (q) n.Q.value = q; return n; };
+      const env = (g, peak, attack, sec, at = now) => {
+        g.gain.setValueAtTime(0.0001, at);
+        g.gain.linearRampToValueAtTime(peak, at + attack);
+        g.gain.exponentialRampToValueAtTime(0.0001, at + sec);
+      };
+      const source = (buffer) => { const s = ctx.createBufferSource(); s.buffer = buffer; v.sources.push(s); return s; };
+      const master = gain(C.gain * gainMul);
+      const lp = filter('lowpass', mix(C.lowpassHz), 0.5);
+      const panner = node(ctx.createStereoPanner());
+      panner.pan.value = clamp(pan, -1, 1) * 0.6;
+      master.connect(lp).connect(panner).connect(this.comp);
+
+      const sec = mix(C.thumpSec);
+      const osc = ctx.createOscillator();
+      v.sources.push(osc);
+      osc.frequency.setValueAtTime(C.thumpHz * rnd(0.94, 1.06), now);
+      osc.frequency.exponentialRampToValueAtTime(C.thumpEndHz, now + sec * 0.6);
+      const og = gain(0);
+      env(og, 0.95, 0.008, sec);
+      osc.connect(og).connect(master);
+      osc.start(now);
+      osc.stop(now + sec + 0.05);
+
+      const rs = mix(C.rumbleSec);
+      const rumble = source(this.pink);
+      const rg = gain(0);
+      env(rg, 0.3 + 0.35 * air, 0.01, rs);
+      rumble.connect(filter('lowpass', C.rumbleHz)).connect(rg).connect(master);
+      rumble.start(now, Math.random() * 0.5, rs + 0.05);
+
+      const n = Math.round(mix(C.ticks));
+      for (let i = 0; i < n; i++) {
+        const at = now + rnd(C.tickSec[0], C.tickSec[1]);
+        const tick = source(this.white);
+        const g = gain(0);
+        env(g, C.tickGain * rnd(0.4, 1), 0.001, rnd(0.015, 0.04), at);
+        tick.connect(filter('bandpass', rnd(1400, 3200), rnd(2, 5))).connect(g).connect(master);
+        tick.start(at, Math.random() * 0.5, 0.06);
+      }
+      v.end = now + Math.max(sec, rs, C.tickSec[1]) + 0.1;
       this.voices.push(v);
     }
 

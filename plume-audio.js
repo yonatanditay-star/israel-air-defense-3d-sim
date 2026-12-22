@@ -24,7 +24,7 @@
     launchVoices: 4,
     // Камера следит за ракетой (или ближе nearKm к баллистике, «Хецу», «Праще»): мотор слышен сразу, без задержки и Доплера, и в космосе тоже.
     // В разрежённом воздухе остаётся глухой низкий рокот «через корпус» (hullHz), без треска, шипения и свиста.
-    nearKm: 5, followMaxKm: 2, airborneKm: 0.2, // РСЗО и «Тамир» вблизи слышны сразу, только когда камера в воздухе (с земли — по физике)
+    nearKm: 5, followMaxKm: 2, nearFadeKm: 1.5, // РСЗО и «Тамир» без слежения — только по физике задержки
     nearAirFloor: 0.45, hullHz: 320,
     ignitionGain: 0.9,
     echo: [[0.19, 980, 0.15, -0.45], [0.41, 640, 0.105, 0.5], [0.74, 420, 0.07, -0.25]], // с, Гц, доля, панорама
@@ -277,7 +277,7 @@
       tr.cls = CFG.classes[cls] ? cls : 'ballisticMid';
       tr.cx = x; tr.cy = y; tr.cz = z; tr.cp = power;
       tr.followed = followed;
-      tr.near = followed || (!!camPos && (!SMALL[tr.cls] || camPos.y > CFG.airborneKm * kmToUnits) && Math.hypot(x - camPos.x, y - camPos.y, z - camPos.z) < CFG.nearKm * kmToUnits);
+      tr.near = followed || (!!camPos && !SMALL[tr.cls] && Math.hypot(x - camPos.x, y - camPos.y, z - camPos.z) < CFG.nearKm * kmToUnits);
       if (tr.n && this.now - tr.lastT < tr.step) return;
       if (tr.n >= CFG.historySize) { // прореживаем: история от самого старта сохраняется
         let k = 0;
@@ -320,11 +320,24 @@
         if (T >= at) { tr.owner = null; return; } // голос гаснет за ~0,15 с, остаток истории не звучит
       }
       if (!n) return;
-      let found = -1, frac = 0, slope = 1;
       let a = this._arrival(tr, 0, c, kmToUnits, camKm, instant);
       const first = a;
       if (!tr.launched && a <= T) { tr.launched = true; if (!SMALL[tr.cls]) { this._launchFrom(tr, camera, kmToUnits, airK); tr.launchAt = this.ctx.currentTime; } }
-      if (tr.near) { this._hearNear(tr, camera, kmToUnits, airK); return; }
+      if (!tr.near) { this._hearLagged(tr, camera, kmToUnits, camKm, instant, airK, first); return; }
+      if (tr.followed) { this._hearNear(tr, camera, kmToUnits, airK); return; }
+      // без слежения: у края ближней зоны громкость плавно переходит в задержанный звук, без скачка
+      this._hearLagged(tr, camera, kmToUnits, camKm, instant, airK, first);
+      if (!tr.owner) return;
+      const vol = tr.hVol, dist = tr.hDist, alt = tr.hAlt, pan = tr.hPan, dop = tr.hDoppler, pow = tr.hPow;
+      this._hearNear(tr, camera, kmToUnits, airK);
+      tr.hVol *= clamp((CFG.nearKm - tr.hDist) / CFG.nearFadeKm, 0, 1);
+      if (tr.hVol < vol) { tr.hVol = vol; tr.hDist = dist; tr.hAlt = alt; tr.hPan = pan; tr.hDoppler = dop; tr.hPow = pow; tr.hHull = 0; }
+    }
+
+    // Звук с запаздыванием по скорости звука: по истории траектории и текущему положению камеры
+    _hearLagged(tr, camera, kmToUnits, camKm, instant, airK, first) {
+      const c = camera.position, T = this.now, n = tr.n;
+      let found = -1, frac = 0, slope = 1, a = first;
       let anyPending = a > T;
       if (instant) {
         // монотонно: слышна самая свежая дошедшая точка
@@ -333,14 +346,18 @@
           anyPending = true;
         }
       } else {
-        // первое от старта пересечение: у сверхзвуковой ракеты это ветвь, идущая назад к пусковой
+        // у сверхзвуковой ракеты сразу доходят две ветви (за конусом Маха): слышна ближайшая к камере, она громче
+        let bestD = Infinity;
         for (let i = 1; i < n; i++) {
           const b = this._arrival(tr, i, c, kmToUnits, camKm, false);
           if (b > T) anyPending = true;
-          if (found < 0 && (a - T) * (b - T) <= 0 && a !== b) {
-            found = i - 1;
-            frac = (T - a) / (b - a);
-            slope = (b - a) / Math.max(1e-3, tr.t[i] - tr.t[i - 1]);
+          if ((a - T) * (b - T) <= 0 && a !== b) {
+            const f = (T - a) / (b - a);
+            const d = Math.hypot(tr.x[i - 1] + (tr.x[i] - tr.x[i - 1]) * f - c.x, tr.y[i - 1] + (tr.y[i] - tr.y[i - 1]) * f - c.y, tr.z[i - 1] + (tr.z[i] - tr.z[i - 1]) * f - c.z);
+            if (d < bestD) {
+              bestD = d; found = i - 1; frac = f;
+              slope = (b - a) / Math.max(1e-3, tr.t[i] - tr.t[i - 1]);
+            }
           }
           a = b;
         }
@@ -446,12 +463,12 @@
       // «Праща» после бустера: меньше низа и рёва, свист выше
       const sustain = tr.cls === 'davids-sling' && tr.hPow < 0.9 && !coast ? 1 : 0;
       const cut = airCutHz(tr.hDist) * open + CFG.hullHz * hull;
-      to(v.env.gain, tr.hVol, 0.06);
+      to(v.env.gain, tr.hVol, tr.hVol < v.env.gain.value ? 0.25 : 0.12); // спад мягче подъёма
       const B = CFG.bridge, age = now - tr.launchAt;
       const br = tr.launchAt >= 0 && B.gain[tr.cls] ? B.gain[tr.cls] * clamp(age / B.riseSec, 0, 1) * Math.exp(-Math.max(0, age - B.holdSec) / B.tauSec) : 0;
       to(v.bridge.gain, br, 0.15);
-      to(v.airLP.frequency, cut, 0.08);
-      to(v.pan.pan, clamp(tr.hPan, -1, 1), 0.08);
+      to(v.airLP.frequency, cut, 0.15);
+      to(v.pan.pan, clamp(tr.hPan, -1, 1), 0.12);
       to(v.echo.gain, tr.hAlt < CFG.echoMaxAltKm ? k.echo : 0, 0.2);
       to(v.crackG.gain, k.crackle * (1 - coast) * open, 0.05);
       to(v.crackBP.frequency, k.crackHz * tr.hDoppler, 0.1);
@@ -601,7 +618,7 @@
 
     _quiet(v, now) {
       v.bridge.gain.setTargetAtTime(0, now, 0.08);
-      v.env.gain.setTargetAtTime(0, now, 0.08);
+      v.env.gain.setTargetAtTime(0, now, 0.2);
       v.echo.gain.setTargetAtTime(0, now, 0.08);
     }
 

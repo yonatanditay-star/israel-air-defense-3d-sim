@@ -12,7 +12,8 @@
   const KINDS = {
     rocket: { r0: 3.2, r1: 22, seg: 40, gap: 9, puffMaxM: 40, life: [34, 44], alpha: 0.82, rag: 1, small: 1, tail: 1.4, burn: 5 },
     // «Тамир»: лента держится плотной 20–30 с (гаснет с 42% жизни), затем медленно редеет
-    tamir: { r0: 1.6, r1: 10, seg: 30, gap: 8, puffMaxM: 45, life: [48, 60], alpha: 0.8, rag: 0.6, small: 1, tail: 1.9, burn: 0 },
+    // flameSec — видимое пламя двигателя с дымным следом после пуска, с (только картинка: разгон в расчёте не меняется)
+    tamir: { r0: 1.6, r1: 10, seg: 30, gap: 8, puffMaxM: 45, life: [48, 60], alpha: 0.8, rag: 0.6, small: 1, tail: 1.9, burn: 0, flameSec: [20, 30] },
     stunner: { r0: 3, r1: 24, seg: 55, gap: 15, puffMaxM: 70, life: [42, 55], alpha: 0.85, rag: 0.85, small: 0, tail: 2, burn: 0 },
     arrow2: { r0: 4, r1: 34, seg: 80, gap: 24, puffMaxM: 100, life: [48, 60], alpha: 0.88, rag: 0.9, small: 0, tail: 2.3, burn: 0 },
     arrow3: { r0: 4.4, r1: 38, seg: 80, gap: 26, puffMaxM: 100, life: [48, 60], alpha: 0.9, rag: 0.9, small: 0, tail: 2.2, burn: -1 },
@@ -822,7 +823,7 @@
 
     _state(o, kind, isThreat) {
       const K = KINDS[kind];
-      return { o, kind, K, isThreat, life: rnd(...K.life), el: 0, on: false, open: -1, a: null, last: null, gap: 0, seed: Math.random() * 10, ignT: 0, motor: null, ...this._birth(o, isThreat) };
+      return { o, kind, K, isThreat, life: rnd(...K.life), flame: K.flameSec ? rnd(...K.flameSec) : 0, el: 0, on: false, open: -1, a: null, last: null, gap: 0, seed: Math.random() * 10, ignT: 0, motor: null, ...this._birth(o, isThreat) };
     }
     // След начинается у самой трубы, даже если первый кадр после пуска длился секунды
     _birth(o, isThreat) {
@@ -865,7 +866,7 @@
         const soft = p.n ? clamp01((o.elapsedSim - p.from) / 1.5) : 1;
         return { m, k: clamp01(m.o.material.opacity / m.op) * soft * soft, flash: second && !p.n ? Math.exp(-(o.elapsedSim - st.ignT) / 0.22) : 0 };
       }
-      if (!stages) return o.elapsedSim < o.boostSec ? { m: motors[0], k: 1 } : null;
+      if (!stages) return o.elapsedSim < Math.max(o.boostSec, st.flame) ? { m: motors[0], k: 1 } : null;
       const second = !!o.stage1Sep && stages.stage2Plume.visible;
       const plume = second ? stages.stage2Plume : stages.stage1Plume;
       const m = motors.find((x) => x.o.parent === plume);
@@ -924,7 +925,7 @@
       let end = 1;
       if (!st.on && K.burn >= 0) {
         const ended = st.pulses && st.pulses.find((p) => p.to > el - dt && p.to < el);
-        const stop = st.pulses ? (ended ? ended.to : -1) : st.kind === 'rocket' ? K.burn : o.boostSec;
+        const stop = st.pulses ? (ended ? ended.to : -1) : st.kind === 'rocket' ? K.burn : Math.max(o.boostSec, st.flame || 0);
         if (stop > el - dt && stop < el) end = (stop - (el - dt)) / dt;
       }
       if (L < 1e-9) return;

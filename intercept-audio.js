@@ -20,6 +20,16 @@
     warpCooldownSec: 0.1,
     jitter: 0.11,            // ±11 % к высоте тона, фильтрам и задержкам
     masterGain: 1.5,
+    // Готовые записи перехвата (сняты с 0,8 км): single — один хлопок, double — «ба-бум» из того же набора.
+    // Если файл не загрузился, играет процедурный хлопок.
+    sampleMode: 'auto', // 'auto' (double с вероятностью doubleChance) | 'single' | 'double'
+    sampleRefDistKm: 0.8,
+    samples: {
+      'iron-dome':    { single: './audio/iron_dome_single.wav',    double: './audio/iron_dome_double.wav',    doubleChance: 0.72, refGainKm: 1.5, baseGain: 1.15, maxAudibleDistKm: 18 },
+      'davids-sling': { single: './audio/davids_sling_single.wav', double: './audio/davids_sling_double.wav', doubleChance: 0.65, refGainKm: 2.1, baseGain: 1.30, maxAudibleDistKm: 26 },
+      'arrow-2':      { single: './audio/arrow2_single.wav',       double: './audio/arrow2_double.wav',       doubleChance: 0.60, refGainKm: 9.0, baseGain: 1.25, maxAudibleDistKm: 95 },
+      'arrow-3':      null // всегда тишина: вакуум
+    },
     // Кино-звук удара в вакууме (только замедленная съёмка): удар «через корпус», а не взрывная волна
     cinematicSpace: {
       belowDensity: 0.05,   // где воздушный звук практически не слышен
@@ -108,6 +118,16 @@
       this.comp.attack.value = 0.002;
       this.comp.release.value = 0.16;
       this.comp.connect(this.bus);
+      // записи идут почти как есть: только лимитер от перегруза
+      this.sampleLim = ctx.createDynamicsCompressor();
+      this.sampleLim.threshold.value = -3;
+      this.sampleLim.knee.value = 3;
+      this.sampleLim.ratio.value = 20;
+      this.sampleLim.attack.value = 0.002;
+      this.sampleLim.release.value = 0.2;
+      this.sampleLim.connect(this.bus);
+      this.samples = {};
+      this.ready = this._loadSamples();
       this.skyLP = ctx.createBiquadFilter();
       this.skyLP.type = 'lowpass';
       this.skyLP.frequency.value = CFG.pop.reverbLowpassHz;
@@ -235,6 +255,49 @@
       return buf;
     }
 
+    // Один раз при создании движка; ошибка загрузки не мешает игре
+    _loadSamples() {
+      const jobs = [];
+      if (typeof fetch !== 'function') return Promise.resolve();
+      for (const cls of Object.keys(CFG.samples)) {
+        const S = CFG.samples[cls];
+        if (!S) continue;
+        this.samples[cls] = { single: null, double: null };
+        for (const kind of ['single', 'double']) {
+          jobs.push(fetch(S[kind])
+            .then((r) => { if (!r.ok) throw new Error(r.status); return r.arrayBuffer(); })
+            .then((ab) => new Promise((res, rej) => this.ctx.decodeAudioData(ab, res, rej)))
+            .then((buf) => { this.samples[cls][kind] = buf; })
+            .catch((err) => console.warn('Звук перехвата не загружен: ' + S[kind], err)));
+        }
+      }
+      return Promise.all(jobs);
+    }
+
+    _playSample(buf, S, distKm, pan, gainMul, rate) {
+      const ctx = this.ctx, now = ctx.currentTime + 0.005, ref = CFG.sampleRefDistKm;
+      if (distKm >= S.maxAudibleDistKm) return;
+      const edge = clamp((S.maxAudibleDistKm - distKm) / (S.maxAudibleDistKm * 0.15), 0, 1);
+      // громкость и фильтр — относительно дистанции записи: на 0,8 км файл звучит как есть
+      const g = Math.min(1.4, S.baseGain * (1 + ref / S.refGainKm) / (1 + distKm / S.refGainKm)) * edge * gainMul;
+      while (this.voices.length && this.voices[0].end < now) this._drop(this.voices.shift());
+      while (this.voices.length >= CFG.voiceLimit) this._drop(this.voices.shift(), true);
+      const src = ctx.createBufferSource();
+      src.buffer = buf;
+      src.playbackRate.value = rate * (1 + (Math.random() - 0.5) * 0.06);
+      const lp = ctx.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.Q.value = 0.5;
+      lp.frequency.value = Math.min(20000, 20000 * airCutoffHz(Math.max(ref, distKm)) / airCutoffHz(ref));
+      const gain = ctx.createGain();
+      gain.gain.value = g;
+      const panner = ctx.createStereoPanner();
+      panner.pan.value = clamp(pan, -1, 1);
+      src.connect(lp).connect(gain).connect(panner).connect(this.sampleLim);
+      src.start(now);
+      this.voices.push({ sources: [src], nodes: [lp, gain, panner], out: gain, end: now + buf.duration / src.playbackRate.value + 0.1 });
+    }
+
     // Взрыв в мировой точке (позиция в единицах сцены, 1 ед. = 1 / kmToUnits км)
     emit(x, y, z, altKm, cls, intensity) {
       let e = null;
@@ -244,7 +307,7 @@
         for (let i = 1; i < this.pool.length; i++) if (this.pool[i].ageSimSec > e.ageSimSec) e = this.pool[i];
       }
       e.on = true; e.x = x; e.y = y; e.z = z; e.altKm = altKm;
-      e.cls = CFG.classes[cls] ? cls : 'iron-dome';
+      e.cls = cls === 'arrow-3' || CFG.classes[cls] ? cls : 'iron-dome';
       e.intensity = intensity || 1;
       e.radiusKm = 0; e.ageSimSec = 0; e.prevDist = -1;
     }
@@ -291,6 +354,7 @@
       const dens = densityGain(e.altKm, camKm);
       const c = meanSoundKmS(e.altKm, camKm);
       const delay = delayed ? e.ageSimSec : 0;
+      if (e.cls === 'arrow-3') { this._status(`${Math.round(e.altKm)} км высоты · вакуум · тишина`); return; }
       if (dens < CFG.cinematicSpace.belowDensity && e.instant) {
         this._status(`замедление · ${Math.round(e.altKm)} км высоты · глухой толчок`);
         this.playSpace(e.altKm, pan, e.intensity);
@@ -310,6 +374,12 @@
     }
 
     play(distKm, cls, pan = 0, gainMul = 1, rate = 1, double = null) {
+      if (cls === 'arrow-3') return;
+      const S = CFG.samples[cls] || CFG.samples['iron-dome'];
+      const set = this.samples[CFG.samples[cls] ? cls : 'iron-dome'];
+      const two = double !== null ? double : CFG.sampleMode === 'auto' ? Math.random() < S.doubleChance : CFG.sampleMode === 'double';
+      const buf = set && (two ? set.double : set.single);
+      if (buf) { this._playSample(buf, S, distKm, pan, gainMul, rate); return; }
       const ctx = this.ctx, P = CFG.pop;
       const k = CFG.classes[cls] || CFG.classes['iron-dome'];
       const now = ctx.currentTime + 0.005;
@@ -468,14 +538,23 @@
       this.voices.push(v);
     }
 
-    _drop(v) {
+    // fade — мягкое глушение за ~30 мс (очистка, вытеснение голоса) без щелчка
+    _drop(v, fade = false) {
+      if (fade && v.out && v.sources.length) {
+        const now = this.ctx.currentTime;
+        v.out.gain.setTargetAtTime(0, now, 0.008);
+        const last = v.sources[v.sources.length - 1];
+        last.onended = () => { for (const s of v.sources) s.disconnect(); for (const n of v.nodes) n.disconnect(); };
+        for (const s of v.sources) { try { s.stop(now + 0.04); } catch (_) {} }
+        return;
+      }
       for (const s of v.sources) { try { s.stop(); } catch (_) {} s.disconnect(); }
       for (const n of v.nodes) n.disconnect();
     }
 
     clear() {
       for (let i = 0; i < this.pool.length; i++) this.pool[i].on = false;
-      while (this.voices.length) this._drop(this.voices.pop());
+      while (this.voices.length) this._drop(this.voices.pop(), true);
       this.lastRealTrigger = -1;
       this._newSky();
       this._status('');

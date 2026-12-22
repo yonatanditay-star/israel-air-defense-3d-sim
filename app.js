@@ -1151,6 +1151,13 @@
     engine.interceptAudio.play(distKm, mode === 'heavy' ? 'arrow-2' : 'iron-dome', pan, 1, 1, mode === 'double');
   };
 
+  // Проверка записей перехвата: system — 'iron-dome' | 'davids-sling' | 'arrow-2', mode — 'auto' | 'single' | 'double'
+  window.testInterceptWav = (system = 'iron-dome', distKm = 0.8, mode = 'auto', pan = 0) => {
+    if (!engine.soundEnabled || !engine._ensureRocketAudio()) return;
+    const A = engine.interceptAudio;
+    A.ready.then(() => A.play(distKm, system, pan, 1, 1, mode === 'auto' ? null : mode === 'double'));
+  };
+
   // Проверка звуков пуска и двигателя по классам из консоли
   window.testLaunchAndPlume = (classType = 'rocket', distKm = 0.8, pan = 0) => {
     if (!engine.soundEnabled || !engine._ensureRocketAudio()) return;

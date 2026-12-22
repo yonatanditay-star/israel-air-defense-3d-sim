@@ -4943,7 +4943,7 @@ ${LOG_V}${air}${traj}
       if (isMiss) this._playInterceptExplosionSound(pos, isMiss);
       else if (this.soundEnabled && this._ensureRocketAudio()) {
         const sys = ic && ic.system ? ic.system.typeId || ic.system.id : '';
-        const cls = sys === 'davids-sling' ? 'davids-sling' : sys === 'arrow-2' || sys === 'arrow-3' ? 'arrow-2' : 'iron-dome';
+        const cls = sys === 'davids-sling' || sys === 'arrow-2' || sys === 'arrow-3' ? sys : 'iron-dome';
         this.interceptAudio.emit(pos.x, pos.y, pos.z, pos.y / window.KM_TO_UNITS, cls, this.trailerRunning ? 0.38 : 1);
       }
       // Перехват рисует ровно один эффект: атмосферный (ниже exoAltKm) или гало Типа C. Дальше — Тип C и удары о землю

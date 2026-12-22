@@ -59,6 +59,8 @@
     ascentDistKm: 0.09,
     jellyfishDistKm: 16,
     separationDistKm: 0.035,
+    joinStartSimSec: 7, // за столько секунд симуляции до встречи камера начинает переход в ракурс перехвата
+    joinEndSimSec: 0.3, // к этому моменту переход завершён: кинокадр стартует ровно с того же кадра
     cruiseDistKm: 0.08, // ракета видна весь подлёт; с этой же точки снимается перехват, затем только отъезд
     camLambda: 1.6, // 1/с: плавность дистанции/углов
     warpLambda: 2, // 1/с: плавность темпа
@@ -3304,8 +3306,9 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
         dl.scale = 0.32;
         dl.scale0 = Math.max(D0.minTimeScale, Math.min(D0.maxTimeScale, (h.p.shellLife * D0.growthFrac) / Math.max(1, D0.sceneRealSec - D0.exitSec)));
         dl.center.copy(pos);
-        // Чуть сверху и наискось — за гало виден голубой лимб, а не только чёрный космос
-        this.slowMoPitch = 0.14;
+        // Чуть сверху и наискось — за гало виден голубой лимб, а не только чёрный космос.
+        // В «Power» ракурс перехвата не меняется: после удара только отъезд
+        if (!this.powerRunning) this.slowMoPitch = 0.14;
       }
 
       // Обломки: часть конусом по импульсу, остальные почти сферически; без торможения
@@ -9201,8 +9204,26 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
         if (!th.alive) P.phase = 'INTERCEPT_SLOWMO_FINALE';
       } else if (P.phase === 'INTERCEPT_CRUISE_WARP') {
         warp = C.warpIntercept;
-        aimDist.call(this, kc, C.cruiseDistKm);
-        aimYaw.call(this, kc, rearYaw, 0.14);
+        // Последние секунды подлёта камера плавно переходит в штатный ракурс замедленного перехвата
+        // (сбоку от линии сближения, та же дистанция и взгляд на середину пары) — кинокадр начинается без склейки
+        let w = 0;
+        if (ic && th.currentPos && Number.isFinite(remainIc)) {
+          const g = Math.max(0, Math.min(1, 1 - (remainIc - C.joinEndSimSec) / (C.joinStartSimSec - C.joinEndSimSec)));
+          w = g * g * (3 - 2 * g);
+        }
+        P.joinW = w;
+        if (w > 0) {
+          const sideYaw = Math.atan2(th.currentPos.x - ic.pos.x, th.currentPos.z - ic.pos.z) + Math.PI * 0.5;
+          let dY = ((sideYaw - rearYaw + Math.PI) % (Math.PI * 2)) - Math.PI;
+          if (dY < -Math.PI) dY += Math.PI * 2;
+          const sidePitch = alt > 25 ? -0.035 : -0.075;
+          const kj = kc + (1 - kc) * w * w;
+          aimDist.call(this, kj, C.cruiseDistKm + (0.024 / U - C.cruiseDistKm) * w);
+          aimYaw.call(this, kj, rearYaw + dY * w, 0.14 + (sidePitch - 0.14) * w);
+        } else {
+          aimDist.call(this, kc, C.cruiseDistKm);
+          aimYaw.call(this, kc, rearYaw, 0.14);
+        }
         if (this.savedCamBeforeSlowMo || !th.alive) {
           P.phase = 'INTERCEPT_SLOWMO_FINALE';
           P.phaseReal = 0;
@@ -14187,13 +14208,16 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
         focusedPos = focusedPos.clone().addScaledVector(g.off, 1 - k * k * (3 - 2 * k));
         if (k >= 1) this._followGlide = null;
       }
-      // «Power»: перехват снимается с того же ракурса, что и подлёт — ни смены угла, ни скачка дистанции.
-      // До удара взгляд остаётся на цели, после — только отъезд назад (_stepExoDolly)
+      // «Power»: перехват снимается штатным ракурсом замедленного перехвата; подлёт заранее сведён к нему,
+      // после удара — только отъезд назад (_stepExoDolly)
+      // В «Power» взгляд до самого удара держится на боеголовке: перехватчик входит в кадр сбоку и бьёт в центр.
+      // Угол и дистанция — штатного кинокадра, к ним подлёт сведён заранее
       if (this.powerRunning && cinematicActive && cinematicMid) {
-        cinematicYaw = null;
-        cinematicDist = null;
         const pth = this._power.th;
-        if (pth.alive && pth.currentPos) cinematicMid = pth.currentPos;
+        if (pth.alive && pth.currentPos) {
+          cinematicMid = pth.currentPos;
+          this.slowMoFocusPos.copy(pth.currentPos);
+        }
       }
       const activeCamFocus = cinematicMid || focusedPos;
       if (activeCamFocus) {

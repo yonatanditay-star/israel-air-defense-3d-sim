@@ -25,7 +25,8 @@
     // 'iron-dome' заморожен по просьбе пользователя: не менять.
     classes: {
       'iron-dome':      { gain: 1.0,  maxDist: 40, crackle: 1.0,  crackHz: 2300, roar: 0.6,  roarHz: 470, roarQ: 1.05, sub: 0.45, subHz: 190, sizzle: 0.6,  sizzleHz: 1600, whistle: 0,    whistleHz: 1500, whistleQ: 3,   wob: 0,   rate: 1.08, turb: 0.34, echo: 1 },
-      'rocket':         { gain: 1.6,  maxDist: 25, crackle: 0.12, crackHz: 2000, roar: 0.6,  roarHz: 720, roarQ: 1.1,  sub: 0.22, subHz: 170, sizzle: 0.75, sizzleHz: 2100, whistle: 2.6,  whistleHz: 1750, whistleQ: 4.2, wob: 260, rate: 1.0,  turb: 0.22, echo: 0.8 },
+      // РСЗО снова звучит как до разведения по классам: эта ракета и «Тамир» вместе и есть звук сцены «Купола»
+      'rocket':         { gain: 1.0,  maxDist: 40, crackle: 0.9,  crackHz: 1900, roar: 0.62, roarHz: 390, roarQ: 1.0,  sub: 0.55, subHz: 185, sizzle: 0.45, sizzleHz: 1600, whistle: 0,    whistleHz: 1500, whistleQ: 3,   wob: 0,   rate: 0.98, turb: 0.34, echo: 1 },
       'ballisticMid':   { gain: 1.95, maxDist: 70, crackle: 0.24, crackHz: 720,  roar: 1.1,  roarHz: 220, roarQ: 0.75, sub: 1.18, subHz: 158, sizzle: 0.18, sizzleHz: 1500, whistle: 0,    whistleHz: 900,  whistleQ: 3,   wob: 0,   rate: 0.72, turb: 0.55, echo: 1.2 },
       'ballisticSpace': { gain: 2.1,  maxDist: 80, crackle: 0.2,  crackHz: 580,  roar: 1.18, roarHz: 170, roarQ: 0.75, sub: 1.35, subHz: 137, sizzle: 0.13, sizzleHz: 1500, whistle: 0,    whistleHz: 900,  whistleQ: 3,   wob: 0,   rate: 0.64, turb: 0.62, echo: 1.45 },
       'arrow-2':        { gain: 1.6,  maxDist: 65, crackle: 0.45, crackHz: 1300, roar: 0.98, roarHz: 330, roarQ: 0.85, sub: 0.98, subHz: 160, sizzle: 0.36, sizzleHz: 1700, whistle: 0.35, whistleHz: 780,  whistleQ: 3,   wob: 90,  rate: 0.86, turb: 0.42, echo: 1.1 },
@@ -38,13 +39,14 @@
   // crack — сухой хлопок [уровень, Гц, с]; sweep — свистящий срыв воздуха [уровень, Гц0, Гц1, Гц2, с, Q];
   // sub — саб-бас [уровень, Гц0, Гц1, с]; blast — газовый удар о землю [уровень, Гц0, Гц1, нарастание с, с]
   const LAUNCH = {
-    'rocket':         { gain: 1.8,  maxDist: 20, crack: [0.55, 1900, 0.07], sweep: [2.8, 900, 2600, 1400, 0.34, 3.5] },
     'ballisticMid':   { gain: 3.4,  maxDist: 70, loud: true, sub: [1.0, 90, 23, 2.0], blast: [1.3, 620, 200, 0.14, 2.6], crack: [0.45, 700, 0.18], echo: 1 },
     'ballisticSpace': { gain: 3.8,  maxDist: 80, loud: true, sub: [1.15, 68, 21, 2.4], blast: [1.45, 520, 180, 0.18, 3.0], crack: [0.4, 560, 0.2], echo: 1.3 },
     'arrow-2':        { gain: 1.55, maxDist: 65, crack: [0.9, 135, 0.16], sub: [0.8, 110, 34, 0.7], blast: [1.0, 260, 1200, 0.34, 0.75], echo: 1 },
     'arrow-3':        { gain: 1.55, maxDist: 65, crack: [0.75, 115, 0.18], sub: [1.05, 92, 27, 0.9], blast: [1.0, 220, 950, 0.4, 0.8], echo: 1 },
     'davids-sling':   { gain: 1.5,  maxDist: 45, crack: [1.0, 1150, 0.18], sweep: [1.9, 1100, 2100, 2000, 0.45, 2.8] }
   };
+
+  const SMALL = { 'iron-dome': true, 'rocket': true }; // малые ракеты: пуск — прежний удар зажигания внутри шлейфа
 
   const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
   const airCutHz = (d) => clamp(11500 / (1 + Math.pow(d / 0.45, 1.25)), 260, 11500);
@@ -293,7 +295,7 @@
       let found = -1, frac = 0, slope = 1;
       let a = this._arrival(tr, 0, c, kmToUnits, camKm, instant);
       const first = a;
-      if (!tr.launched && a <= T) { tr.launched = true; if (tr.cls !== 'iron-dome') this._launchFrom(tr, camera, kmToUnits, airK); }
+      if (!tr.launched && a <= T) { tr.launched = true; if (!SMALL[tr.cls]) this._launchFrom(tr, camera, kmToUnits, airK); }
       let anyPending = a > T;
       if (instant) {
         // монотонно: слышна самая свежая дошедшая точка
@@ -340,7 +342,7 @@
       tr.hPow = tr.p[found];
       const air = airK(tr.hAlt);
       tr.hVol = (k.gain * tr.hPow * air) / (1 + dist * CFG.distK);
-      if (!tr.igniteDone && tr.cls === 'iron-dome') {
+      if (!tr.igniteDone && SMALL[tr.cls]) {
         if (te - tr.t[0] < 0.5) tr.ignite = 1;
         tr.igniteDone = true;
       }
@@ -512,8 +514,8 @@
       this.loudOut.gain.setValueAtTime(0.74, now);
       let v = this.voices.find((q) => !q.track);
       if (!v) v = this.voices[0];
-      const tr = { cls, hVol: k.gain / (1 + distKm * CFG.distK), hDist: distKm, hPan: pan, hDoppler: 1, hAlt: 0, hPow: 1, boom: 0, ignite: cls === 'iron-dome' ? 1 : 0 };
-      if (cls !== 'iron-dome') this.playLaunch(cls, distKm, pan, 1);
+      const tr = { cls, hVol: k.gain / (1 + distKm * CFG.distK), hDist: distKm, hPan: pan, hDoppler: 1, hAlt: 0, hPow: 1, boom: 0, ignite: SMALL[cls] ? 1 : 0 };
+      if (!SMALL[cls]) this.playLaunch(cls, distKm, pan, 1);
       v.track = tr; this._drive(v, now); v.track = null;
       v.env.gain.setTargetAtTime(0, now + 4.5, 0.25);
       v.echo.gain.setTargetAtTime(0, now + 4.5, 0.25);

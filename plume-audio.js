@@ -18,6 +18,9 @@
     turbDepth: 0.34,
     boomGain: 1.1,
     launchVoices: 4,
+    // Камера следит за ракетой (или ближе nearKm к баллистике, «Хецу», «Праще»): мотор слышен сразу, без задержки и Доплера, и в космосе тоже.
+    // В разрежённом воздухе остаётся глухой низкий рокот «через корпус» (hullHz), без треска, шипения и свиста.
+    nearKm: 5, followMaxKm: 2, nearAirFloor: 0.45, hullHz: 320,
     ignitionGain: 0.9,
     echo: [[0.19, 980, 0.15, -0.45], [0.41, 640, 0.105, 0.5], [0.74, 420, 0.07, -0.25]], // с, Гц, доля, панорама
     echoMaxAltKm: 3,
@@ -238,7 +241,7 @@
     }
 
     // Живая ракета в этом кадре: позиция в единицах сцены, power 0…1 — тяга
-    feed(owner, x, y, z, cls, power) {
+    feed(owner, x, y, z, cls, power, followed = false, camPos = null, kmToUnits = 1) {
       let tr = null, free = null, oldest = null;
       for (let i = 0; i < this.tracks.length; i++) {
         const q = this.tracks[i];
@@ -252,6 +255,9 @@
       }
       tr.seen = this.frame;
       tr.cls = CFG.classes[cls] ? cls : 'ballisticMid';
+      tr.cx = x; tr.cy = y; tr.cz = z; tr.cp = power;
+      tr.followed = followed;
+      tr.near = followed || (!SMALL[tr.cls] && !!camPos && Math.hypot(x - camPos.x, y - camPos.y, z - camPos.z) < CFG.nearKm * kmToUnits);
       if (tr.n && this.now - tr.lastT < tr.step) return;
       if (tr.n >= CFG.historySize) { // прореживаем: история от самого старта сохраняется
         let k = 0;
@@ -283,6 +289,8 @@
     _hear(tr, camera, kmToUnits, camKm, instant, airK) {
       tr.hVol = 0; tr.boom = 0; tr.ignite = 0;
       const c = camera.position, T = this.now, n = tr.n;
+      tr.hHull = 0;
+      if (tr.near && !tr.dead && tr.seen !== this.frame) { tr.owner = null; return; } // ступень отделилась или ракета исчезла без взрыва
       if (tr.dead) {
         let at = tr.deadT;
         if (!instant) {
@@ -296,6 +304,7 @@
       let a = this._arrival(tr, 0, c, kmToUnits, camKm, instant);
       const first = a;
       if (!tr.launched && a <= T) { tr.launched = true; if (!SMALL[tr.cls]) this._launchFrom(tr, camera, kmToUnits, airK); }
+      if (tr.near) { this._hearNear(tr, camera, kmToUnits, airK); return; }
       let anyPending = a > T;
       if (instant) {
         // монотонно: слышна самая свежая дошедшая точка
@@ -348,6 +357,27 @@
       }
     }
 
+    _hearNear(tr, camera, kmToUnits, airK) {
+      const c = camera.position, k = CFG.classes[tr.cls], m = camera.matrixWorld.elements;
+      const dx = tr.cx - c.x, dy = tr.cy - c.y, dz = tr.cz - c.z;
+      const du = Math.sqrt(dx * dx + dy * dy + dz * dz);
+      let dist = du / kmToUnits;
+      if (tr.followed) dist = Math.min(dist, CFG.followMaxKm);
+      tr.heard = true;
+      tr.hDist = dist;
+      tr.hAlt = Math.max(0, tr.cy / kmToUnits);
+      tr.hPan = du > 1e-9 ? (dx * m[0] + dy * m[1] + dz * m[2]) / du : 0;
+      tr.hDoppler = 1;
+      const air = airK(tr.hAlt);
+      tr.hHull = 1 - clamp(air / 0.6, 0, 1);
+      tr.hPow = Math.max(tr.cp, 0.4);
+      tr.hVol = (k.gain * tr.hPow * Math.max(air, CFG.nearAirFloor)) / (1 + dist * CFG.distK);
+      if (!tr.igniteDone && SMALL[tr.cls]) {
+        if (this.now - tr.t[0] < 0.5) tr.ignite = 1;
+        tr.igniteDone = true;
+      }
+    }
+
     // airK(altKm) — ослабление по разрежённости воздуха (0 в вакууме)
     end(simDt, camera, kmToUnits, instant, airK) {
       const now = this.ctx.currentTime;
@@ -376,35 +406,44 @@
         if (!best) break;
         v.track = best; best.voice = i;
       }
+      for (let k = 0; k < this.tracks.length; k++) {
+        const tr = this.tracks[k];
+        if (!tr.owner || !tr.followed || tr.voice >= 0 || tr.hVol <= 0.002) continue;
+        let q = 0;
+        for (let i = 1; i < this.voices.length; i++) if (this.voices[i].track.hVol < this.voices[q].track.hVol) q = i;
+        this.voices[q].track.voice = -1;
+        this.voices[q].track = tr; tr.voice = q;
+      }
       for (let i = 0; i < this.voices.length; i++) if (this.voices[i].track) this._drive(this.voices[i], now);
     }
 
     _drive(v, now) {
       const tr = v.track, k = CFG.classes[tr.cls];
       const to = (p, x, t) => p.setTargetAtTime(x, now, t);
+      const hull = tr.hHull || 0, open = 1 - hull;
       const coast = tr.hPow < 0.3 ? 1 : 0; // двигатель погас — остаётся свист воздуха
       const r = k.rate * tr.hDoppler;
       // «Праща» после бустера: меньше низа и рёва, свист выше
       const sustain = tr.cls === 'davids-sling' && tr.hPow < 0.9 && !coast ? 1 : 0;
-      const cut = airCutHz(tr.hDist);
+      const cut = airCutHz(tr.hDist) * open + CFG.hullHz * hull;
       to(v.env.gain, tr.hVol, 0.06);
       to(v.airLP.frequency, cut, 0.08);
       to(v.pan.pan, clamp(tr.hPan, -1, 1), 0.08);
       to(v.echo.gain, tr.hAlt < CFG.echoMaxAltKm ? k.echo : 0, 0.2);
-      to(v.crackG.gain, k.crackle * (1 - coast), 0.05);
+      to(v.crackG.gain, k.crackle * (1 - coast) * open, 0.05);
       to(v.crackBP.frequency, k.crackHz * tr.hDoppler, 0.1);
       to(v.crackSrc.playbackRate, r, 0.1);
       to(v.roarG.gain, k.roar * (1 - 0.6 * coast) * (1 - 0.2 * sustain), 0.05);
       to(v.roarBP.frequency, k.roarHz * tr.hDoppler * (coast ? 2.2 : 1), 0.1);
       to(v.roarBP.Q, coast ? 3 : k.roarQ, 0.2);
       to(v.roarSrc.playbackRate, r, 0.1);
-      to(v.subG.gain, k.sub * (1 - coast) * (1 - 0.3 * sustain), 0.05);
+      to(v.subG.gain, k.sub * (1 - coast) * (1 - 0.3 * sustain) * (1 + 0.6 * hull), 0.05);
       to(v.subLP.frequency, k.subHz, 0.1);
       to(v.subSrc.playbackRate, 0.9 * r, 0.1);
-      to(v.sizzleG.gain, k.sizzle * clamp(1.35 / (1 + tr.hDist), 0.15, 1), 0.05);
+      to(v.sizzleG.gain, k.sizzle * clamp(1.35 / (1 + tr.hDist), 0.15, 1) * open, 0.05);
       to(v.sizzleSrc.playbackRate, 1.18 * r, 0.1);
       to(v.sizzleHP.frequency, k.sizzleHz, 0.1);
-      to(v.whistleG.gain, k.whistle * (1 - coast), 0.05);
+      to(v.whistleG.gain, k.whistle * (1 - coast) * open, 0.05);
       to(v.whistleBP.frequency, k.whistleHz * tr.hDoppler * (sustain ? 1.15 : 1), 0.1);
       to(v.whistleBP.Q, k.whistleQ, 0.2);
       to(v.wob.gain, k.wob, 0.2);

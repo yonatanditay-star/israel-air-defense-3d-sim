@@ -9668,7 +9668,7 @@ ${LOG_V}${air}${traj}
           if (!t.alive || t.stageSeparated || !t.currentPos || (m !== 'ballistic' && m !== 'ghadr' && m !== 'rocket')) continue;
           const p = t.currentPos;
           const power = m === 'rocket' && t.elapsedSim >= 3.5 ? Math.max(0.2, 1 - (t.elapsedSim - 3.5) / 1.5) : 1;
-          A.feed(t, p.x, p.y, p.z, m === 'rocket' ? 'rocket' : m === 'ghadr' ? 'ballisticMid' : 'ballisticSpace', power);
+          A.feed(t, p.x, p.y, p.z, m === 'rocket' ? 'rocket' : m === 'ghadr' ? 'ballisticMid' : 'ballisticSpace', power, t.id === this.focusedThreatId, this.camera.position, window.KM_TO_UNITS);
         }
         for (let i = 0; i < this.interceptors.length; i++) {
           const ic = this.interceptors[i];
@@ -9676,7 +9676,7 @@ ${LOG_V}${air}${traj}
           const sid = ic.system.typeId || ic.system.id;
           if (sid !== 'arrow-3' && sid !== 'arrow-2' && sid !== 'davids-sling' && sid !== 'iron-dome') continue;
           const power = sid === 'arrow-3' && ic.stage2Sep ? 0.08 : sid === 'arrow-2' && ic.stage1Sep ? 0.6 : sid === 'davids-sling' && ic.stage1Sep ? 0.8 : 1;
-          A.feed(ic, ic.pos.x, ic.pos.y, ic.pos.z, sid, power);
+          A.feed(ic, ic.pos.x, ic.pos.y, ic.pos.z, sid, power, ic.id === this.focusedThreatId, this.camera.position, window.KM_TO_UNITS);
         }
       }
       const slow = !!this.powerRunning || (scale > 0 && scale < 0.99);

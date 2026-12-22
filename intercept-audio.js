@@ -13,9 +13,9 @@
     airCutRefKm: 0.55,
     airCutPow: 1.35,
     groundTempK: 295,
-    voiceLimit: 7,
+    voiceLimit: 16,
     poolSize: 56,
-    cameraJumpKm: 0.6,       // скачок камеры (склейка) — прошедший фронт гасится
+    cameraJumpKm: 8,         // только настоящая склейка гасит прошедший фронт, не облёт камерой
     warpCooldownFrom: 6,
     warpCooldownSec: 0.1,
     jitter: 0.11,            // ±11 % к высоте тона, фильтрам и задержкам
@@ -26,9 +26,9 @@
     sampleRefDistKm: 0.8,
     // Громкость записей: sampleBoost — разгон в мягкий ограничитель (пики не клипуют); sampleDensPow — насколько
     // разрежённость воздуха приглушает запись (1 — как в физике, меньше — мягче)
-    sampleBoost: 2.0, sampleOut: 0.86, sampleDensPow: 0.3,
+    sampleBoost: 2.0, sampleOut: 0.78, sampleDensPow: 0.3,
     samples: {
-      'iron-dome':    { single: './audio/iron_dome_single.wav',    double: './audio/iron_dome_double.wav',    doubleChance: 0.72, refGainKm: 1.5, baseGain: 1.15, maxAudibleDistKm: 18 },
+      'iron-dome':    { single: './audio/iron_dome_single.wav',    double: './audio/iron_dome_double.wav',    doubleChance: 0.72, refGainKm: 2.2, baseGain: 1.15, boost: 4.5, maxAudibleDistKm: 35 },
       'davids-sling': { single: './audio/davids_sling_single.wav', double: './audio/davids_sling_double.wav', doubleChance: 0.65, refGainKm: 2.1, baseGain: 1.30, maxAudibleDistKm: 26 },
       'arrow-2':      { single: './audio/arrow2_single.wav',       double: './audio/arrow2_double.wav',       doubleChance: 0.60, refGainKm: 9.0, baseGain: 1.25, maxAudibleDistKm: 95 },
       'arrow-3':      null // всегда тишина: вакуум
@@ -283,7 +283,7 @@
       if (distKm >= S.maxAudibleDistKm) return;
       const edge = clamp((S.maxAudibleDistKm - distKm) / (S.maxAudibleDistKm * 0.15), 0, 1);
       // громкость и фильтр — относительно дистанции записи: на 0,8 км файл звучит как есть
-      const g = CFG.sampleBoost * Math.min(1.4, S.baseGain * (1 + ref / S.refGainKm) / (1 + distKm / S.refGainKm)) * edge * Math.pow(gainMul, CFG.sampleDensPow);
+      const g = (S.boost || CFG.sampleBoost) * Math.min(1.4, S.baseGain * (1 + ref / S.refGainKm) / (1 + distKm / S.refGainKm)) * edge * Math.pow(gainMul, CFG.sampleDensPow);
       while (this.voices.length && this.voices[0].end < now) this._drop(this.voices.shift());
       while (this.voices.length >= CFG.voiceLimit) this._drop(this.voices.shift(), true);
       const src = ctx.createBufferSource();
@@ -368,6 +368,7 @@
       if (dens < 0.004) return;
       if (scale > CFG.warpCooldownFrom && now - this.lastRealTrigger < CFG.warpCooldownSec) return;
       this.lastRealTrigger = now;
+      if (this.onArrive) this.onArrive(dist);
       const rate = scale >= 0.1 && scale <= 0.5 ? 0.78 + 0.22 * ((scale - 0.1) / 0.4) : 1;
       this.play(dist, e.cls, pan, dens * e.intensity, rate);
     }

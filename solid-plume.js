@@ -13,7 +13,7 @@
     rocket: { r0: 3.2, r1: 40, seg: 40, gap: 9, puffMaxM: 40, life: [34, 44], alpha: 0.82, rag: 1, small: 1, tail: 1.4, burn: 5 },
     // «Тамир»: лента держится плотной 20–30 с (гаснет с 42% жизни), затем медленно редеет
     // flameSec — видимое пламя двигателя с дымным следом после пуска, с (только картинка: разгон в расчёте не меняется)
-    tamir: { r0: 1.6, r1: 20, seg: 30, gap: 8, puffMaxM: 45, life: [48, 60], alpha: 0.8, rag: 0.6, small: 1, tail: 1.9, burn: 0, flameSec: [20, 30] },
+    tamir: { r0: 1.3, r1: 16, seg: 30, gap: 8, puffMaxM: 45, life: [48, 60], alpha: 0.8, rag: 0.6, small: 1, tail: 1.9, burn: 0, flameSec: [20, 30], foot: 0.3 },
     stunner: { r0: 3, r1: 24, seg: 55, gap: 15, puffMaxM: 70, long: 1, life: [75, 95], alpha: 0.85, rag: 0.85, small: 0, tail: 2, burn: 0 },
     arrow2: { r0: 4, r1: 34, seg: 80, gap: 24, puffMaxM: 100, life: [48, 60], alpha: 0.88, rag: 0.9, small: 0, tail: 2.3, burn: 0 },
     arrow3: { r0: 4.4, r1: 38, seg: 80, gap: 26, puffMaxM: 100, life: [48, 60], alpha: 0.9, rag: 0.9, small: 0, tail: 2.2, burn: -1 },
@@ -23,6 +23,7 @@
   };
   // Ромбы видны только в плотном воздухе: с 3 км слабеют, к 12 км их нет
   const diamonds = (y) => 1 - clamp01((y / 0.25 - 3) / 9);
+  window.SOLID_PLUME_KINDS = KINDS; // сценарий Power 4 временно меняет вид следа
   const SYS = { 'iron-dome': 'tamir', 'davids-sling': 'stunner', 'arrow-2': 'arrow2', 'arrow-3': 'arrow3' };
 
   // Общий ветер для дыма следов, стартовых клубов и облака перехвата (м/с; растёт с высотой до 14 км)
@@ -86,6 +87,16 @@
       return mix(c, hazeAirColor(vRay, uHazeSunDir), vHaze);
     }
     vec3 smokeColor(vec3 n, float tex, float glow, float dust) { return smokeColorS(n, tex, glow, dust, 0.0); }`;
+
+  // Когда «Тамир» проходит d метров от трубы (замер полёта: 9 м за 0,25 с, 84 м за 0,81 с): дым выше ракеты раньше неё не появляется
+  const TAMIR_UP = [[0, 0], [2, 0.08], [9, 0.25], [24, 0.45], [51, 0.65], [84, 0.81]];
+  const tamirUpSec = (d) => {
+    for (let i = 1; i < TAMIR_UP.length; i++) {
+      const a = TAMIR_UP[i - 1], b = TAMIR_UP[i];
+      if (d <= b[0]) return a[1] + ((b[1] - a[1]) * Math.max(0, d - a[0])) / (b[0] - a[0]);
+    }
+    return 0.81 + (d - 84) / 220;
+  };
 
   class SolidPlumeManager {
     constructor(engine, haze) {
@@ -219,8 +230,9 @@
         uniform vec4 uTrA, uTrB; uniform float uTrC;
         float longLife(float y) { return mix(uTrA.x, 1.0, smoothstep(uTrA.y, uTrA.z, y * 4.0)); }
         varying vec2 vOld;       // долгий шлейф: возраст в долях срока, 1 — это он
-        varying vec3 vSide, vView; varying vec4 vS; varying float vA, vRag;
+        varying vec3 vSide, vView; varying vec4 vS; varying float vA, vRag, vSd;
         void main() {
+          vSd = iK.z;
           vec4 P = mix(iA, iB, position.x);
           vec4 T = mix(iTA, iTB, position.x);
           float lng = step(400.0, iP.w), code = mod(iP.w, 400.0), q = mix(iK.x, iK.y, position.x);
@@ -249,10 +261,13 @@
           float r = mix(iP.x, iP.y, 1.0 - exp(-max(age, 0.0) / mix(5.0, uTrB.w, lng))) * mix(1.0, (0.6 + 0.4 * q) * (1.0 + uTrB.y * t), lng) * (1.0 + 0.9 * liquid * (1.0 - smoothstep(0.1, 1.6, km))) * (1.0 + mix(1.4, 4.5, liquid) * smoothstep(16.0, mix(45.0, 70.0, liquid), km)) * (1.0 + 0.4 * t * (1.0 - lng)) * ${M};
           r *= mix(0.22, 1.0, 1.0 - exp(-(behind + age * 12.0) / (iP.x * 7.0)));
           vec3 side = cross(normalize(T.xyz), to / dist);
-          side /= max(length(side), 1e-4);
+          float across = length(side); // синус угла между следом и взглядом
+          side /= max(across, 1e-4);
           float px = uPx / max(dist, 1e-6);
           float w = max(r, 0.75 / px);
           a *= pow(r / w, 0.5) * airFade(c);
+          // Где «Тамир» летит вдоль взгляда, лента складывается в острые «перья»: там её сменяют круглые клубы (_bendPuffs)
+          if (vSd > 0.5) a *= smoothstep(0.16, 0.45, across);
           vS = vec4(T.w, position.y, max(iP.y, 4.0), exp(-max(age, 0.0) / 0.11));
           vSide = side * position.y; vView = to / dist;
           vA = a; vRag = fract(iP.w) * smoothstep(0.7, 3.0, r * px);
@@ -269,12 +284,21 @@
         ${FRAG}
         uniform vec4 uTrB;
         varying vec2 vOld;
-        varying vec3 vSide, vView; varying vec4 vS; varying float vA, vRag;
+        varying vec3 vSide, vView; varying vec4 vS; varying float vA, vRag, vSd;
         void main() {
           #include <logdepthbuf_fragment>
           float v = vS.y;
           vec2 q = vec2(vS.x / (vS.z * 4.6), v * 0.2);
           float n = texture2D(uNoise, q).r * 0.55 + texture2D(uNoise, q * 3.1 + 0.37).r * 0.45;
+          if (vSd > 0.5) {
+            // «Тамир»: клубы трёх размеров (~130, 45 и 17 м), одинаковые вдоль и поперёк — без смазанных полос.
+            // Масштабы и сдвиги не кратны друг другу, поэтому рисунок не повторяется «бусинами»
+            vec2 m = vec2(vS.x, v * vS.z);
+            float n1 = texture2D(uNoise, m / 520.0 + vec2(vSd * 0.37, vSd * 0.71 + vS.x / 4300.0)).r;
+            float n2 = texture2D(uNoise, vec2(m.x * 0.94 - m.y * 0.34, m.x * 0.34 + m.y * 0.94) / 183.0 + vSd * 1.3 + 0.12 * n1).r;
+            float n3 = texture2D(uNoise, vec2(m.x * 0.82 + m.y * 0.57, m.y * 0.82 - m.x * 0.57) / 69.0 + vSd * 2.1 + 0.1 * n2).r;
+            n = clamp((n1 * 0.36 + n2 * 0.38 + n3 * 0.26 - 0.5) * 1.3 + 0.5, 0.0, 1.0);
+          }
           // Рваный только край: шум сдвигает кромку не дальше 40% полуширины, сердцевина остаётся сплошной —
           // раньше шум (×1,05) пробивал ленту насквозь и она распадалась на комки с просветами
           float rag = vRag * (1.0 + 0.15 * vOld.x);
@@ -664,7 +688,7 @@
       this._put(this.rib, i, 'iTA', a.dx, a.dy, a.dz, a.s);
       this._put(this.rib, i, 'iTB', b.dx, b.dy, b.dz, b.s);
       this._put(this.rib, i, 'iP', K.r0, K.r1, st.life * (K.small ? -1 : 1), Math.round(K.alpha * 100) + (K.liquid ? 200 : 0) + (K.long && this.long ? 400 : 0) + K.rag * 0.95);
-      this._put(this.rib, i, 'iK', a.q, b.q, 0, 0);
+      this._put(this.rib, i, 'iK', a.q, b.q, st.kind === 'tamir' ? 1 + st.seed : 0, 0);
       const w = st.unit;
       this._put(this.rib, i, 'iU', w ? w.x : 0, w ? w.y : 0, w ? w.z : 0, w ? w.r : 0);
       this.lastDeath = Math.max(this.lastDeath, b.t + st.life);
@@ -774,7 +798,8 @@
         const f = fan(0.8);
         v.set(f.x, 0.1, f.z).multiplyScalar(w * 0.6);
         const lj = rr(T.smokeLifeSec);
-        this._puff(p, v, now + k * 0.08, lj, w * 0.35, w, J.alpha, 4 | (Math.random() < P.dustShare ? 1 : 0), R, G, plat(lj));
+        const jd = P.engulf.dome ? 2 : 1; // у «Тамира» струя у земли шире и мягче: не яркий шарик
+        this._puff(p, v, now + k * 0.08, lj, w * 0.35 * jd, w * jd, J.alpha / jd, 4 | (Math.random() < P.dustShare ? 1 : 0), R, G, plat(lj));
         // Хвост струи у земли — плоское пятно на грунте
         const ld = rr(T.dustLifeSec);
         if (k > 0.5 && s > down) this._puff(p, v, now + k * 0.08, ld, w * 0.6, w * 1.6, Math.max(J.alpha, 0.85), 16 | 4 | (Math.random() < P.dustShare ? 1 : 0), R, G, plat(ld, 0.8));
@@ -822,6 +847,12 @@
           ground + Math.pow((i + Math.random()) / E.count, 0.8) * (top - ground + pad * 0.6),
           cz + Math.sin(an) * (hz + pad) * sh + bz * back * hz
         );
+        if (E.dome) { // купол: кверху клубы сходятся к середине, углов у облака нет
+          const h = Math.min(1, (p.y - ground) / Math.max(top - ground, 1e-6));
+          const k = 1.15 - 0.6 * h * h;
+          p.x = cx + (p.x - cx) * k;
+          p.z = cz + (p.z - cz) * k;
+        }
         const ox = p.x - cx;
         const oz = p.z - cz;
         const ol = Math.hypot(ox, oz) || 1;
@@ -834,7 +865,9 @@
         // Плотно E.sec, затем ПУ проступает revealSec: клуб прижат к ней (флаг 32) и редеет до нуля
         const peakE = rr(E.sec);
         const lifeE = peakE + rr(E.revealSec || [2, 4]);
-        this._puff(p, v, now + rnd(0, 0.12), lifeE, r1 * 0.95, r1 * 1.45, E.alpha, 4 | 32, R, G, peakE / lifeE);
+        // Купол: у середины густо (прячет ПУ), к краю клубы больше и прозрачнее — ровной кромки у облака нет
+        const rim = E.dome ? Math.min(1, sh / 1.1) : 0;
+        this._puff(p, v, now + rnd(0, 0.12) + (E.dome && p.y > origin.y ? tamirUpSec((p.y - origin.y) / U) + 0.05 : 0), lifeE * (1 + 0.5 * rim), r1 * (0.95 + 0.15 * rim), r1 * (1.45 + 0.7 * rim), E.alpha * (1 - 0.6 * rim * rim * rim), 4 | 32, R, G, peakE / lifeE * (1 - 0.5 * rim));
       }
       // 3а. Редкая дымка у корпуса на всё время остаточного дыма: ПУ не стоит резкой посреди дымящегося пятна
       for (let i = 0; i < 10; i++) {
@@ -847,18 +880,41 @@
         this._puff(p, v, now + rnd(0.1, 0.3), lh, r1 * 0.8, r1 * 1.6, 0.34, 4 | 32, R, G, plat(lh));
       }
       // 3б. Шапка над крышей: клубы по площади габарита на 1–3,5 м выше Box3.max.y — ПУ укрыта и с верхнего ракурса
-      const capN = Math.max(8, Math.round(E.count * 0.5));
+      const capN = E.dome ? 34 : Math.max(8, Math.round(E.count * 0.5));
       for (let i = 0; i < capN; i++) {
         p.set(
           cx + rnd(-1, 1) * hx + bx * back * hx * 0.4,
           top + rnd(0.4, 2.5) * U,
           cz + rnd(-1, 1) * hz + bz * back * hz * 0.4
         );
+        if (E.dome) {
+          // Воронка вместо шапки: клубы вдоль оси пуска, кверху всё уже и прозрачнее — облако плавно переходит в след и сносится вместе с ним
+          const k = (i + Math.random()) / capN, an = i * 2.39996 + aN;
+          const wide = (1 - k) * (1 - k), off = Math.sqrt(Math.random()) * (0.75 * wide + 0.06) * Math.min(hx, hz);
+          p.copy(origin).addScaledVector(dir, (2 + 58 * k) * U);
+          p.x += Math.cos(an) * off; p.z += Math.sin(an) * off;
+          v.set(rnd(-1, 1), rnd(0.2, 1), rnd(-1, 1)).multiplyScalar(m(E.swirlKm) * U / 1.6);
+          const rf = ((hx + hz) / 2 / U) * (0.28 + 0.6 * wide) * rnd(0.85, 1.2), lf = rr(T.smokeLifeSec);
+          this._puff(p, v, now + 0.06 + tamirUpSec(2 + 58 * k), lf, rf * 0.7, rf * 1.7, 0.78 * (1 - 0.72 * k), 4, R, G, plat(lf, 0.6));
+          continue;
+        }
         v.set(rnd(-1, 1), rnd(0.4, 1.2), rnd(-1, 1)).multiplyScalar(m(E.swirlKm) * U / 1.6);
         const r1 = Math.max(m(rr(E.puffKm)), (E.boxFrac || 0.35) * ((hx + hz) / 2 / U) * rnd(1.0, 1.4));
         const peakC = rr(E.sec);
         const lifeC = peakC + rr(E.revealSec || [2, 4]);
         this._puff(p, v, now + rnd(0.02, 0.15), lifeC, r1 * 0.95, r1 * 1.5, E.alpha, 4 | 32, R, G, peakC / lifeC);
+      }
+      // 3в. Рваные клубы по бокам, разной величины и густоты: ломают ровный край облака
+      if (E.dome) {
+        for (let i = 0; i < 22; i++) {
+          const an = i * 2.39996 + aN * 1.7;
+          const w = Math.max(hx, hz) * rnd(1.0, 2.1);
+          const r1 = ((hx + hz) / 2 / U) * rnd(0.4, 1.0);
+          p.set(cx + Math.cos(an) * w, ground + rnd(0.05, 0.6) * (top - ground) * (1.5 - w / (2.1 * Math.max(hx, hz))), cz + Math.sin(an) * w);
+          v.set(Math.cos(an), rnd(0.1, 0.5), Math.sin(an)).multiplyScalar(m(E.swirlKm) * U * rnd(0.8, 2));
+          const ls = rr(T.smokeLifeSec);
+          this._puff(p, v, now + rnd(0.05, 0.6), ls, r1 * 0.6, r1 * rnd(1.4, 2.2), rnd(0.3, 0.65), 4, R, G, plat(ls));
+        }
       }
       // 4. Столб над площадкой вдоль оси пуска: компактный, связывает облако со следом
       const col = P.column;
@@ -870,7 +926,7 @@
         v.set(rnd(-1, 1), rnd(-0.2, 0.4), rnd(-1, 1)).multiplyScalar(r1 * 0.25 * U);
         // Клуб на высоте h появляется, когда ракета туда поднялась (h = a·t²/2): столб не обгоняет нос ракеты
         const h = k * m(col.heightKm);
-        const tUp = Math.sqrt((2 * h) / (col.accel || 30));
+        const tUp = E.dome ? tamirUpSec(h) : Math.sqrt((2 * h) / (col.accel || 30));
         const lc = rr(T.smokeLifeSec);
         this._puff(p, v, now + tUp + 0.05, lc, r1 * 0.5, r1 * 1.3, col.alpha * (1 - 0.35 * k), k < 0.35 ? 4 : 0, R, k < 0.35 ? G : null, plat(lc));
       }
@@ -975,7 +1031,7 @@
       const e = this.e;
       for (const t of e.threats) {
         const K = KINDS[t.modelType];
-        if (t._solid || !K || !(K.liquid || t.modelType === 'rocket')) continue;
+        if (t._solid || t.noSmoke || !K || !(K.liquid || t.modelType === 'rocket')) continue;
         const st = (t._solid = this._state(t, t.modelType, true));
         if (K.liquid && t.elapsedSim > 12) st.last = null; // цель появилась уже в полёте: следа до этого места нет
         this.tracked.push(st);
@@ -1042,6 +1098,7 @@
         prev = cur;
       }
       this._puffsAlong(st, was, now, L, end, dt, thin);
+      if (st.kind === 'tamir') this._bendPuffs(st, was, now, L, end, dt);
       if (!emit) st.open = -1;
     }
     // Плавная кривая между двумя кадрами: на ×100 след не превращается в ломаную
@@ -1073,6 +1130,57 @@
         this._segment(st.open, to, to, st);
       }
     }
+    // Дым там, где ракета летит почти вдоль взгляда (верх дуги): круглые клубы вместо сложенной ленты
+    _bendPuffs(st, was, now, L, end, dt) {
+      const cam = this.e.camera.position;
+      const dist = cam.distanceTo(this._p.set(now.x, now.y, now.z));
+      if (dist > 8) return;
+      const K = st.K;
+      const dot = ((now.x - cam.x) * now.dx + (now.y - cam.y) * now.dy + (now.z - cam.z) * now.dz) / Math.max(dist, 1e-6);
+      const sin = Math.sqrt(Math.max(0, 1 - dot * dot));
+      const k = 1 - clamp01((sin - 0.2) / 0.32);
+      if (k <= 0.02) return;
+      // Шаг считается на экране: вдоль взгляда клубы и так накладываются друг на друга
+      const gap = Math.min(22, (K.r1 * 0.15) / Math.max(sin, 0.05)) * M;
+      st.bend = (st.bend || 0) + L * end;
+      let n = Math.floor(st.bend / gap);
+      st.bend -= n * gap;
+      n = Math.min(n, 90);
+      for (let i = 0; i < n; i++) {
+        const c = this._curve(was, now, L, ((i + Math.random()) / n) * end, dt);
+        const j = K.r0 * 1.5 * M;
+        this._p.set(c.x + rnd(-j, j), c.y + rnd(-j, j), c.z + rnd(-j, j));
+        this._t.set(rnd(-1, 1), rnd(-1, 1), rnd(-1, 1)).multiplyScalar(K.r0 * M);
+        this._puff(this._p, this._t, c.t, st.life * rnd(0.75, 1), K.r0 * rnd(1.6, 2.4), K.r1 * rnd(1, 1.5), 0.3 * K.alpha * k, 0);
+      }
+    }
+    // Закрывает ли точку (клуб перехвата радиуса R) более близкий к камере дымный след
+    covers(p, R) {
+      const A = this.rib.a.iA.array, B = this.rib.a.iB.array, P = this.rib.a.iP.array;
+      const cam = this.e.camera.position;
+      const dx = p.x - cam.x, dy = p.y - cam.y, dz = p.z - cam.z;
+      const D = Math.hypot(dx, dy, dz) || 1e-6;
+      const ux = dx / D, uy = dy / D, uz = dz / D;
+      for (let k = 0, end = this.rib.used * 4; k < end; k += 4) {
+        const age = this.clock - A[k + 3];
+        if (age < 0 || age > Math.abs(P[k + 2]) * 0.9) continue;
+        const w = ((WIND.baseMs + Math.min(A[k + 1] * 4, 14) * WIND.perKmMs) * M) * (age - WIND.rampSec * (1 - Math.exp(-age / WIND.rampSec)));
+        const ax = A[k] + w - cam.x, ay = A[k + 1] - cam.y, az = A[k + 2] + w * 0.25 - cam.z;
+        const bx = B[k] - A[k], by = B[k + 1] - A[k + 1], bz = B[k + 2] - A[k + 2];
+        const reach = P[k + 1] * 1.5 * M + R;
+        // ближайшие точки луча взгляда и отрезка следа
+        const bu = bx * ux + by * uy + bz * uz, au = ax * ux + ay * uy + az * uz;
+        const px = ax - au * ux, py = ay - au * uy, pz = az - au * uz;
+        const qx = bx - bu * ux, qy = by - bu * uy, qz = bz - bu * uz;
+        const s = clamp01(-(px * qx + py * qy + pz * qz) / Math.max(qx * qx + qy * qy + qz * qz, 1e-14));
+        const z = au + bu * s;
+        if (z < 0 || z > D - R - 60 * M) continue;
+        const gx = px + qx * s, gy = py + qy * s, gz = pz + qz * s;
+        const g = reach - R * (1 - z / D); // радиус клуба на глубине следа меньше
+        if (gx * gx + gy * gy + gz * gz < g * g) return true;
+      }
+      return false;
+    }
     _puffsAlong(st, was, now, L, end, dt, thin) {
       if (this.e.camera.position.distanceTo(this._p.set(now.x, now.y, now.z)) > 8 || now.y > (st.K.liquid ? 3 : 9)) return;
       const K = st.K;
@@ -1093,9 +1201,13 @@
         v.y -= c.dy * 9 * M;
         v.z -= c.dz * 9 * M;
         // Лёгкий боковой разброс и разный размер — столб неровный и турбулентный; плотность на клуб ниже, т.к. их втрое больше
+        // foot — у «Тамира» клубы низа следа легче, меньше и тают раньше самого следа, кверху сходят на нет:
+        // иначе 80 клубов по 20 м сливались в сплошной белый брусок у пусковой
+        const f = K.foot ? K.foot * (1 - 0.8 * Math.min(1, c.s / K.puffMaxM)) : 1;
+        const g = K.foot ? rnd(0.35, 0.8) : 1;
         const j = K.r0 * 0.35 * M;
         this._p.set(c.x + rnd(-j, j), c.y + rnd(-j, j), c.z + rnd(-j, j));
-        this._puff(this._p, v, c.t, K.long && this.long ? st.life * this.long.lowFrac * rnd(0.75, 1.05) : st.life * rnd(0.55, 0.9), K.r0 * rnd(0.7, 1.3), K.r1 * rnd(0.7, 1.35), 0.4 * K.alpha, st.unit ? 64 : 0, st.unit ? this.lpuf : this.puf, null, 0, st.unit);
+        this._puff(this._p, v, c.t, K.long && this.long ? st.life * this.long.lowFrac * rnd(0.75, 1.05) : st.life * rnd(0.55, 0.9) * (K.foot ? g : 1), K.r0 * rnd(0.7, 1.3), K.r1 * rnd(0.7, 1.35) * g, 0.4 * K.alpha * f, st.unit ? 64 : 0, st.unit ? this.lpuf : this.puf, null, 0, st.unit);
       }
     }
 
@@ -1139,7 +1251,7 @@
         const fl = mo.flash || 0; // вспышка повторного запуска
         const own = st.o.liquidPlume ? 1 - e._liquidPlumeShare(pos.y) : 1; // выше 22–34 км факел «Гадр» и «Шахаб-3» рисует engine3d.js
         if (own < 0.01) continue;
-        this._put(F, n, 'iA', p.x, p.y, p.z, own * mo.k * (1 - 0.45 * vac) * (1 + 0.6 * fl));
+        this._put(F, n, 'iA', p.x, p.y, p.z, own * mo.k * (st.o.flameMul ?? 1) * (1 - 0.45 * vac) * (1 + 0.6 * fl));
         this._put(F, n, 'iB', d.x, d.y, d.z, st.seed);
         this._put(F, n, 'iP', mo.m.h * s * 1.35 * (1 + (mo.liquid ? 1.6 : 0.5) * vac) * (1 + 0.3 * fl), mo.m.r * s * 1.5 * (1 + (mo.liquid ? 7 : 2.2) * vac) * (1 + 1.6 * fl), vac, mo.liquid ? 1 + diamonds(p.y) : 0);
         n++;

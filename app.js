@@ -1164,6 +1164,9 @@
     engine.plumeAudio.test(classType, distKm, pan);
   };
 
+  // Состояние звуковой подсистемы
+
+
   // Звук перехвата: переключатель задержки, строка о последнем перехвате и пробные взрывы
   window.testInterceptSound = (distKm = 0.4, classType = 'iron-dome', pan = 0) => {
     if (!engine.soundEnabled || !engine._ensureRocketAudio()) return;
@@ -1337,13 +1340,23 @@
       setPowerMenu(false);
       if (engine.powerRunning) return;
       if (engine.soundEnabled) engine._ensureRocketAudio();
-      engine.startPower(onPowerState, Number(opt.dataset.power) || 1);
+      if (opt.dataset.power === '4') engine.runPower4();
+      else engine.startPower(onPowerState, Number(opt.dataset.power) || 1);
     });
     document.addEventListener('pointerdown', (ev) => {
       if (!powerMenu.hidden && !powerMenu.contains(ev.target) && ev.target !== btnPower) setPowerMenu(false);
     });
     window.addEventListener('resize', () => setPowerMenu(false));
   }
+
+  engine.onPower4State = (active) => {
+    if (btnPower) btnPower.classList.toggle('active', !!active);
+  };
+  // Быстрый перезапуск из консоли: runPower4({ includeCodaBurst: false, autoCamera: true })
+  window.runPower4 = (opts) => {
+    if (engine.soundEnabled) engine._ensureRocketAudio();
+    engine.runPower4(opts);
+  };
 
   if (btnTrailerPrev) btnTrailerPrev.addEventListener('click', () => engine.stepTrailerChapter(-1));
   if (btnTrailerNext) btnTrailerNext.addEventListener('click', () => engine.stepTrailerChapter(1));
@@ -1559,6 +1572,8 @@
         setPowerMenu(false);
       } else if (engine.powerRunning) {
         engine.stopPower('user');
+      } else if (engine.power4 && engine.power4.active) {
+        engine.clearSimulation();
       } else if (helpModal && helpModal.style.display !== 'none') {
         toggleHelp(false);
       } else if (engine.placementMode) {

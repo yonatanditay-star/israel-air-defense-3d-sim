@@ -10,8 +10,8 @@
     cinematicLagK: 0.05,
     historySize: 220,              // точек на ракету; кончилось место — прореживаем вдвое и удваиваем шаг
     historyStepSec: 0.06,
-    trackSlots: 24,
-    voices: 5,
+    trackSlots: 96,           // по одной на каждую ракету в небе: при нехватке история звука стиралась и ракета немела
+    voices: 12,   
     maxDistKm: 40,
     distK: 0.85,                   // громкость 1 / (1 + d·distK)
     masterGain: 0.5,
@@ -21,7 +21,7 @@
     // gain — сила по классам, riseSec — нарастание, holdSec — ровный участок, tauSec — спад (дальше только физика)
     bridge: { riseSec: 0.9, holdSec: 3.5, tauSec: 6, gain: { 'arrow-2': 1.0, 'arrow-3': 1.0 } },
     loudDrive: 1.6, loudGain: 0.52, // шина пуска баллистики и «Хецев»: разгон в мягкий ограничитель
-    launchVoices: 4,
+    launchVoices: 10,
     // Камера следит за ракетой (или ближе nearKm к баллистике, «Хецу», «Праще»): мотор слышен сразу, без задержки и Доплера, и в космосе тоже.
     // В разрежённом воздухе остаётся глухой низкий рокот «через корпус» (hullHz), без треска, шипения и свиста.
     nearKm: 5, followMaxKm: 2, nearFadeKm: 1.5, // РСЗО и «Тамир» без слежения — только по физике задержки
@@ -390,7 +390,7 @@
       tr.hPow = tr.p[found];
       const air = airK(tr.hAlt);
       tr.hVol = (k.gain * tr.hPow * air) / (1 + dist * CFG.distK);
-      if (!tr.igniteDone && SMALL[tr.cls] && !LAUNCH[tr.cls]) {
+      if (!tr.igniteDone && SMALL[tr.cls] && !LAUNCH[tr.cls] && !(tr.owner && tr.owner.noSmoke)) { // ракета Power 4 уже в полёте: без хлопка зажигания
         if (te - tr.t[0] < 0.5) tr.ignite = 1;
         tr.igniteDone = true;
       }
@@ -411,7 +411,7 @@
       tr.hHull = 1 - clamp(air / 0.6, 0, 1);
       tr.hPow = Math.max(tr.cp, 0.4);
       tr.hVol = (k.gain * tr.hPow * Math.max(air, CFG.nearAirFloor)) / (1 + dist * CFG.distK);
-      if (!tr.igniteDone && SMALL[tr.cls] && !LAUNCH[tr.cls]) {
+      if (!tr.igniteDone && SMALL[tr.cls] && !LAUNCH[tr.cls] && !(tr.owner && tr.owner.noSmoke)) { // ракета Power 4 уже в полёте: без хлопка зажигания
         if (this.now - tr.t[0] < 0.5) tr.ignite = 1;
         tr.igniteDone = true;
       }

@@ -17,6 +17,9 @@
     masterGain: 0.5,
     turbDepth: 0.34,
     boomGain: 1.1,
+    // Мостик после пуска: двигатель той же ракеты идёт ещё и в громкую шину, подхватывает уровень пуска и плавно затихает.
+    // gain — сила по классам, riseSec — нарастание, holdSec — ровный участок, tauSec — спад (дальше только физика)
+    bridge: { riseSec: 0.9, holdSec: 3.5, tauSec: 6, gain: { 'ballisticMid': 1.0, 'ballisticSpace': 1.0, 'arrow-2': 1.0, 'arrow-3': 1.0 } },
     loudDrive: 1.6, loudGain: 0.6, // шина пуска баллистики и «Хецев»: разгон в мягкий ограничитель
     launchVoices: 4,
     // Камера следит за ракетой (или ближе nearKm к баллистике, «Хецу», «Праще»): мотор слышен сразу, без задержки и Доплера, и в космосе тоже.
@@ -132,6 +135,7 @@
       soft.curve = curve; soft.oversample = '2x';
       this.loudOut = gain(CFG.loudGain);
       lim.connect(gain(CFG.loudDrive)).connect(soft).connect(this.loudOut).connect(ctx.destination);
+      this.lim = lim;
       const loop = (buffer) => {
         const s = ctx.createBufferSource();
         s.buffer = buffer; s.loop = true;
@@ -201,6 +205,8 @@
         this.voices.push(v);
       }
 
+      for (const v of this.voices) { v.bridge = gain(0); v.pan.connect(v.bridge).connect(lim); }
+
       // стартовые хлопки: постоянные источники, пуск — только автоматизация громкости и частот
       this.launchers = [];
       for (let i = 0; i < CFG.launchVoices; i++) {
@@ -238,7 +244,7 @@
           owner: null, n: 0, step: CFG.historyStepSec, lastT: 0, seen: 0, voice: -1, cls: 'ballisticMid',
           t: new Float64Array(N), x: new Float32Array(N), y: new Float32Array(N), z: new Float32Array(N), p: new Float32Array(N),
           boomDone: false, igniteDone: false, heard: false, dead: false, deadT: 0, deadX: 0, deadY: 0, deadZ: 0,
-          hVol: 0, hDist: 0, hPan: 0, hDoppler: 1, hAlt: 0, hPow: 0, boom: 0, ignite: 0, launched: false
+          hVol: 0, hDist: 0, hPan: 0, hDoppler: 1, hAlt: 0, hPow: 0, boom: 0, ignite: 0, launched: false, launchAt: -1
         });
       }
       this.now = 0;       // часы симуляции, с
@@ -263,7 +269,7 @@
       if (!tr) {
         tr = free || oldest;
         tr.owner = owner; tr.n = 0; tr.step = CFG.historyStepSec; tr.voice = -1;
-        tr.boomDone = false; tr.igniteDone = false; tr.heard = false; tr.dead = false; tr.launched = false;
+        tr.boomDone = false; tr.igniteDone = false; tr.heard = false; tr.dead = false; tr.launched = false; tr.launchAt = -1;
       }
       tr.seen = this.frame;
       tr.cls = CFG.classes[cls] ? cls : 'ballisticMid';
@@ -315,7 +321,7 @@
       let found = -1, frac = 0, slope = 1;
       let a = this._arrival(tr, 0, c, kmToUnits, camKm, instant);
       const first = a;
-      if (!tr.launched && a <= T) { tr.launched = true; if (!SMALL[tr.cls]) this._launchFrom(tr, camera, kmToUnits, airK); }
+      if (!tr.launched && a <= T) { tr.launched = true; if (!SMALL[tr.cls]) { this._launchFrom(tr, camera, kmToUnits, airK); tr.launchAt = this.ctx.currentTime; } }
       if (tr.near) { this._hearNear(tr, camera, kmToUnits, airK); return; }
       let anyPending = a > T;
       if (instant) {
@@ -439,6 +445,9 @@
       const sustain = tr.cls === 'davids-sling' && tr.hPow < 0.9 && !coast ? 1 : 0;
       const cut = airCutHz(tr.hDist) * open + CFG.hullHz * hull;
       to(v.env.gain, tr.hVol, 0.06);
+      const B = CFG.bridge, age = now - tr.launchAt;
+      const br = tr.launchAt >= 0 && B.gain[tr.cls] ? B.gain[tr.cls] * clamp(age / B.riseSec, 0, 1) * Math.exp(-Math.max(0, age - B.holdSec) / B.tauSec) : 0;
+      to(v.bridge.gain, br, 0.15);
       to(v.airLP.frequency, cut, 0.08);
       to(v.pan.pan, clamp(tr.hPan, -1, 1), 0.08);
       to(v.echo.gain, tr.hAlt < CFG.echoMaxAltKm ? k.echo : 0, 0.2);
@@ -589,6 +598,7 @@
     }
 
     _quiet(v, now) {
+      v.bridge.gain.setTargetAtTime(0, now, 0.08);
       v.env.gain.setTargetAtTime(0, now, 0.08);
       v.echo.gain.setTargetAtTime(0, now, 0.08);
     }

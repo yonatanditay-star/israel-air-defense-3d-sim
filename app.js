@@ -1145,6 +1145,12 @@
   }
   if (btnSlowMo) btnSlowMo.addEventListener('click', toggleSlowMo);
 
+  // Проверка хлопка перехвата: 'crisp' — одиночный, 'double' — «па-пах», 'heavy' — крупная боевая часть
+  window.testInterceptPop = (distKm = 0.8, mode = 'double', pan = 0) => {
+    if (!engine.soundEnabled || !engine._ensureRocketAudio()) return;
+    engine.interceptAudio.play(distKm, mode === 'heavy' ? 'arrow-2' : 'iron-dome', pan, 1, 1, mode === 'double');
+  };
+
   // Проверка звуков пуска и двигателя по классам из консоли
   window.testLaunchAndPlume = (classType = 'rocket', distKm = 0.8, pan = 0) => {
     if (!engine.soundEnabled || !engine._ensureRocketAudio()) return;

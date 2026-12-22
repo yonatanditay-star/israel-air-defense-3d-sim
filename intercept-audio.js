@@ -19,12 +19,12 @@
     warpCooldownFrom: 6,
     warpCooldownSec: 0.1,
     jitter: 0.11,            // ±11 % к высоте тона, фильтрам и задержкам
-    masterGain: 1.15,
+    masterGain: 1.5,
     // Кино-звук удара в вакууме (только замедленная съёмка): удар «через корпус», а не взрывная волна
     cinematicSpace: {
       belowDensity: 0.05,   // где воздушный звук практически не слышен
       airFullKm: 50, airNoneKm: 150, // «остаток воздуха»: 93 км → 0,57, 358 км → 0
-      gain: 0.78,
+      gain: 0.48,
       lowpassHz: [2600, 4200],            // с: вакуум → 93 км
       impactSec: 0.6, impactHz: [900, 130], impactGain: 1.0,   // глухой удар (коричневый шум)
       knockHz: 215, knockSec: 0.19, knockGain: 1.9,            // «стук», слышный на динамике телефона
@@ -33,12 +33,17 @@
       reverbSec: 2.8, reverbGain: 1.6, reverbLowpassHz: 1400,
       airTailSec: 2.4, airTailHz: [900, 180], airTailGain: 0.9  // только там, где остался воздух
     },
-    crackMaxKm: 3.0,
-    echoDelaysSec: [0.14, 0.31, 0.58],
+    // Сухой воздушный подрыв «ПАХ!»: импульс Фридландера + треск разрыва + короткий пинок, потом раскат по небу
+    pop: {
+      pulseTpSec: 0.0065, pulseRiseSec: 0.00042, drive: 3.0, crackSec: 0.26, crackNearKm: 1.1,
+      doubleDelaySec: [0.032, 0.062], doubleLevel: [0.45, 0.62], tailDelaySec: 0.11, flutterDepth: 0.38,
+      irSec: 2.6, reverbLowpassHz: 1200, reverbGain: 0.42, sendBase: 0.28, sendPerKm: 0.14, sendMax: 0.85
+    },
+    // level — громкость; thump [Гц начало, Гц конец, с, уровень]; tail [Гц старт, с]; doubleChance — шанс «па-пах»
     classes: {
-      'iron-dome':    { pulseRate: 1.0,  crackHz: 2400, crackSec: 0.085, subHz: 118, subEndHz: 24, subGain: 0.95, subSec: 0.52, bodySec: 2.6, bodyHz: 2600 },
-      'davids-sling': { pulseRate: 1.25, crackHz: 3200, crackSec: 0.055, subHz: 155, subEndHz: 36, subGain: 0.72, subSec: 0.34, bodySec: 1.8, bodyHz: 3400 },
-      'arrow-2':      { pulseRate: 0.8,  crackHz: 2100, crackSec: 0.09,  subHz: 82,  subEndHz: 19, subGain: 1.0,  subSec: 0.7,  bodySec: 4.2, bodyHz: 2800 }
+      'iron-dome':    { level: 1.0,  rate: 1.02, crackHz: 2350, thump: [280, 90, 0.14, 0.95],  tail: [1250, 1.75], doubleChance: 0.6 },
+      'davids-sling': { level: 1.1,  rate: 0.84, crackHz: 1800, thump: [240, 76, 0.19, 1.1],   tail: [1100, 2.1],  doubleChance: 0.3 },
+      'arrow-2':      { level: 1.17, rate: 0.68, crackHz: 1450, thump: [210, 62, 0.24, 1.25],  tail: [950, 2.4],   doubleChance: 0 }
     }
   };
 
@@ -82,17 +87,106 @@
       this.pool = [];
       for (let i = 0; i < CFG.poolSize; i++) this.pool.push({ on: false, x: 0, y: 0, z: 0, altKm: 0, cls: 'iron-dome', intensity: 1, radiusKm: 0, ageSimSec: 0, prevDist: -1 });
       this.pink = this._noise(6.5, true);
-      this.white = this._noise(1.2, false);
-      this.pulse = this._friedlander(0.012, 0.18);
       this.brown = this._brown(2.5);
       this.room = this._impulse(CFG.cinematicSpace.reverbSec);
+      this.popPulse = this._popPulse(CFG.pop.pulseTpSec, 0.11);
+      this.crackBuf = this._crack(CFG.pop.crackSec);
+      this.flutter = this._flutter(3.5);
+      this.skyIR = this._outdoorIR(CFG.pop.irSec);
       this.drive = new Float32Array(2048);
       for (let i = 0; i < 2048; i++) this.drive[i] = Math.tanh(((i * 2) / 2048 - 1) * 2.6) / Math.tanh(2.6);
+      const drv = CFG.pop.drive, norm = Math.max(Math.abs(Math.tanh(drv + 0.14)), Math.abs(Math.tanh(-drv + 0.14)));
+      this.popCurve = new Float32Array(2048);
+      for (let i = 0; i < 2048; i++) { const x = (i * 2) / 2048 - 1; this.popCurve[i] = Math.tanh(x * drv + 0.14 * x * x) / norm; }
+      this.bus = ctx.createGain(); // пауза гасит всё, вместе с хвостами
+      this.bus.connect(ctx.destination);
+      this.paused = false;
       this.comp = ctx.createDynamicsCompressor();
-      this.comp.threshold.value = -14;
-      this.comp.knee.value = 18;
+      this.comp.threshold.value = -12;
+      this.comp.knee.value = 16;
       this.comp.ratio.value = 6;
-      this.comp.connect(ctx.destination);
+      this.comp.attack.value = 0.002;
+      this.comp.release.value = 0.16;
+      this.comp.connect(this.bus);
+      this.skyLP = ctx.createBiquadFilter();
+      this.skyLP.type = 'lowpass';
+      this.skyLP.frequency.value = CFG.pop.reverbLowpassHz;
+      this.skyGain = ctx.createGain();
+      this.skyGain.gain.value = CFG.pop.reverbGain;
+      this.skyLP.connect(this.skyGain).connect(this.comp);
+      this._newSky();
+    }
+
+    // общее «небо»: один ConvolverNode на движок (пересоздаётся только при очистке, чтобы оборвать хвост)
+    _newSky() {
+      if (this.sky) this.sky.disconnect();
+      this.sky = this.ctx.createConvolver();
+      this.sky.buffer = this.skyIR;
+      this.sky.connect(this.skyLP);
+    }
+
+    _normalize(d, peak) {
+      let m = 1e-6;
+      for (let i = 0; i < d.length; i++) m = Math.max(m, Math.abs(d[i]));
+      for (let i = 0; i < d.length; i++) d[i] *= peak / m;
+    }
+
+    _popPulse(tp, sec) {
+      const sr = this.ctx.sampleRate, buf = this.ctx.createBuffer(1, Math.floor(sr * sec), sr), d = buf.getChannelData(0);
+      for (let i = 0; i < d.length; i++) {
+        const t = i / sr, tau = t / tp;
+        d[i] = Math.min(1, t / CFG.pop.pulseRiseSec) * (1 - tau * 0.85) * Math.exp(-tau * 1.12);
+      }
+      this._normalize(d, 0.95);
+      return buf;
+    }
+
+    // сухой треск разрыва воздуха: асимметричные микро-пики с быстрым спадом
+    _crack(sec) {
+      const sr = this.ctx.sampleRate, buf = this.ctx.createBuffer(1, Math.floor(sr * sec), sr), d = buf.getChannelData(0);
+      const decay = Math.exp(-1 / (sr * 0.00075)), rateK = 48000 / sr;
+      let spike = 0;
+      for (let i = 0; i < d.length; i++) {
+        const t = i / sr;
+        if (Math.random() < (t < 0.03 ? 0.14 : 0.035) * rateK) spike += (Math.random() < 0.72 ? 1 : -0.65) * (0.35 + Math.random() * 0.9);
+        spike *= decay;
+        const env = Math.exp(-t / 0.028) + 0.25 * Math.exp(-t / 0.09);
+        d[i] = Math.tanh((spike + (Math.random() * 2 - 1) * 0.35) * 1.6) * env;
+      }
+      this._normalize(d, 0.92);
+      return buf;
+    }
+
+    _flutter(sec) {
+      const sr = this.ctx.sampleRate, buf = this.ctx.createBuffer(1, Math.floor(sr * sec), sr), d = buf.getChannelData(0);
+      let a = 0, b = 0, mean = 0;
+      for (let i = 0; i < d.length; i++) {
+        a = a * 0.994 + (Math.random() * 2 - 1) * 0.006;
+        b = b * 0.988 + a * 0.012;
+        d[i] = b; mean += b;
+      }
+      mean /= d.length;
+      for (let i = 0; i < d.length; i++) d[i] -= mean;
+      this._normalize(d, 0.8);
+      return buf;
+    }
+
+    // открытое небо и далёкая застройка: диффузный хвост, темнеющий со временем
+    _outdoorIR(sec) {
+      const sr = this.ctx.sampleRate, len = Math.floor(sr * sec), buf = this.ctx.createBuffer(2, len, sr);
+      for (let ch = 0; ch < 2; ch++) {
+        const d = buf.getChannelData(ch);
+        let lp = 0;
+        for (let i = 0; i < len; i++) {
+          const t = i / sr;
+          const early = t > 0.045 && t < 0.32 && Math.random() < 0.0035 ? (Math.random() * 2 - 1) * 1.8 * Math.exp(-t * 3) : 0;
+          const diffuse = (Math.random() * 2 - 1) * Math.exp(-t * 2.15) * Math.min(1, t / 0.035);
+          lp += (0.06 + 0.55 * Math.exp(-t * 1.8)) * (diffuse + early - lp);
+          d[i] = lp;
+        }
+        this._normalize(d, 0.8);
+      }
+      return buf;
     }
 
     _noise(sec, pink) {
@@ -141,18 +235,6 @@
       return buf;
     }
 
-    // Профиль Фридландера: резкий скачок давления и фаза разрежения
-    _friedlander(tp, sec) {
-      const sr = this.ctx.sampleRate;
-      const buf = this.ctx.createBuffer(1, Math.floor(sr * sec), sr);
-      const d = buf.getChannelData(0);
-      for (let i = 0; i < d.length; i++) {
-        const t = i / sr, tau = t / tp;
-        d[i] = Math.min(1, t / 0.0009) * (1 - tau) * Math.exp(-tau * 1.15);
-      }
-      return buf;
-    }
-
     // Взрыв в мировой точке (позиция в единицах сцены, 1 ед. = 1 / kmToUnits км)
     emit(x, y, z, altKm, cls, intensity) {
       let e = null;
@@ -170,6 +252,10 @@
     // camera — THREE.PerspectiveCamera; scale — действующий темп симуляции
     // instant — замедленная съёмка (кинокадр или темп ниже 1×): хлопок сразу в момент удара, без задержки
     update(simDt, camera, kmToUnits, scale, instant = false) {
+      if (this.paused !== !(simDt > 0)) {
+        this.paused = !(simDt > 0);
+        this.bus.gain.setTargetAtTime(this.paused ? 0 : 1, this.ctx.currentTime, 0.015);
+      }
       const c = camera.position, m = camera.matrixWorld.elements;
       const camKm = Math.max(0, c.y / kmToUnits);
       for (let i = 0; i < this.pool.length; i++) {
@@ -223,8 +309,8 @@
       if (this.onStatus) this.onStatus(s);
     }
 
-    play(distKm, cls, pan = 0, gainMul = 1, rate = 1) {
-      const ctx = this.ctx;
+    play(distKm, cls, pan = 0, gainMul = 1, rate = 1, double = null) {
+      const ctx = this.ctx, P = CFG.pop;
       const k = CFG.classes[cls] || CFG.classes['iron-dome'];
       const now = ctx.currentTime + 0.005;
       const J = CFG.jitter;
@@ -238,70 +324,60 @@
       const filter = (type, f, q) => { const n = node(ctx.createBiquadFilter()); n.type = type; n.frequency.value = f; if (q) n.Q.value = q; return n; };
       const source = (buffer, r) => { const s = ctx.createBufferSource(); s.buffer = buffer; s.playbackRate.value = r; v.sources.push(s); return s; };
 
-      const airCut = airCutoffHz(distKm);
-      const master = gain((CFG.masterGain * gainMul) / (1 + distKm / CFG.refKm));
-      const airLP = filter('lowpass', airCut, 0.6);
+      const master = gain((CFG.masterGain * k.level * gainMul) / (1 + distKm / CFG.refKm));
+      const airLP = filter('lowpass', airCutoffHz(distKm), 0.6);
       const panner = node(ctx.createStereoPanner());
       panner.pan.value = clamp(pan, -1, 1);
       master.connect(airLP).connect(panner).connect(this.comp);
+      airLP.connect(gain(Math.min(P.sendMax, P.sendBase + distKm * P.sendPerKm))).connect(this.sky);
 
-      // 1. Фронт Фридландера и сверхзвуковой щелчок вблизи
-      const pulse = source(this.pulse, k.pulseRate * jit() * rate);
-      const pg = gain(0.95);
-      pg.gain.setValueAtTime(0.95, now);
-      pg.gain.exponentialRampToValueAtTime(0.0001, now + 0.22);
-      pulse.connect(pg).connect(master);
-      pulse.start(now);
-      if (distKm < CFG.crackMaxKm) {
-        const crack = source(this.white, jit() * rate);
-        const bp = filter('bandpass', k.crackHz * jit(), 0.9);
-        const g = gain(0.001);
-        g.gain.setValueAtTime(0.001, now);
-        g.gain.linearRampToValueAtTime(0.9, now + 0.002);
-        g.gain.exponentialRampToValueAtTime(0.0001, now + k.crackSec);
-        crack.connect(bp).connect(g).connect(master);
-        crack.start(now, Math.random() * 0.4, 0.12);
-      }
+      const snap = (at, strength) => {
+        const pulse = source(this.popPulse, k.rate * rnd(0.92, 1.08) * rate);
+        const drive = node(ctx.createWaveShaper());
+        drive.curve = this.popCurve;
+        pulse.connect(drive).connect(gain(1.35 * strength)).connect(master);
+        pulse.start(at);
+        // щелчок разрыва: хлёсткий вблизи, быстро гаснет с расстоянием
+        const near = Math.max(0.08, 1 / (1 + Math.pow(distKm / P.crackNearKm, 1.2)));
+        const crack = source(this.crackBuf, k.rate * rnd(0.92, 1.12) * rate);
+        crack.connect(filter('bandpass', k.crackHz * jit(), 0.72)).connect(gain(1.7 * strength * near)).connect(master);
+        crack.start(at);
+        const [f0, f1, sec, lvl] = k.thump;
+        const thump = source(this.pink, rnd(0.85, 1.1) * rate);
+        const lp = filter('lowpass', f0, 1.15);
+        lp.frequency.setValueAtTime(f0, at);
+        lp.frequency.exponentialRampToValueAtTime(f1, at + sec);
+        const g = gain(0);
+        g.gain.setValueAtTime(0.001, at);
+        g.gain.linearRampToValueAtTime(lvl * strength, at + 0.004);
+        g.gain.exponentialRampToValueAtTime(0.0001, at + sec);
+        thump.connect(lp).connect(g).connect(master);
+        thump.start(at, Math.random() * 1.5, sec + 0.1);
+      };
+      snap(now, 1);
+      const second = double === null ? Math.random() < k.doubleChance : double;
+      if (second) snap(now + rnd(P.doubleDelaySec[0], P.doubleDelaySec[1]), rnd(P.doubleLevel[0], P.doubleLevel[1]));
 
-      // 2. Суб-бас со скольжением вниз
-      const sub = ctx.createOscillator();
-      v.sources.push(sub);
-      sub.type = 'triangle';
-      sub.frequency.setValueAtTime(k.subHz * jit() * rate, now);
-      sub.frequency.exponentialRampToValueAtTime(k.subEndHz * rate, now + 0.28);
-      const shaper = node(ctx.createWaveShaper());
-      shaper.curve = this.drive;
-      const sg = gain(0.001);
-      sg.gain.setValueAtTime(0.001, now);
-      sg.gain.linearRampToValueAtTime(k.subGain, now + 0.006);
-      sg.gain.exponentialRampToValueAtTime(0.0001, now + k.subSec);
-      sub.connect(shaper).connect(sg).connect(master);
-      sub.start(now);
-      sub.stop(now + k.subSec + 0.05);
+      // раскат: после сухой атаки, с медленной неровностью
+      const dur = Math.min(4.2, k.tail[1] + distKm * 0.28);
+      const tail = source(this.pink, k.rate * rnd(0.85, 1.05) * rate);
+      tail.loop = true;
+      const tlp = filter('lowpass', k.tail[0], 0.6);
+      tlp.frequency.setValueAtTime(k.tail[0] * jit(), now + 0.04);
+      tlp.frequency.exponentialRampToValueAtTime(140, now + dur);
+      const flut = gain(1);
+      const flutSrc = source(this.flutter, 1);
+      flutSrc.loop = true;
+      flutSrc.connect(gain(P.flutterDepth)).connect(flut.gain);
+      const tg = gain(0);
+      tg.gain.setValueAtTime(0.0001, now);
+      tg.gain.linearRampToValueAtTime(0.09, now + 0.025);
+      tg.gain.linearRampToValueAtTime(0.26, now + P.tailDelaySec);
+      tg.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+      tail.connect(tlp).connect(flut).connect(tg).connect(master);
+      for (const s of [tail, flutSrc]) { s.start(now, Math.random() * 1.5); s.stop(now + dur + 0.05); }
 
-      // 3. Тело взрыва и раскат: чем дальше, тем длиннее
-      const bodySec = Math.min(6, k.bodySec + distKm * 0.32);
-      const body = source(this.pink, jit() * rate);
-      const blp = filter('lowpass', k.bodyHz);
-      blp.frequency.setValueAtTime(k.bodyHz * jit(), now);
-      blp.frequency.exponentialRampToValueAtTime(160, now + bodySec * 0.85);
-      const bg = gain(0.001);
-      bg.gain.setValueAtTime(0.001, now);
-      bg.gain.linearRampToValueAtTime(0.85, now + 0.012);
-      bg.gain.exponentialRampToValueAtTime(0.0001, now + bodySec);
-      body.connect(blp).connect(bg).connect(master);
-      body.start(now, Math.random() * 0.3, bodySec + 0.1);
-
-      // 4. Отражения от рельефа и зданий, каждое глуше
-      CFG.echoDelaysSec.forEach((d, i) => {
-        const dn = node(ctx.createDelay(1.0));
-        dn.delayTime.value = d * jit();
-        const lp = filter('lowpass', Math.min(airCut, 1100 / (i + 1)));
-        const eg = gain((0.34 / (i + 1.1)) * gainMul / (1 + distKm / CFG.refKm));
-        bg.connect(dn).connect(lp).connect(eg).connect(panner);
-      });
-
-      v.end = now + bodySec + 1.0;
+      v.end = now + dur + 0.2;
       this.voices.push(v);
     }
 
@@ -401,6 +477,7 @@
       for (let i = 0; i < this.pool.length; i++) this.pool[i].on = false;
       while (this.voices.length) this._drop(this.voices.pop());
       this.lastRealTrigger = -1;
+      this._newSky();
       this._status('');
     }
   }

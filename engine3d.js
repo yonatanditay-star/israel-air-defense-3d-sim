@@ -67,6 +67,7 @@
     joinRealSec: 0.9, // темп на переходе ≤ остаток/0,9 с: поворот растянут по часам
     joinEndSimSec: 0.3, // к этому моменту переход завершён: кинокадр стартует ровно с того же кадра
     aimSpringOmega: 1.8, // 1/с: пружина поворота камеры между фазами
+    finaleDist: 0.034, // дистанция кинокадра в «Power» (136 м вместо 96): обе ракеты на входе уже в кадре у краёв
     cruiseRealSec: 3, // реальные секунды обычного кадра полёта БЧ на ровном темпе
     moveRealSec: 1.1, // реальные секунды плавного переезда камеры в смотровую точку перехвата
     finaleApproachSpeedup: 1, // темп сближения до удара — штатный, как в обычном замедленном перехвате
@@ -10080,7 +10081,7 @@ ${LOG_V}${air}${traj}
           if (!this.dragMode) {
             tc.yaw = this.camState.yaw = P.y0 + dY * w;
             tc.pitch = this.camState.pitch = P.p0 + (sidePitch - P.p0) * w;
-            tc.distance = this.camState.distance = P.d0 + (0.024 - P.d0) * w;
+            tc.distance = this.camState.distance = P.d0 + (C.finaleDist - P.d0) * w;
           }
         } else {
           P.joinW = 0;
@@ -14313,7 +14314,7 @@ ${LOG_V}${air}${traj}
           cinematicYaw = this.slowMoYaw;
           cinematicPitch = this.slowMoPitch;
           // Смотровая точка приближена в 2× (0.024) — цели входят с краёв кадра и летят до точного физического касания!
-          cinematicDist = 0.024;
+          cinematicDist = this.powerRunning ? POWER_SEQUENCE_CONFIG.finaleDist : 0.024;
           cinematicScale = this._cinEntryScale(closingKmS);
           this.slowMoFocusPos = cinematicMid.clone();
         } else if (this.slowMoHoldTimer > 0) {
@@ -14345,7 +14346,7 @@ ${LOG_V}${air}${traj}
           } else {
             cinematicActive = true;
             cinematicMid = this.slowMoFocusPos;
-            cinematicDist = 0.024;
+            cinematicDist = this.powerRunning ? POWER_SEQUENCE_CONFIG.finaleDist : 0.024;
             cinematicYaw = this.slowMoYaw !== undefined ? this.slowMoYaw : null;
             cinematicPitch = this.slowMoPitch !== undefined ? this.slowMoPitch : -0.06;
             cinematicScale = 0.32;
@@ -14444,7 +14445,10 @@ ${LOG_V}${air}${traj}
         : minActivePairDist < 6.0
           ? 0.004
           : 0.1;
-      const subSteps = simDt > 0 ? Math.min(240, Math.max(1, Math.ceil(simDt / targetMaxStepDt))) : 1;
+      // В «Power» последний кадр подлёта идёт на большом темпе: лимит подшагов поднят, чтобы кинокадр начинался
+      // ровно на краю смотровой точки (~144 м между ракетами), а не «внутри» — иначе ракеты появляются у центра
+      const subStepCap = this.powerRunning && minActivePairDist < 6.0 ? 2000 : 240;
+      const subSteps = simDt > 0 ? Math.min(subStepCap, Math.max(1, Math.ceil(simDt / targetMaxStepDt))) : 1;
       const stepDt = simDt / subSteps;
 
       let stopSubStepsForCinematic = false;
@@ -14570,7 +14574,7 @@ ${LOG_V}${air}${traj}
             cinematicYaw = lineYaw + Math.PI * 0.5;
             const midAltKm = (cinematicMid.y || 0) / window.KM_TO_UNITS;
             cinematicPitch = midAltKm > 25 ? -0.035 : -0.075;
-            cinematicDist = 0.024;
+            cinematicDist = this.powerRunning ? POWER_SEQUENCE_CONFIG.finaleDist : 0.024;
             if (!this.savedCamBeforeSlowMo) {
               this.savedCamBeforeSlowMo = { ...this.targetCam };
             }
@@ -15147,12 +15151,21 @@ ${LOG_V}${air}${traj}
         if (!cinematicActive) {
           if (focusedPos && P.joinW > 0) {
             const m = this._powerMid || (this._powerMid = new THREE.Vector3());
-            // Геометрическая интерполяция: путь в сотни км начинается с метров и разгоняется — БЧ уходит из кадра
-            // плавно, а не прыжком на первом кадре
-            const gap = focusedPos.distanceTo(P.meet) / window.KM_TO_UNITS;
-            const d0 = 0.03;
-            const wc = gap > 1e-6 ? (Math.pow(1 + gap / d0, P.joinW) - 1) / (gap / d0) : P.joinW;
-            m.copy(focusedPos).lerp(P.meet, wc);
+            // Камера остаётся при БЧ и разворачивается в бок; центр кадра уходит от БЧ вперёд по линии встречи
+            // ровно на то расстояние, на котором БЧ будет от точки встречи на входе в кинокадр. БЧ всё время в кадре
+            // и плавно отходит к краю, перехватчик входит с противоположного края — кинокадр продолжает это движение
+            const pth = P.th;
+            const pic = this.interceptors.find((i) => i.alive && i.threat === pth);
+            const vT = Math.max(0.1, pth.currentSpeedKmS || 0);
+            const vI = Math.max(0.1, (pic && pic.currentSpeedKmS) || 0);
+            const L = 0.144 * window.KM_TO_UNITS * (vT / (vT + vI));
+            // точка встречи по позициям после шага физики этого кадра (на большом темпе БЧ за кадр проходит ~10 км)
+            if (pic && pth.alive && pth.currentPos) P.meet.copy(pic.pos).sub(pth.currentPos).multiplyScalar(vT / (vT + vI)).add(pth.currentPos);
+            m.copy(P.meet).sub(focusedPos);
+            const gap = m.length();
+            const want = Math.min(gap, L * P.joinW);
+            if (gap > 1e-9) m.multiplyScalar(want / gap);
+            m.add(focusedPos);
             focusedPos = m;
           }
         } else if (cinematicMid) {

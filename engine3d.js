@@ -13084,6 +13084,9 @@ ${LOG_V}${air}${traj}
           // до этой отметки; у низких траекторий отметка ниже апогея. Физика и решатель встречи не меняются
           const peakKm = (threat.peakY || 0) / window.KM_TO_UNITS;
           let wantAltKm = 2.3 + 2.4 * Math.max(0, Math.min(1, (totalDistKm - 15) / 55)); // встреча 2,3–4,7 км (запас на разброс скорости ±0,1 км)
+          // у каждого РСЗО своя отметка (обстановка: загрузка расчёта, уточнение трека): разброс ±0,9 км внутри 2–5 км
+          if (threat.interceptAltJitterKm === undefined) threat.interceptAltJitterKm = (Math.random() - 0.5) * 1.8;
+          wantAltKm = Math.max(2.1, Math.min(4.8, wantAltKm + threat.interceptAltJitterKm));
           wantAltKm = Math.min(wantAltKm, Math.max(0.6, peakKm * 0.75));
           const pastApogee = solved.hitT >= 0.5;
           const descendedToBand = hitAltKm <= wantAltKm;

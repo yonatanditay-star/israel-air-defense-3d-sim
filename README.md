@@ -5,7 +5,7 @@
 **Live:** https://israel-air-defense-3d-sim.netlify.app
 
 ## Стек
-Чистый JavaScript + [Three.js r128](https://threejs.org/) (CDN), без сборки.
+Чистый JavaScript + [Three.js r128](https://threejs.org/) (лежит в `vendor/`), без сборки.
 
 | Файл | Назначение |
 |---|---|
@@ -14,6 +14,11 @@
 | `data.js` | Проекция карты, ТТХ систем ПВО, угрозы, города |
 | `engine3d.js` | 3D-движок (класс `DefenseEngine3D`) |
 | `app.js` | Логика UI, сценарии, статистика |
+| `power4.js`, `staging3d.js`, `solid-plume.js` | Сцена Power 4, ступени, дымные следы |
+| `intercept-audio.js`, `plume-audio.js`, `reentry-sound.js` | Звук |
+| `i18n.js` | Перевод RU / EN |
+| `mobile.js`, `mobile.css` | Интерфейс для телефона |
+| `data/borders.geojson` | Границы стран (Natural Earth) |
 | `tiles/` | Заранее скачанные тайлы EOX (Z4–Z12) |
 | `tools/bake_eox_tiles.py` | Скрипт, который их скачивает |
 

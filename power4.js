@@ -15,6 +15,7 @@
       { lat: 33.100, lon: 35.300, target: [32.915, 35.095] },
       { lat: 33.055, lon: 35.370, target: [32.835, 35.055] }
     ],
+    endSec: 72, // последние хлопки уже дошли: сцена завершается сама, батареи и настройки возвращаются
     preRollSec: 67, // тихий прогрев: летят только угрозы, перехватчики ждут на земле
     // [секунда пуска ракеты, номер пусковой, секунда показа, с которой её можно сбивать, высота встречи в км]
     salvo: [
@@ -217,6 +218,10 @@
           if (th.lastBmcCheckSim === Infinity && this.t >= th.releaseAt) th.lastBmcCheckSim = -1;
         }
       }
+      if (!this.warming && this.t >= CFG.endSec) {
+        e.stopPower4(true);
+        return;
+      }
       if (this.autoCam && !this.warming) this._placeCamera(this.t, false);
     }
 
@@ -314,6 +319,7 @@
         this.lookH += this.vh * h;
         this.lookP += this.vp * h;
       }
+      if (t > CFG.endSec - 4) fov = this.savedFov; // к концу угол обзора плавно возвращается к обычному
       const c = e.camera, df = fov - c.fov;
       if (Math.abs(df) > 0.01) {
         c.fov += df * (1 - Math.exp(-dt * F.zoomRate));
@@ -321,7 +327,7 @@
       }
     }
 
-    stop() {
+    stop(keepCamera = false) {
       if (!this.active) return;
       this.active = this.waiting = false;
       const e = this.e, S = this.saved;
@@ -346,9 +352,11 @@
       if (e.interceptAudio) e.interceptAudio.onArrive = null;
       e.camera.fov = this.savedFov;
       e.camera.updateProjectionMatrix();
-      e._lookOn = false;
-      Object.assign(e.targetCam, S.cam);
-      Object.assign(e.camState, S.state);
+      if (!keepCamera) {
+        e._lookOn = false;
+        Object.assign(e.targetCam, S.cam);
+        Object.assign(e.camState, S.state);
+      }
       this.plan = this.launchers = this.systemIds = this.held = this.track = null;
     }
   }

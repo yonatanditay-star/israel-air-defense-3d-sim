@@ -114,7 +114,7 @@
   }
 
   class PlumeAudio {
-    constructor(ctx) {
+    constructor(ctx, destination = ctx.destination) {
       this.ctx = ctx;
       this.buffers = makeBuffers(ctx);
       const sat = new Float32Array(2048), drive = 2.6;
@@ -126,7 +126,7 @@
       comp.attack.value = 0.004; comp.release.value = 0.18;
       this.out = ctx.createGain();
       this.out.gain.value = CFG.masterGain;
-      comp.connect(this.out).connect(ctx.destination);
+      comp.connect(this.out).connect(destination);
 
       const filter = (type, f, q) => { const n = ctx.createBiquadFilter(); n.type = type; n.frequency.value = f; if (q) n.Q.value = q; return n; };
       const gain = (v) => { const g = ctx.createGain(); g.gain.value = v; return g; };
@@ -138,7 +138,7 @@
       for (let i = 0; i < 1024; i++) curve[i] = Math.tanh(((i * 2) / 1023 - 1) * 2);
       soft.curve = curve; soft.oversample = '2x';
       this.loudOut = gain(CFG.loudGain);
-      lim.connect(gain(CFG.loudDrive)).connect(soft).connect(this.loudOut).connect(ctx.destination);
+      lim.connect(gain(CFG.loudDrive)).connect(soft).connect(this.loudOut).connect(destination);
       this.lim = lim;
       const loop = (buffer) => {
         const s = ctx.createBufferSource();

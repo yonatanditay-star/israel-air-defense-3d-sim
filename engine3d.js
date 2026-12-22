@@ -6306,10 +6306,8 @@ ${LOG_V}${air}${traj}
 
     // Точные реальные границы только между странами (Natural Earth 1:10m admin_0 — без областей!)
     async _loadRealCountryBorders() {
-      const urls = [
-        'https://cdn.jsdelivr.net/gh/nvkelso/natural-earth-vector@master/geojson/ne_10m_admin_0_boundary_lines_land.geojson',
-        'https://cdn.jsdelivr.net/gh/nvkelso/natural-earth-vector@master/geojson/ne_50m_admin_0_boundary_lines_land.geojson'
-      ];
+      // Вырезка по региону лежит на самом сайте; исходник — Natural Earth, общественное достояние
+      const urls = ['data/borders.geojson'];
 
       let geojson = null;
       for (const url of urls) {
@@ -8791,6 +8789,16 @@ ${LOG_V}${air}${traj}
 
     setSoundEnabled(val) {
       this.soundEnabled = !!val;
+      if (this.audioCtx) {
+        // Общий выход: выключение глушит всё сразу, вместе с уже звучащими хлопками и раскатами
+        const t = this.audioCtx.currentTime;
+        this.audioOut.gain.cancelScheduledValues(t);
+        this.audioOut.gain.setTargetAtTime(this.soundEnabled ? 1 : 0, t, 0.02);
+        if (this.soundEnabled) {
+          if (this.interceptAudio) this.interceptAudio.clear(); // взрывы, случившиеся без звука, не догоняют
+          this._wakeAudio();
+        }
+      }
       if (!this.soundEnabled && this.audioCtx) {
         if (this.rocketAudio) {
           this.rocketAudio.masterGain.gain.setTargetAtTime(0, this.audioCtx.currentTime, 0.08);
@@ -8804,7 +8812,7 @@ ${LOG_V}${air}${traj}
       }
     }
 
-    // Кинематографичный драматический саундтрек в стиле Hans Zimmer / Interstellar (струнный ансамбль + фортепианный арпеджио + таико + концертный ревербератор)
+    // Кинематографичный драматический саундтрек (своя прогрессия, без записей и чужих мелодий: струнный ансамбль + фортепианный арпеджио + таико + концертный ревербератор)
     _startTrailerMusic() {
       if (!this.soundEnabled || this._trailerMusic) return;
       this._ensureRocketAudio();
@@ -8815,7 +8823,7 @@ ${LOG_V}${air}${traj}
       const master = ctx.createGain();
       master.gain.setValueAtTime(0.0001, now);
       master.gain.exponentialRampToValueAtTime(0.65, now + 1.0);
-      master.connect(ctx.destination);
+      master.connect(this.audioOut);
 
       // Генерируем стерео-импульс концертного зала (2.6 с) для объёмного «кинотеатрального» звучания
       const sampleRate = ctx.sampleRate;
@@ -8898,12 +8906,13 @@ ${LOG_V}${air}${traj}
         });
       });
 
-      // Секвенсор: мягкое фортепианное арпеджио в стиле Interstellar + редкие глубокие удары таико (16 шагов = 1 такт)
+      // Секвенсор: мягкое фортепианное арпеджио + редкие глубокие удары таико (16 шагов = 1 такт)
       let step = 0;
       let chordIdx = 0;
       const stepMs = 265; // ~113 BPM
       const seqTimer = setInterval(() => {
         if (!this._trailerMusic || !this.audioCtx || !this.soundEnabled) return;
+        if (this.audioCtx.state !== 'running') return; // вкладка свёрнута: ноты не копятся, чтобы не грянуть разом
         const t = this.audioCtx.currentTime;
         const barStep = step % 16;
 
@@ -9004,6 +9013,7 @@ ${LOG_V}${air}${traj}
     // БПЛА → РСЗО «Град» → Крылатая «Сумар» → «Гадр» → «Шахаб-3» (каждая глава: цель → пуск ПВО → слежение за перехватчиком → замедленный перехват!)
     startTrailer(onChapter, onEnd, onFade, onPreload) {
       if (this.powerRunning) this.stopPower('trailer');
+      if (this.power4 && this.power4.active) this.clearSimulation(); // иначе трейлер запомнит настройки Power 4 как пользовательские
       this.stopTrailer(false);
       // Гарантируем, что в Трейлере стоят все 4 батареи ПВО и все 5 пусковых установок угроз!
       const missingLaunchers =
@@ -9382,7 +9392,26 @@ ${LOG_V}${air}${traj}
     // «suspended» (автозапуск запрещён) и «interrupted» (телефон, свёрнутая вкладка) — будим по действию пользователя
     _wakeAudio() {
       const c = this.audioCtx;
-      if (c && this.soundEnabled && c.state !== 'running' && c.state !== 'closed') c.resume().catch(() => {});
+      if (c && this.soundEnabled && !document.hidden && c.state !== 'running' && c.state !== 'closed') c.resume().catch(() => {});
+    }
+
+    // Общий выход всех звуков. До уровня 0,85 сигнал проходит без изменений, выше мягко скругляется и не
+    // доходит до 1, поэтому несколько громких событий сразу не дают хрипа
+    _makeAudioOut(ctx) {
+      const range = 4, knee = 0.85, n = 8193;
+      const curve = new Float32Array(n);
+      for (let i = 0; i < n; i++) {
+        const x = ((i * 2) / (n - 1) - 1) * range;
+        const a = Math.abs(x);
+        curve[i] = a <= knee ? x : Math.sign(x) * (knee + (0.99 - knee) * Math.tanh((a - knee) / (0.99 - knee)));
+      }
+      const out = ctx.createGain();
+      const pre = ctx.createGain();
+      pre.gain.value = 1 / range;
+      const limit = ctx.createWaveShaper();
+      limit.curve = curve;
+      out.connect(pre).connect(limit).connect(ctx.destination);
+      return out;
     }
 
     _ensureRocketAudio() {
@@ -9391,6 +9420,7 @@ ${LOG_V}${air}${traj}
       if (!AudioCtx) return null;
       if (!this.audioCtx) {
         this.audioCtx = new AudioCtx();
+        this.audioOut = this._makeAudioOut(this.audioCtx);
       }
       this._wakeAudio();
       if (this.rocketAudio) return this.rocketAudio;
@@ -9437,9 +9467,9 @@ ${LOG_V}${air}${traj}
       roarGain.gain.value = 0.72;
 
       // Слой 3: рёв боеголовки, горящей в атмосфере (отдельный модуль reentry-sound.js)
-      this.reentryAudio = new window.ReentrySound(ctx, ctx.destination);
-      this.plumeAudio = new window.PlumeAudio(ctx); // рёв двигателей с запаздыванием и Доплером
-      this.interceptAudio = new window.InterceptAudio(ctx);
+      this.reentryAudio = new window.ReentrySound(ctx, this.audioOut);
+      this.plumeAudio = new window.PlumeAudio(ctx, this.audioOut); // рёв двигателей с запаздыванием и Доплером
+      this.interceptAudio = new window.InterceptAudio(ctx, this.audioOut);
       this.interceptAudio.onStatus = (s) => this.onInterceptSoundStatus && this.onInterceptSoundStatus(s);
 
       const masterGain = ctx.createGain();
@@ -9453,7 +9483,7 @@ ${LOG_V}${air}${traj}
       roarFilter.connect(roarGain);
       roarGain.connect(masterGain);
 
-      masterGain.connect(ctx.destination);
+      masterGain.connect(this.audioOut);
       src.start();
 
       this.rocketAudio = { src, rumbleFilter, rumbleGain, roarFilter, roarGain, masterGain };
@@ -9484,7 +9514,7 @@ ${LOG_V}${air}${traj}
       uavOsc1.connect(uavFilter);
       uavOsc2.connect(uavFilter);
       uavFilter.connect(uavMaster);
-      uavMaster.connect(ctx.destination);
+      uavMaster.connect(this.audioOut);
       uavOsc1.start();
       uavOsc2.start();
       uavLfo.start();
@@ -9534,7 +9564,7 @@ ${LOG_V}${air}${traj}
 
       src.connect(bp);
       bp.connect(g);
-      g.connect(ctx.destination);
+      g.connect(this.audioOut);
       src.start(now);
       src.stop(now + dur + 0.05);
     }
@@ -9566,7 +9596,7 @@ ${LOG_V}${air}${traj}
       thumpGain.gain.linearRampToValueAtTime(0.95 * vol, now + 0.025);
       thumpGain.gain.exponentialRampToValueAtTime(0.001, now + 0.65);
       thumpOsc.connect(thumpGain);
-      thumpGain.connect(ctx.destination);
+      thumpGain.connect(this.audioOut);
       thumpOsc.start(now);
       thumpOsc.stop(now + 0.7);
 
@@ -9618,7 +9648,7 @@ ${LOG_V}${air}${traj}
       shaper.connect(gritF);
       lowF.connect(master);
       gritF.connect(master);
-      master.connect(ctx.destination);
+      master.connect(this.audioOut);
 
       noiseSrc.start(now);
       noiseSrc.stop(now + dur + 0.05);
@@ -9661,7 +9691,7 @@ ${LOG_V}${air}${traj}
       const out = ctx.createBiquadFilter();
       out.type = 'lowpass';
       out.frequency.value = airK > 0.95 ? 20000 : 160 + 2400 * airK;
-      out.connect(ctx.destination);
+      out.connect(this.audioOut);
 
       // 1. Ударная басовая волна взрыва (мгновенный мощный хлопок)
       const boomOsc = ctx.createOscillator();
@@ -9760,7 +9790,7 @@ ${LOG_V}${air}${traj}
 
       src.connect(hp);
       hp.connect(g);
-      g.connect(ctx.destination);
+      g.connect(this.audioOut);
       src.start(now);
       src.stop(now + dur + 0.05);
     }
@@ -10245,6 +10275,7 @@ ${LOG_V}${air}${traj}
       if (this.trailerRunning) this.stopTrailer(true);
       this._powerOnState = onState || null;
       this._powerInternal = true;
+      if (this.power4 && this.power4.active) this.clearSimulation(); // сначала вернуть настройки, которые меняет Power 4
       const saved = { timeScale: this.timeScale > 0 ? this.timeScale : 1, cinematicIntercept: this.cinematicIntercept };
       this.clearSimulation();
       const sc = this._powerScenario(kind);
@@ -10293,15 +10324,23 @@ ${LOG_V}${air}${traj}
       if (this.powerRunning) this.stopPower('power4');
       this.clearSimulation();
       if (!this.power4) this.power4 = new window.Power4Director(this);
+      const ts = this.timeScale > 0 ? this.timeScale : 1;
       this.setTimeScale(1);
+      if (this.callbacks.onTimeScaleAuto) this.callbacks.onTimeScaleAuto(1);
       this.power4.start(opts || {});
+      this.power4.savedTimeScale = ts;
       this._log('POWER 4 · Хайфа', 'Дневной залп, взгляд с земли на залив', '#38bdf8');
       if (this.onPower4State) this.onPower4State(true);
     }
 
-    stopPower4() {
+    // keepCamera — сцена доиграла сама: взгляд остаётся на месте, как после Power 1–3
+    stopPower4(keepCamera = false) {
       if (!this.power4 || !this.power4.active) return;
-      this.power4.stop();
+      this.power4.stop(keepCamera);
+      if (this.timeScale === 1 && this.power4.savedTimeScale !== 1) { // темп, выбранный до сцены
+        this.setTimeScale(this.power4.savedTimeScale);
+        if (this.callbacks.onTimeScaleAuto) this.callbacks.onTimeScaleAuto(this.timeScale);
+      }
       if (this.onPower4State) this.onPower4State(false);
     }
 
@@ -10934,8 +10973,11 @@ ${LOG_V}${air}${traj}
       });
       window.addEventListener('blur', () => this._releaseInput());
       document.addEventListener('visibilitychange', () => {
-        if (document.hidden) this._releaseInput();
-        else this._wakeAudio();
+        if (document.hidden) {
+          this._releaseInput();
+          // Кадры в скрытой вкладке не идут, поэтому и звук встаёт на паузу, иначе рёв двигателя тянулся бы без конца
+          if (this.audioCtx && this.audioCtx.state === 'running') this.audioCtx.suspend().catch(() => {});
+        } else this._wakeAudio();
       });
       const wake = () => this._wakeAudio();
       ['pointerdown', 'touchstart', 'keydown'].forEach((type) => window.addEventListener(type, wake, { capture: true, passive: true }));
@@ -14396,6 +14438,13 @@ ${LOG_V}${air}${traj}
       }
     }
 
+    // Геометрия модели и точки ракеты, которой больше нет в сцене. Материалы не трогаем: вместе с последним
+    // материалом пропала бы и собранная программа шейдера, и следующий пуск дал бы рывок
+    _freeVehicle(o) {
+      if (o.mesh) o.mesh.traverse((n) => { if (n.geometry && !n.isSprite) n.geometry.dispose(); });
+      if (o.dot) o.dot.geometry.dispose();
+    }
+
     clearSimulation() {
       if (this.plumeAudio) this.plumeAudio.clear();
       if (this.interceptAudio) this.interceptAudio.clear();
@@ -14457,6 +14506,8 @@ ${LOG_V}${air}${traj}
       this._resetAtmoIntercepts();
       this._resetLiquidPlumes();
       this._clearGroup(this.trailsGroup);
+      this.threats.forEach((t) => this._freeVehicle(t));
+      this.interceptors.forEach((i) => this._freeVehicle(i));
       this.threats = [];
       this.interceptors = [];
       this.lasers = [];
@@ -15507,7 +15558,10 @@ ${LOG_V}${air}${traj}
 
         this._updateTrailLine(threat, pos, camDist, 0.055);
       }
-      this.threats = this.threats.filter((t) => t.alive);
+      if (this.threats.some((t) => !t.alive)) {
+        for (const t of this.threats) if (!t.alive) this._freeVehicle(t);
+        this.threats = this.threats.filter((t) => t.alive);
+      }
 
       // Плавное затухание старых шлейфов (Trail Decay: 5.5–6.5 с после пролёта/перехвата)
       if (this.fadingTrails && this.fadingTrails.length) {
@@ -15760,7 +15814,10 @@ ${LOG_V}${air}${traj}
         this._updateTrailLine(ic, pos, icCamDist, 0.045);
       }
       this.solidPlume.update(simDt);
-      this.interceptors = this.interceptors.filter((i) => i.alive);
+      if (this.interceptors.some((i) => !i.alive)) {
+        for (const i of this.interceptors) if (!i.alive) this._freeVehicle(i);
+        this.interceptors = this.interceptors.filter((i) => i.alive);
+      }
 
       // 2. Теперь ставим камеру строго по свежей позиции цели, перехватчика или кинематографичной смотровой точки сбоку!
       if (this._followGlide && focusedPos) {
@@ -16133,12 +16190,12 @@ ${LOG_V}${air}${traj}
     }
 
     _loop(ts) {
-      const dt = Math.min(0.05, (ts - this.lastTs) / 1000);
+      requestAnimationFrame(this._loop); // первым: ошибка в одном кадре не останавливает картинку навсегда
+      const dt = Math.min(0.05, Math.max(0, (ts - this.lastTs) / 1000));
       this.lastTs = ts;
       this._update(dt);
       this.renderer.render(this.scene, this.camera);
       if (this.touchUi) this._adaptResolution(dt);
-      requestAnimationFrame(this._loop);
     }
   }
 

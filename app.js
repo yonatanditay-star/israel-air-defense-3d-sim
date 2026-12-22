@@ -1,6 +1,20 @@
 // Контроллер интерфейса тактической 3D-визуализации ПВО Израиля
 (function () {
   const canvas = document.getElementById('scene3d');
+  // Без WebGL 3D-сцена невозможна: вместо пустого экрана показываем причину
+  const probe = document.createElement('canvas');
+  const gl = window.THREE && (probe.getContext('webgl2') || probe.getContext('webgl'));
+  if (!gl) {
+    const msg = document.createElement('div');
+    msg.style.cssText = 'position:fixed;inset:0;z-index:999;display:flex;align-items:center;justify-content:center;padding:24px;background:#03070e;color:#e2e8f0;font:16px/1.5 system-ui,sans-serif;text-align:center';
+    msg.textContent = window.THREE
+      ? 'Браузер не смог включить 3D-графику (WebGL). Включите аппаратное ускорение в настройках браузера или откройте страницу в другом браузере.'
+      : 'Не удалось загрузить 3D-библиотеку. Обновите страницу.';
+    document.body.appendChild(msg);
+    return;
+  }
+  const loseProbe = gl.getExtension('WEBGL_lose_context');
+  if (loseProbe) loseProbe.loseContext();
   const layerListEl = document.getElementById('layerList');
   const specCardEl = document.getElementById('specCard');
   const activeTargetsListEl = document.getElementById('activeTargetsList');
@@ -80,9 +94,9 @@
   let lastNonZeroTimeScale = 1;
 
   const TIER_SHORT = {
-    4: 'КОСМОС',
-    3: 'ВЕРХНИЙ',
-    2: 'СРЕДНИЙ',
+    5: 'КОСМОС',
+    4: 'ВЕРХНИЙ',
+    3: 'СРЕДНИЙ',
     1: 'БЛИЖНИЙ'
   };
 
@@ -1543,7 +1557,10 @@
   });
   window.addEventListener('keydown', (e) => {
     if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA')) return;
-    if (engine.trailerRunning) return;
+    if (engine.trailerRunning) {
+      if (e.code === 'Escape') engine.stopTrailer();
+      return;
+    }
 
     if (e.code === 'Space') {
       // Только пауза/продолжить: без прокрутки страницы, без нажатия кнопки в фокусе, камера и слежение не меняются

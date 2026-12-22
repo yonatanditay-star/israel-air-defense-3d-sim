@@ -191,6 +191,7 @@
  "Залп всех": "Salvo all",
  "ЗАЛП": "SALVO",
  "ВРЕМЯ": "TIME",
+ ", цвета скорректированы · Подписи: Powered by": ", colors adjusted · Labels: Powered by",
  "(Contains modified Copernicus Sentinel data 2024) · Подписи: Powered by": "(Contains modified Copernicus Sentinel data 2024) · Labels: Powered by",
  "Следить за ступенью": "Follow stage",
  "📍 Кликните на карте, чтобы развернуть ПВО": "📍 Click on the map to deploy a battery",
@@ -236,7 +237,7 @@
  "Эшелоны ПВО слева («🛡 ПВО»)": "Defense tiers on the left («🛡 Defense»)",
  "— нажмите на любой комплекс, чтобы открыть его карточку ТТХ, перелететь камерой к батарее или запустить тестовую цель. Кнопка": "— click any system to open its spec card, fly to the battery or launch a test target. The button",
  "разворачивает новую батарею в любой точке карты.": "deploys a new battery anywhere on the map.",
- "Редактор ПУ («🎯 ПУ угроз») и Сценарии («⚡ Сценарии»)": "Launcher editor («🎯 Threat launchers») and Scenarios («⚡ Scenarios»)",
+ "Пусковые («ПУ угроз») и готовые сцены («Power»)": "Launchers («Threat launchers») and ready-made scenes («Power»)",
  "— двигайте пусковые установки (": "— move launchers (",
  "), меняйте их цель (": "), change their target (",
  ") в реальных пределах дальности или запускайте готовые боевые сценарии в 1 клик.": ") within real range limits, or run ready-made combat scenarios in 1 click.",
@@ -501,7 +502,7 @@
  "% — цель «": "% — target «",
  "» ушла от перехватчика": "» evaded the interceptor",
  "⚡ ОТДЕЛЕНИЕ СТУПЕНИ [": "⚡ STAGE SEPARATION [",
- "Двигатель отделён на высоте ~": "Booster separated at about",
+ "Двигатель отделён на высоте ~": "Booster separated at ~",
  "км · к цели летит боевая часть": "km · the warhead flies on to target",
  "⚡ ХЕЦ-3 · ОТДЕЛЕНИЕ 1-Й СТУПЕНИ": "⚡ ARROW 3 · 1ST STAGE SEPARATION",
  "Высота ~": "Altitude ~",
@@ -665,6 +666,16 @@
  "Переключатель языка": "Language switch",
  "Язык": "Language",
  "Удалить батарею": "Remove battery",
+ "> макс.": "> max",
+ "< мин.": "< min",
+ "Выберите цель дальше.": "Choose a farther target.",
+ "чтобы задать цель для": "to set the target for",
+ "чтобы задать цель для «": "to set the target for «",
+ "Запустить цель «": "Launch «",
+ "для проверки этого комплекса": "to test this system",
+ "» для проверки этого комплекса": "» to test this system",
+ "Браузер не смог включить 3D-графику (WebGL). Включите аппаратное ускорение в настройках браузера или откройте страницу в другом браузере.": "Your browser could not start 3D graphics (WebGL). Turn on hardware acceleration in the browser settings or open the page in another browser.",
+ "Не удалось загрузить 3D-библиотеку. Обновите страницу.": "The 3D library failed to load. Refresh the page.",
  "Удалить": "Remove",
  "Включить": "Enable"
 };
@@ -676,7 +687,8 @@
   const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/ /g, '\\s+');
   const L = 'А-Яа-яЁё';
   // длинные фразы раньше коротких; слово не режется посередине
-  const pattern = new RegExp([...table.keys()].sort((a, b) => b.length - a.length)
+  // «10 км», «0 км» — только целиком: внутри «90 км · …» такой ключ съел бы начало следующей фразы
+  const pattern = new RegExp([...table.keys()].filter((k) => !/^[\d ]+ [а-яё/]+$/i.test(k)).sort((a, b) => b.length - a.length)
     .map((k) => (new RegExp('^[' + L + ']').test(k) ? '(?<![' + L + '])' : '') + esc(k) + (new RegExp('[' + L + ']$').test(k) ? '(?![' + L + '])' : '')).join('|'), 'g');
   const cache = new Map();
   let lang = 'ru';

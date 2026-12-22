@@ -91,7 +91,7 @@
   }
 
   class InterceptAudio {
-    constructor(ctx) {
+    constructor(ctx, destination = ctx.destination) {
       this.ctx = ctx;
       this.onStatus = null;
       this.lastStatus = '';
@@ -112,7 +112,7 @@
       this.popCurve = new Float32Array(2048);
       for (let i = 0; i < 2048; i++) { const x = (i * 2) / 2048 - 1; this.popCurve[i] = Math.tanh(x * drv + 0.14 * x * x) / norm; }
       this.bus = ctx.createGain(); // пауза гасит всё, вместе с хвостами
-      this.bus.connect(ctx.destination);
+      this.bus.connect(destination);
       this.paused = false;
       this.comp = ctx.createDynamicsCompressor();
       this.comp.threshold.value = -12;

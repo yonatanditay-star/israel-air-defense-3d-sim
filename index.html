@@ -4,6 +4,8 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>ПВО / ПРО Израиля — Интерактивная 3D-визуализация эшелонов</title>
+  <meta name="description" content="Интерактивный 3D-симулятор эшелонированной ПРО Израиля: Железный купол, Праща Давида, Хец-2 и Хец-3 на карте региона." />
+  <link rel="icon" type="image/png" href="icons/icon-192.png" />
   <link rel="stylesheet" href="styles.css?v=20261230a" />
   <link rel="stylesheet" href="mobile.css?v=20261226a" />
   <script>
@@ -502,7 +504,7 @@
 
     <!-- Атрибуция картографических данных (меняется со стилем карты, видна и в режиме «Чистый экран») -->
     <div class="map-attribution" id="mapAttribution" data-style="satellite">
-      <span class="attr-satellite"><a href="https://cloudless.eox.at" target="_blank" rel="noopener">EOxCloudless https://cloudless.eox.at</a> by <a href="https://eox.at" target="_blank" rel="noopener">EOX IT Services GmbH</a> (Contains modified Copernicus Sentinel data 2024) · Подписи: Powered by <a href="https://www.esri.com" target="_blank" rel="noopener">Esri</a> · Sources: <a href="https://www.esri.com" target="_blank" rel="noopener">Esri</a>, <a href="https://www.here.com" target="_blank" rel="noopener">HERE</a>, <a href="https://www.garmin.com" target="_blank" rel="noopener">Garmin</a>, © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors, and the GIS user community</span>
+      <span class="attr-satellite"><a href="https://cloudless.eox.at" target="_blank" rel="noopener">EOxCloudless https://cloudless.eox.at</a> by <a href="https://eox.at" target="_blank" rel="noopener">EOX IT Services GmbH</a> (Contains modified Copernicus Sentinel data 2024), <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/" target="_blank" rel="noopener">CC BY-NC-SA 4.0</a>, цвета скорректированы · Подписи: Powered by <a href="https://www.esri.com" target="_blank" rel="noopener">Esri</a> · Sources: <a href="https://www.esri.com" target="_blank" rel="noopener">Esri</a>, <a href="https://www.here.com" target="_blank" rel="noopener">HERE</a>, <a href="https://www.garmin.com" target="_blank" rel="noopener">Garmin</a>, © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors, and the GIS user community</span>
       <span class="attr-tactical">Powered by <a href="https://www.esri.com" target="_blank" rel="noopener">Esri</a> · Sources: <a href="https://www.esri.com" target="_blank" rel="noopener">Esri</a>, <a href="https://www.here.com" target="_blank" rel="noopener">HERE</a>, <a href="https://www.garmin.com" target="_blank" rel="noopener">Garmin</a>, © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors, and the GIS user community</span>
     </div>
 
@@ -801,7 +803,7 @@
           <div class="help-step">
             <span class="help-num">2</span>
             <div>
-              <b>Редактор ПУ («🎯 ПУ угроз») и Сценарии («⚡ Сценарии»)</b> — двигайте пусковые установки (<code>↔</code>), меняйте их цель (<code>🎯</code>) в реальных пределах дальности или запускайте готовые боевые сценарии в 1 клик.
+              <b>Пусковые («ПУ угроз») и готовые сцены («Power»)</b> — двигайте пусковые установки (<code>↔</code>), меняйте их цель (<code>🎯</code>) в реальных пределах дальности или запускайте готовые боевые сценарии в 1 клик.
             </div>
           </div>
           <div class="help-step">
@@ -813,7 +815,7 @@
           <div class="help-step">
             <span class="help-num">4</span>
             <div>
-              <b>Камера и время</b> — <code>WASD</code> + <code>Q/E</code>, мышь + колесо, <code>Space</code> для мгновенной паузы, <code>T</code> для шлейфов и скорости от <code>0.01×</code> до <code>100×</code> внизу.
+              <b>Камера и время</b> — <code>WASD</code> + <code>Q/E</code>, мышь + колесо, <code>Space</code> для мгновенной паузы, <code>T</code> для шлейфов и скорости от <code>0.1×</code> до <code>100×</code> внизу.
             </div>
           </div>
         </div>
@@ -829,17 +831,17 @@
     <button class="power-opt" role="menuitem" data-power="3"><b>Power 3</b><span>РСЗО → «Железный купол»</span></button>
     <button class="power-opt" role="menuitem" data-power="4" title="Хайфа · дневной залп · 67 с"><b>Power 4</b><span>Хайфа · дневной залп</span></button>
   </div>
-  <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/build/three.min.js"></script>
-  <script src="i18n.js?v=20261230Zb"></script>
+  <script src="vendor/three-0.128.0.min.js"></script>
+  <script src="i18n.js?v=20270101a"></script>
   <script src="data.js?v=20261224a"></script>
   <script src="staging3d.js?v=20261221s"></script>
   <script src="solid-plume.js?v=20261231H"></script>
   <script src="reentry-sound.js?v=20261220m7"></script>
-  <script src="plume-audio.js?v=20261231k"></script>
-  <script src="intercept-audio.js?v=20261231y"></script>
-  <script src="power4.js?v=20261231P"></script>
-  <script src="engine3d.js?v=20261231M"></script>
-  <script src="app.js?v=20261231d"></script>
+  <script src="plume-audio.js?v=20270101a"></script>
+  <script src="intercept-audio.js?v=20270101a"></script>
+  <script src="power4.js?v=20270101a"></script>
+  <script src="engine3d.js?v=20270101a"></script>
+  <script src="app.js?v=20270101a"></script>
   <script src="mobile.js?v=20261226a"></script>
 </body>
 </html>

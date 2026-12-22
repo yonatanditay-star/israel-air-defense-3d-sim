@@ -3484,6 +3484,9 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
         const dl = this._dolly || (this._dolly = { h: null, peak: 0, center: new THREE.Vector3(), userAim: false });
         dl.h = h;
         dl.peak = EXO_DOLLY_CONFIG.minDistKm * window.KM_TO_UNITS;
+        dl.vel = 0;
+        dl.endMul = 1;
+        dl.peakPrev = 0;
         dl.userAim = false;
         dl.ending = false;
         dl.on = true;
@@ -9768,10 +9771,23 @@ ${LOG_V}${air}${traj}
       const s = Math.min(1, h.age / D.impactHoldSimSec);
       // Ближе стартовой дистанции (кинокадр стоял в 100 м от точки встречи) — быстро, но плавно выходим на неё,
       // чтобы не оказаться внутри вспышки; дальше — медленный отъезд
-      const near = this.camState.distance < D.minDistKm * U;
-      const lam = near ? (this.powerRunning ? 6 * qi : 6) : D.pullBackLambda * s * s * (3 - 2 * s) * (dl.ending ? 2.5 : 1);
-      const k = 1 - Math.exp(-lam * Math.min(dt, 0.05));
-      this.camState.distance += (dl.peak - this.camState.distance) * k;
+      // Без переключения «близко/далеко»: быстрый выход из вспышки плавно перетекает в медленный отъезд,
+      // а скорость отъезда сглажена (нет рывков при смене темпа и в конце сцены)
+      const rdt = Math.min(dt, 0.05);
+      const dKm = this.camState.distance / U;
+      const wf = Math.max(0, Math.min(1, (dKm - D.minDistKm * 0.4) / (D.minDistKm * 0.8)));
+      const wFar = wf * wf * (3 - 2 * wf);
+      dl.endMul = (dl.endMul || 1) + ((dl.ending ? 2.5 : 1) - (dl.endMul || 1)) * (1 - Math.exp(-3 * rdt));
+      const lam = 6 * qi * (1 - wFar) + D.pullBackLambda * s * s * (3 - 2 * s) * dl.endMul * wFar;
+      const vDes = (dl.peak - this.camState.distance) * lam;
+      // Разгон — быстрее, торможение — мягче: пока гало растёт, отъезд не «проседает» между фазами
+      const vRate = vDes >= (dl.vel || 0) ? 5 : dl.ending ? 4 : 1.3;
+      dl.vel = (dl.vel || 0) + (vDes - (dl.vel || 0)) * (1 - Math.exp(-vRate * rdt));
+      // К конечной дистанции камера подходит по экспоненте, без упора в неё на ходу
+      const peakRate = Math.max(0, dl.peak - (dl.peakPrev || dl.peak)) / Math.max(1e-3, rdt);
+      dl.peakPrev = dl.peak;
+      if (dKm > D.minDistKm * 1.2) dl.vel = Math.min(dl.vel, Math.max(0, dl.peak - this.camState.distance) * 2.2 + peakRate);
+      this.camState.distance = Math.min(dl.peak, this.camState.distance + dl.vel * rdt);
       this.targetCam.distance = this.camState.distance;
     }
 

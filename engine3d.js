@@ -453,7 +453,10 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
             float seaMx = max(diffuseColor.r, max(diffuseColor.g, diffuseColor.b));
             float seaHue = clamp((diffuseColor.b - diffuseColor.r) * 60.0 + 0.3, 0.0, 1.0);
             float seaBlue = smoothstep(0.06, 0.12, diffuseColor.b - diffuseColor.r) * smoothstep(0.02, 0.06, diffuseColor.b - diffuseColor.g);
-            float seaK = max(max(smoothstep(0.20, 0.12, seaMx) * seaHue, smoothstep(0.07, 0.04, seaMx)), seaBlue);
+            // Почти чёрное — вода, только если не зеленит: тени на суше (0,3,0) вырезали в тайле дырку,
+            // и сквозь неё острым светлым клином торчал слой карты под ним
+            float seaBlack = smoothstep(0.07, 0.04, seaMx) * smoothstep(-0.009, 0.0, diffuseColor.b - diffuseColor.g);
+            float seaK = max(max(smoothstep(0.20, 0.12, seaMx) * seaHue, seaBlack), seaBlue);
             if (seaK > 0.985) discard;
             diffuseColor.a *= 1.0 - seaK;
           }`
@@ -737,7 +740,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
         dustShare: 0.25,
         jet: { count: 14, lengthKm: [0.014, 0.022], widthKm: [0.006, 0.012], lifeSec: [3, 5], alpha: 0.74 },
         roll: { count: 16, radiusKm: [0.012, 0.02], puffKm: [0.006, 0.01], lifeSec: [4, 6], alpha: 0.64 },
-        engulf: { boxFrac: 0.4, count: 22, padKm: 0.002, swirlKm: 0.003, riseKm: 0.003, puffKm: [0.0045, 0.008], sec: [1.5, 2.5], alpha: 0.86, revealSec: [2, 4] },
+        engulf: { boxFrac: 0.6, count: 44, padKm: 0.002, swirlKm: 0.003, riseKm: 0.003, puffKm: [0.0045, 0.008], sec: [2.5, 4], alpha: 0.86, revealSec: [5, 9] },
         column: { count: 8, heightKm: 0.05, sec: 0.4, accel: 200, puffKm: [0.004, 0.008], lifeSec: [3, 4.5], alpha: 0.55 },
         dust: { count: 16, radiusKm: [0.02, 0.025], puffKm: [0.004, 0.007], lifeSec: [1.6, 2.6], alpha: 0.45 },
         glow: { radiusKm: 0.012, sec: [0.6, 1.2], intensity: 0.85 },

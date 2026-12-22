@@ -31,6 +31,14 @@
     #include <logdepthbuf_pars_vertex>
     uniform float uClock, uPx, uPass, uHazeOn, uOnePass, uPush;
     varying float vHaze; varying vec3 vRay;
+    // Глубина стартового дыма. Обычный тест глубины вырезал его по силуэту своей ПУ: почти все клубы стоят дальше
+    // её передней стенки. Поэтому дым проверяется так, будто он у передней грани СВОЕЙ ПУ (unit: центр, радиус):
+    // саму установку и всё за ней он закрывает, а то, что стоит ближе к камере, по-прежнему закрывает его
+    float launchDepth(float w, vec4 unit, float k) {
+      if (unit.w <= 0.0) return 1.0 + w;
+      float front = -(viewMatrix * vec4(unit.xyz, 1.0)).z - unit.w;
+      return 1.0 + mix(w, min(w, max(front, 0.12 * w)), k);
+    }
     vec3 drift(vec3 p, float age) {
       float a = max(age, 0.0), km = p.y * 4.0;
       // Дым повисает там, где вышел: первые секунды почти стоит, потом его медленно сносит слабый ветер
@@ -82,6 +90,8 @@
       this.clock = 0;
       this.lastDeath = 0;
       this.tracked = [];
+      this.units = []; // последние пуски: габарит ПУ и точка пуска
+      this.unitNow = null;
       const small = !!engine.touchUi;
       this.maxSegs = small ? 3500 : 9000;
       this.maxPuffs = small ? 2500 : 8000;
@@ -160,7 +170,7 @@
     _meshes(geo, vertexShader, fragmentShader, orders) {
       return orders.map((order, i) => {
         const mat = new THREE.ShaderMaterial({
-          uniforms: { ...this.u, uPass: { value: orders.length > 1 && i === 0 ? 1 : 0 }, uOnePass: { value: 0 }, uPush: { value: 0 } },
+          uniforms: { ...this.u, uPass: { value: orders.length > 1 && i === 0 ? 1 : 0 }, uOnePass: { value: 0 }, uPush: { value: 0 }, uNear: { value: 0 } },
           vertexShader,
           fragmentShader,
           transparent: true,
@@ -180,7 +190,7 @@
       });
     }
     _buildRibbon() {
-      this.rib = this._ring(this.maxSegs, ['iA', 'iB', 'iTA', 'iTB', 'iP']);
+      this.rib = this._ring(this.maxSegs, ['iA', 'iB', 'iTA', 'iTB', 'iP', 'iU']);
       const g = this.rib.g;
       g.setAttribute('position', new THREE.Float32BufferAttribute([0, -1, 0, 1, -1, 0, 1, 1, 0, 0, 1, 0], 3));
       g.setIndex([0, 1, 2, 0, 2, 3]);
@@ -191,6 +201,8 @@
         attribute vec4 iA, iB;   // концы отрезка и время рождения
         attribute vec4 iTA, iTB; // направление пути, расстояние вдоль следа (м)
         attribute vec4 iP;       // r0, r1 (м), срок жизни (со знаком минус — малая ракета), плотность + рваность
+        attribute vec4 iU;       // своя ПУ: центр, радиус (0 — нет)
+        uniform float uNear;     // 1 — проход первых ~95 м следа поверх ПУ
         varying vec3 vSide, vView; varying vec4 vS; varying float vA, vRag;
         void main() {
           vec4 P = mix(iA, iB, position.x);
@@ -198,6 +210,7 @@
           float life = abs(iP.z), age = uClock - P.w, t = clamp(age / life, 0.0, 1.0);
           vec3 c = P.xyz + drift(P.xyz, age);
           float km = P.y * 4.0;
+          float nearK = iU.w > 0.0 ? 1.0 - smoothstep(50.0, 95.0, T.w) : 0.0;
           vec3 to = cameraPosition - c;
           float dist = length(to);
           float liquid = step(200.0, iP.w);
@@ -210,6 +223,7 @@
           // Без провала у горизонта: плотность снижается плавно и неглубоко (было ×0,42 уже к 9 км)
           float liquidK = mix(1.0, 0.7, smoothstep(2.0, 14.0, km)) * mix(1.0, 0.45, smoothstep(14.0, 38.0, km)) * (1.0 - smoothstep(60.0, 90.0, km));
           a *= mix(solidK, liquidK, liquid);
+          a *= mix(1.0 - nearK, nearK, uNear);
           if (iP.z < 0.0) a *= 1.0 - smoothstep(80.0, 125.0, dist);
           float r = mix(iP.x, iP.y, 1.0 - exp(-max(age, 0.0) / 5.0)) * (1.0 + 0.9 * liquid * (1.0 - smoothstep(0.1, 1.6, km))) * (1.0 + mix(1.4, 4.5, liquid) * smoothstep(16.0, mix(45.0, 70.0, liquid), km)) * (1.0 + 0.4 * t) * ${M};
           r *= mix(0.22, 1.0, 1.0 - exp(-(behind + age * 12.0) / (iP.x * 7.0)));
@@ -224,7 +238,10 @@
           vec4 mvPosition = viewMatrix * vec4(c + side * position.y * w, 1.0);
           gl_Position = projectionMatrix * mvPosition;
           #include <logdepthbuf_vertex>
-          if (uClock - max(iA.w, iB.w) > life) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+          #ifdef USE_LOGDEPTHBUF_EXT
+            if (uNear > 0.5) vFragDepth = launchDepth(gl_Position.w, iU, smoothstep(0.2, 0.7, age)); // только что вышедшую ракету дым не закрывает
+          #endif
+          if (uClock - max(iA.w, iB.w) > life || (uNear > 0.5 && (iU.w <= 0.0 || iTA.w > 95.0))) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
         }`,
         `${this.haze.GLSL}
         ${FRAG}
@@ -246,17 +263,19 @@
           a = min(a, 0.96);
           gl_FragColor = vec4(smokeColorS(nrm, n, vS.w, 0.0, 1.0) * a, a);
         }`,
-        [13.9, 23]
+        [13.9, 23, 23.05]
       );
+      // Третий проход: начало следа у площадки, рисуется в группе стартового дыма после моделей ПУ
+      this.ribMeshes[2].material.uniforms.uNear.value = 1;
+      this.ribMeshes[2].material.uniforms.uOnePass.value = 1;
     }
     _buildPuffs() {
-      this.puf = this._ring(this.maxPuffs, ['iA', 'iV', 'iP', 'iG']);
+      this.puf = this._ring(this.maxPuffs, ['iA', 'iV', 'iP', 'iG', 'iU']);
       this.pufMeshes = this._puffMeshes(this.puf.g);
       // Стартовые облака: те же клубы в отдельном кольце, при залпе переиспользуются самые старые
-      this.lpuf = this._ring(this.maxLaunchPuffs, ['iA', 'iV', 'iP', 'iG']);
+      this.lpuf = this._ring(this.maxLaunchPuffs, ['iA', 'iV', 'iP', 'iG', 'iU']);
       this.lpufMeshes = this._puffMeshes(this.lpuf.g);
-      // Стартовый дым рисуется одним проходом ПОСЛЕ моделей ПУ (renderOrder 22) и клубы выдвинуты к камере:
-      // клуб с центром внутри корпуса честно ложится поверх кузова, колёс и контейнера
+      // Стартовый дым рисуется одним проходом ПОСЛЕ моделей ПУ, глубина — по передней грани своей ПУ (launchDepth)
       for (const m of this.lpufMeshes) {
         m.material.uniforms.uOnePass.value = 1;
         m.material.uniforms.uPush.value = 0.85;
@@ -268,6 +287,7 @@
       this.lpufGroup.renderOrder = 30;
       this.e.scene.add(this.lpufGroup);
       for (const m of this.lpufMeshes) this.lpufGroup.add(m);
+      this.lpufGroup.add(this.ribMeshes[2]);
     }
     _puffMeshes(g) {
       g.setAttribute('position', new THREE.Float32BufferAttribute([-1, -1, 0, 1, -1, 0, 1, 1, 0, -1, 1, 0], 3));
@@ -282,6 +302,7 @@
         // Флаги: 1 — пыль, 2 — приплюснутый вал у земли, 4 — подсвечен факелом снизу, 8 — дальнее пятно старта,
         // 16 — плоское пятно, лежащее на земле (закрывает поверхность, прямой линии среза не бывает)
         attribute vec4 iG; // высота земли под клубом, 1 — гасить у земли, время подсветки факелом (с)
+        attribute vec4 iU; // своя ПУ: центр, радиус (0 — нет)
         uniform float uH;
         varying vec2 vQ; varying vec4 vR; varying vec3 vX, vY, vZ; varying float vGlow, vDust, vHot, vGY, vGH, vGOn, vLie, vShade;
         void main() {
@@ -289,9 +310,8 @@
           if (t < 0.0 || t >= 1.0) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }
           float fl = floor(iP.w);
           float dust = mod(fl, 2.0), squash = mod(floor(fl / 2.0), 2.0), hot = mod(floor(fl / 4.0), 2.0), far = mod(floor(fl / 8.0), 2.0), lie = mod(floor(fl / 16.0), 2.0);
-          // 32 — клуб обволакивания, прижатый к ПУ: почти не сносится ветром; floor(fl/64) — на сколько метров
-          // его квад выдвигается к камере сверх своего радиуса (полудиагональ ПУ): клубы и с дальней стороны ложатся поверх корпуса
-          float hug = mod(floor(fl / 32.0), 2.0), hugPush = floor(fl / 64.0) * ${M};
+          // 32 — клуб обволакивания, прижатый к ПУ: почти не сносится ветром; 64 — клуб начала следа (светлая тень, как у ленты)
+          float hug = mod(floor(fl / 32.0), 2.0), trail = mod(floor(fl / 64.0), 2.0);
           vec3 c = iA.xyz + (iV.xyz * 1.6 * (1.0 - exp(-age / 1.6)) + drift(iA.xyz, age)) * (1.0 - 0.7 * hug);
           vec3 to = cameraPosition - c;
           float dist = length(to), seed = fract(iP.w), km = c.y * 4.0;
@@ -318,7 +338,7 @@
           vR = vec4(position.xy, seed, a);
           vDust = dust;
           vLie = lie;
-          vShade = 1.0 - uOnePass; // клубы следа в полёте — светлая тень; стартовые облака у земли — прежний цвет
+          vShade = max(1.0 - uOnePass, trail); // клубы следа в полёте — светлая тень; стартовые облака у земли — прежний цвет
           vGlow = 0.5 * exp(-age / 0.1) * (1.0 - vDust);
           vHot = hot * exp(-age / max(iG.z, 0.2)); // подсветка факелом снизу, время — по классу ПУ
           vec3 off = (vX * position.x + vY * position.y) * r;
@@ -335,15 +355,14 @@
             vGOn = 0.0;
             // Ребром к камере пятно не показываем: с низкого ракурса его плоскость дала бы линию по низу колёс
             vR.w *= smoothstep(0.1, 0.5, abs(to.y) / dist) * mix(1.0, 0.55, smoothstep(0.6, 0.95, abs(to.y) / dist)); // сверху — не плоский белый блин
-          } else if (uPush > 0.0) {
-            // Квад клуба выдвинут к камере на долю радиуса, экранный размер тот же: глубина — по передней стороне клуба
-            float push = min(r * uPush + hugPush, dist * 0.5);
-            off *= (dist - push) / dist;
-            c += (to / dist) * push;
           }
           vec4 mvPosition = viewMatrix * vec4(c + off, 1.0);
           gl_Position = projectionMatrix * mvPosition;
           #include <logdepthbuf_vertex>
+          #ifdef USE_LOGDEPTHBUF_EXT
+            // Пятна на земле остаются под ПУ; у клуба глубина — по его передней стороне
+            if (uPush > 0.0 && lie < 0.5) vFragDepth = launchDepth(max(gl_Position.w - r * uPush, gl_Position.w * 0.5), iU, mix(1.0, smoothstep(0.2, 0.7, age), trail));
+          #endif
         }`,
         `${this.haze.GLSL}
         ${FRAG}
@@ -546,12 +565,14 @@
     // flags: 1 — пыль, 2 — вал у земли, 4 — подсвечен факелом, 8 — дальнее пятно (см. шейдер клубов)
     // ground — { y, hot }: высота опоры и время подсветки факелом; без него клуб висит свободно
     // plateau — доля жизни с полной плотностью, потом медленный хвост рассеивания (0 — старый профиль следа)
-    _puff(p, v, birth, life, r0, r1, alpha, flags, ring = this.puf, ground = null, plateau = 0) {
+    _puff(p, v, birth, life, r0, r1, alpha, flags, ring = this.puf, ground = null, plateau = 0, unit = null) {
       const i = ring === this.lpuf ? this._nextLaunch(ring) : this._next(ring);
       this._put(ring, i, 'iA', p.x, p.y, p.z, birth);
       this._put(ring, i, 'iV', v.x, v.y, v.z, life);
       this._put(ring, i, 'iP', r0, r1, alpha, (+flags || 0) + rnd(0.01, 0.98));
       this._put(ring, i, 'iG', ground ? ground.y : 0, ground ? 1 : 0, ground ? ground.hot : 0.45, plateau);
+      const w = unit || (ring === this.lpuf ? this.unitNow : null);
+      this._put(ring, i, 'iU', w ? w.x : 0, w ? w.y : 0, w ? w.z : 0, w ? w.r : 0);
       this.lastDeath = Math.max(this.lastDeath, birth + life);
     }
     // Тёплое пятно света от факела на земле под точкой пуска: плоский квад, без источников света
@@ -611,6 +632,8 @@
       this._put(this.rib, i, 'iTA', a.dx, a.dy, a.dz, a.s);
       this._put(this.rib, i, 'iTB', b.dx, b.dy, b.dz, b.s);
       this._put(this.rib, i, 'iP', K.r0, K.r1, st.life * (K.small ? -1 : 1), Math.round(K.alpha * 100) + (K.liquid ? 200 : 0) + K.rag * 0.95);
+      const w = st.unit;
+      this._put(this.rib, i, 'iU', w ? w.x : 0, w ? w.y : 0, w ? w.z : 0, w ? w.r : 0);
       this.lastDeath = Math.max(this.lastDeath, b.t + st.life);
     }
 
@@ -662,6 +685,11 @@
       const now = this.clock;
       const box = this._unitBox(unit, origin);
       const ground = box.min.y + C.groundLiftKm * 1000 * U;
+      // Своя ПУ для глубины дыма: центр и радиус габарита вместе с мачтой и рамой; начало следа находит её по точке пуска
+      const ux = (box.max.x - box.min.x) / 2, uy = (box.max.y - box.min.y) / 2, uz = (box.max.z - box.min.z) / 2;
+      this.unitNow = { x: box.min.x + ux, y: box.min.y + uy, z: box.min.z + uz, r: Math.hypot(ux, uy * 0.5, uz), ox: origin.x, oy: origin.y, oz: origin.z };
+      this.units.push(this.unitNow);
+      if (this.units.length > 32) this.units.shift();
       const G = { y: ground, hot: rnd(P.glow.sec[0], P.glow.sec[1]) * 0.6 };
       const rr = (a) => rnd(a[0], a[1]);
       // Четыре независимых таймера: glow.sec — подсветка, engulf.sec — плотная фаза (плато дыма вокруг неё),
@@ -670,6 +698,12 @@
       const plat = (life, k = 1) => Math.min(0.3, (peakS * k) / life);
       // Обволакивание — вокруг пускового блока (у ПВО — контейнер, а не мачты и радар узла)
       const bb = block ? this._blockBox(block) : box;
+      if (block) {
+        // Плюс рама, опоры, кабина и низ мачты рядом с блоком — но не дальше половины его размера
+        const gx = (bb.max.x - bb.min.x) / 2, gy = (bb.max.y - bb.min.y) / 2, gz = (bb.max.z - bb.min.z) / 2;
+        bb.min.set(Math.max(box.min.x, bb.min.x - gx), bb.min.y, Math.max(box.min.z, bb.min.z - gz));
+        bb.max.set(Math.min(box.max.x, bb.max.x + gx), Math.min(box.max.y, bb.max.y + gy * 0.4), Math.min(box.max.z, bb.max.z + gz));
+      }
       const cx = (bb.min.x + bb.max.x) / 2;
       const cz = (bb.min.z + bb.max.z) / 2;
       const hx = Math.max(2 * U, (bb.max.x - bb.min.x) / 2);
@@ -744,15 +778,15 @@
       const E = P.engulf;
       const pad = m(E.padKm) * U;
       const back = inclined ? 0.35 : 0; // у наклонных ПУ дым гуще у кормы (по −launchDir)
-      // Вынос квадов клубов обволакивания к камере (м, кодируется в флагах ×64): полудиагональ габарита ПУ
-      const hugBits = 64 * Math.min(40, Math.round(Math.hypot(hx, hz, (top - ground) * 0.5) / U));
+      const aN = Math.random() * Math.PI * 2;
       for (let i = 0; i < E.count; i++) {
         // Оболочка вокруг блока: спереди, по бокам, сзади, у колёс и над контейнером (не только внутри корпуса)
-        const an = Math.random() * Math.PI * 2;
-        const sh = rnd(0.75, 1.15);
+        // Равномерно по кругу и высоте (золотой угол): со случайными углами перед контейнером оставались дыры
+        const an = i * 2.39996 + aN + rnd(-0.25, 0.25);
+        const sh = 0.2 + 0.9 * Math.sqrt(((i * 0.618034) % 1)); // по всему объёму: и над серединой контейнера, не только кольцом
         p.set(
           cx + Math.cos(an) * (hx + pad) * sh + bx * back * hx,
-          ground + Math.pow(Math.random(), 0.8) * (top - ground + pad * 0.6),
+          ground + Math.pow((i + Math.random()) / E.count, 0.8) * (top - ground + pad * 0.6),
           cz + Math.sin(an) * (hz + pad) * sh + bz * back * hz
         );
         const ox = p.x - cx;
@@ -767,7 +801,17 @@
         // Плотно E.sec, затем ПУ проступает revealSec: клуб прижат к ней (флаг 32) и редеет до нуля
         const peakE = rr(E.sec);
         const lifeE = peakE + rr(E.revealSec || [2, 4]);
-        this._puff(p, v, now + rnd(0, 0.12), lifeE, r1 * 0.7, r1 * 1.35, E.alpha, 4 | 32 | (Math.random() < P.dustShare * 0.5 ? 1 : 0) | hugBits, R, G, peakE / lifeE);
+        this._puff(p, v, now + rnd(0, 0.12), lifeE, r1 * 0.95, r1 * 1.45, E.alpha, 4 | 32, R, G, peakE / lifeE);
+      }
+      // 3а. Редкая дымка у корпуса на всё время остаточного дыма: ПУ не стоит резкой посреди дымящегося пятна
+      for (let i = 0; i < 10; i++) {
+        const an = i * 2.39996 + aN;
+        const sh = Math.sqrt((i + 0.5) / 10);
+        p.set(cx + Math.cos(an) * hx * sh, ground + rnd(0.1, 0.9) * (top - ground), cz + Math.sin(an) * hz * sh);
+        v.set(rnd(-1, 1), rnd(0.2, 0.8), rnd(-1, 1)).multiplyScalar(m(E.swirlKm) * U / 1.6);
+        const r1 = Math.max(m(rr(E.puffKm)), (E.boxFrac || 0.35) * ((hx + hz) / 2 / U) * rnd(1.1, 1.5));
+        const lh = rr(T.smokeLifeSec);
+        this._puff(p, v, now + rnd(0.1, 0.3), lh, r1 * 0.8, r1 * 1.6, 0.34, 4 | 32, R, G, plat(lh));
       }
       // 3б. Шапка над крышей: клубы по площади габарита на 1–3,5 м выше Box3.max.y — ПУ укрыта и с верхнего ракурса
       const capN = Math.max(8, Math.round(E.count * 0.5));
@@ -781,7 +825,7 @@
         const r1 = Math.max(m(rr(E.puffKm)), (E.boxFrac || 0.35) * ((hx + hz) / 2 / U) * rnd(1.0, 1.4));
         const peakC = rr(E.sec);
         const lifeC = peakC + rr(E.revealSec || [2, 4]);
-        this._puff(p, v, now + rnd(0.02, 0.15), lifeC, r1 * 0.7, r1 * 1.4, E.alpha * 0.85, 4 | 32 | hugBits, R, G, peakC / lifeC);
+        this._puff(p, v, now + rnd(0.02, 0.15), lifeC, r1 * 0.95, r1 * 1.5, E.alpha, 4 | 32, R, G, peakC / lifeC);
       }
       // 4. Столб над площадкой вдоль оси пуска: компактный, связывает облако со следом
       const col = P.column;
@@ -823,13 +867,16 @@
 
     _state(o, kind, isThreat) {
       const K = KINDS[kind];
-      return { o, kind, K, isThreat, life: rnd(...K.life), flame: K.flameSec ? rnd(...K.flameSec) : 0, el: 0, on: false, open: -1, a: null, last: null, gap: 0, seed: Math.random() * 10, ignT: 0, motor: null, ...this._birth(o, isThreat) };
+      return { o, kind, K, isThreat, life: rnd(...K.life), flame: K.flameSec ? rnd(...K.flameSec) : 0, el: 0, on: false, open: -1, a: null, last: null, gap: 0, seed: Math.random() * 10, ignT: 0, motor: null, unit: null, ...this._birth(o, isThreat) };
     }
     // След начинается у самой трубы, даже если первый кадр после пуска длился секунды
     _birth(o, isThreat) {
       const p = isThreat ? this.e._threatPosAt(o, 0) : o.launchPos;
       const d = isThreat ? this.e._threatPosAt(o, 0.002).sub(p).normalize() : this._d.copy(o.launchDir).normalize();
-      return { on: true, last: { x: p.x, y: p.y, z: p.z, dx: d.x, dy: d.y, dz: d.z, t: this.clock - (o.elapsedSim || 0), s: 0 } };
+      const near = (w) => Math.hypot(w.ox - p.x, w.oy - p.y, w.oz - p.z);
+      let unit = null;
+      for (const w of this.units) if (near(w) < 0.01 && (!unit || near(w) <= near(unit))) unit = w; // не дальше 40 м от точки пуска
+      return { unit, on: true, last: { x: p.x, y: p.y, z: p.z, dx: d.x, dy: d.y, dz: d.z, t: this.clock - (o.elapsedSim || 0), s: 0 } };
     }
     _where(st) {
       return st.isThreat ? st.o.currentPos : st.o.pos;
@@ -993,7 +1040,7 @@
         // Лёгкий боковой разброс и разный размер — столб неровный и турбулентный; плотность на клуб ниже, т.к. их втрое больше
         const j = K.r0 * 0.35 * M;
         this._p.set(c.x + rnd(-j, j), c.y + rnd(-j, j), c.z + rnd(-j, j));
-        this._puff(this._p, v, c.t, st.life * rnd(0.55, 0.9), K.r0 * rnd(0.7, 1.3), K.r1 * rnd(0.7, 1.35), 0.4 * K.alpha, 0);
+        this._puff(this._p, v, c.t, st.life * rnd(0.55, 0.9), K.r0 * rnd(0.7, 1.3), K.r1 * rnd(0.7, 1.35), 0.4 * K.alpha, st.unit ? 64 : 0, st.unit ? this.lpuf : this.puf, null, 0, st.unit);
       }
     }
 
@@ -1001,8 +1048,12 @@
       if (ring.hi < 0) return;
       const count = (ring.hi - ring.lo + 1) * 4;
       for (const a of Object.values(ring.a)) {
-        a.updateRange.offset = ring.lo * 4;
-        a.updateRange.count = count;
+        // Прошлая порция ещё не ушла на видеокарту (кадр без отрисовки) — диапазоны объединяются, клубы не теряются
+        const ur = a.updateRange;
+        const from = ur.count > 0 ? Math.min(ur.offset, ring.lo * 4) : ring.lo * 4;
+        const to = ur.count > 0 ? Math.max(ur.offset + ur.count, ring.lo * 4 + count) : ring.lo * 4 + count;
+        ur.offset = from;
+        ur.count = to - from;
         a.needsUpdate = true;
       }
       ring.lo = Infinity;
@@ -1075,11 +1126,14 @@
         const on = alive && ring.used > 0;
         list[0].visible = ((on && early) || warm) && list !== this.lpufMeshes;
         list[1].visible = on || warm;
+        if (list[2]) list[2].visible = on || warm;
       }
       if (!alive && !this.tracked.length && this.clock > 300) this.clear(); // счётчик не растёт без конца: точности float хватает всегда
     }
     clear() {
       this.tracked = [];
+      this.units.length = 0;
+      this.unitNow = null;
       this.clock = 0;
       this.lastDeath = 0;
       for (const r of [this.rib, this.puf, this.lpuf, this.glw, this.flm]) {

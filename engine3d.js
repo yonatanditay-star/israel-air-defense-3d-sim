@@ -67,7 +67,7 @@
     joinRealSec: 0.9, // темп на переходе ≤ остаток/0,9 с: поворот растянут по часам
     joinEndSimSec: 0.3, // к этому моменту переход завершён: кинокадр стартует ровно с того же кадра
     aimSpringOmega: 1.8, // 1/с: пружина поворота камеры между фазами
-    cinFocusGlideSec: 1.3, // реальные секунды: переезд центра кадра с боеголовки на точку встречи в начале замедления
+    joinShiftKm: 0.04, // наибольший сдвиг центра от БЧ к точке встречи на подлёте (БЧ у края кадра)
     finaleApproachSpeedup: 1, // темп сближения до удара — штатный, как в обычном замедленном перехвате
     cruiseDistKm: 0.08, // ракета видна весь подлёт; с этой же точки снимается перехват, затем только отъезд
     camLambda: 1.6, // 1/с: плавность дистанции/углов
@@ -15121,18 +15121,24 @@ ${LOG_V}${air}${traj}
       }
       // «Power»: перехват снимается штатным ракурсом замедленного перехвата; подлёт заранее сведён к нему,
       // после удара — только отъезд назад (_stepExoDolly)
-      // «Power»: в первые ~1,3 с замедленного кадра центр плавно переезжает с боеголовки на точку встречи —
-      // взгляд не прыгает, боеголовка уходит к краю, перехватчик входит с другой стороны, обе сходятся в центре
-      if (this.powerRunning && cinematicActive && cinematicMid) {
+      // «Power»: после обычного полёта БЧ камера одним плавным переездом (центр, угол, дистанция — одним весом joinW)
+      // уходит в смотровую точку перехвата: в центре точка встречи, ракеты входят с двух сторон
+      if (this.powerRunning && (cinematicActive ? !!cinematicMid : focusedPos && this._power.joinW > 0)) {
         const pth = this._power.th;
-        this._powerCinT = (this._powerCinT || 0) + Math.min(dt, 0.05);
-        const s = Math.min(1, this._powerCinT / POWER_SEQUENCE_CONFIG.cinFocusGlideSec);
-        if (s < 1 && pth.alive && pth.currentPos) {
+        const pic = this.interceptors.find((i) => i.alive && i.threat === pth);
+        if (pic && pic.targetPos && pth.currentPos) {
+          // Центр кадра смещается от БЧ к точке встречи не дальше, чем позволяет кадр (БЧ остаётся в поле зрения
+          // и уходит к краю), и совпадает с точкой встречи ровно к началу замедления — без пустого кадра и без доводки
           const m = this._powerMid || (this._powerMid = new THREE.Vector3());
-          m.copy(pth.currentPos).lerp(cinematicMid, s * s * (3 - 2 * s));
-          cinematicMid = m;
+          m.copy(pic.targetPos).sub(pth.currentPos);
+          const gap = m.length();
+          const lim = POWER_SEQUENCE_CONFIG.joinShiftKm * window.KM_TO_UNITS * (cinematicActive ? 1 : this._power.joinW);
+          if (gap > lim && gap > 1e-9) m.multiplyScalar(lim / gap);
+          m.add(pth.currentPos);
+          if (cinematicActive) cinematicMid = m;
+          else focusedPos = m;
         }
-      } else if (!cinematicActive) this._powerCinT = 0;
+      }
       const activeCamFocus = cinematicMid || focusedPos;
       if (!(cinematicActive && cinematicMid)) this._cinPrevFocusOk = false;
       if (activeCamFocus) {

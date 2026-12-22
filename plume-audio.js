@@ -39,8 +39,8 @@
   // sub — саб-бас [уровень, Гц0, Гц1, с]; blast — газовый удар о землю [уровень, Гц0, Гц1, нарастание с, с]
   const LAUNCH = {
     'rocket':         { gain: 1.8,  maxDist: 20, crack: [0.55, 1900, 0.07], sweep: [2.8, 900, 2600, 1400, 0.34, 3.5] },
-    'ballisticMid':   { gain: 1.7,  maxDist: 70, sub: [1.0, 90, 23, 1.3], blast: [1.1, 520, 190, 0.18, 1.5], crack: [0.25, 600, 0.12], echo: 1 },
-    'ballisticSpace': { gain: 1.95, maxDist: 80, sub: [1.15, 68, 21, 1.7], blast: [1.25, 420, 170, 0.24, 1.8], crack: [0.2, 480, 0.14], echo: 1.3 },
+    'ballisticMid':   { gain: 3.4,  maxDist: 70, loud: true, sub: [1.0, 90, 23, 2.0], blast: [1.3, 620, 200, 0.14, 2.6], crack: [0.45, 700, 0.18], echo: 1 },
+    'ballisticSpace': { gain: 3.8,  maxDist: 80, loud: true, sub: [1.15, 68, 21, 2.4], blast: [1.45, 520, 180, 0.18, 3.0], crack: [0.4, 560, 0.2], echo: 1.3 },
     'arrow-2':        { gain: 1.55, maxDist: 65, crack: [0.9, 135, 0.16], sub: [0.8, 110, 34, 0.7], blast: [1.0, 260, 1200, 0.34, 0.75], echo: 1 },
     'arrow-3':        { gain: 1.55, maxDist: 65, crack: [0.75, 115, 0.18], sub: [1.05, 92, 27, 0.9], blast: [1.0, 220, 950, 0.4, 0.8], echo: 1 },
     'davids-sling':   { gain: 1.5,  maxDist: 45, crack: [1.0, 1150, 0.18], sweep: [1.9, 1100, 2100, 2000, 0.45, 2.8] }
@@ -115,6 +115,11 @@
 
       const filter = (type, f, q) => { const n = ctx.createBiquadFilter(); n.type = type; n.frequency.value = f; if (q) n.Q.value = q; return n; };
       const gain = (v) => { const g = ctx.createGain(); g.gain.value = v; return g; };
+      const lim = ctx.createDynamicsCompressor();
+      lim.threshold.value = -5; lim.knee.value = 6; lim.ratio.value = 20;
+      lim.attack.value = 0.003; lim.release.value = 0.25;
+      this.loudOut = gain(0.74);
+      lim.connect(this.loudOut).connect(ctx.destination);
       const loop = (buffer) => {
         const s = ctx.createBufferSource();
         s.buffer = buffer; s.loop = true;
@@ -188,7 +193,10 @@
       this.launchers = [];
       for (let i = 0; i < CFG.launchVoices; i++) {
         const L = { pan: ctx.createStereoPanner(), air: filter('lowpass', 8000, 0.5), echo: gain(0), busyUntil: 0 };
-        L.air.connect(L.pan).connect(comp);
+        L.toMix = gain(1); L.toLoud = gain(0);
+        L.air.connect(L.pan);
+        L.pan.connect(L.toMix).connect(comp);
+        L.pan.connect(L.toLoud).connect(lim);
         L.air.connect(L.echo).connect(this.echoIn);
         L.crackF = filter('bandpass', 1500, 0.8); L.crackG = gain(0);
         loop(this.buffers.crackle).connect(L.crackF).connect(L.crackG).connect(L.air);
@@ -342,7 +350,7 @@
     end(simDt, camera, kmToUnits, instant, airK) {
       const now = this.ctx.currentTime;
       if (!(simDt > 0)) { this.mute(); return; }
-      if (this.muted) { this.muted = false; this.out.gain.cancelScheduledValues(now); this.out.gain.setTargetAtTime(CFG.masterGain, now, 0.02); }
+      if (this.muted) { this.muted = false; this.loudOut.gain.cancelScheduledValues(now); this.loudOut.gain.setTargetAtTime(0.74, now, 0.02); this.out.gain.cancelScheduledValues(now); this.out.gain.setTargetAtTime(CFG.masterGain, now, 0.02); }
       const camKm = Math.max(0, camera.position.y / kmToUnits);
       const cine = instant && CFG.cinematicInstantAudio;
       const lagOff = window.INTERCEPT_AUDIO_CONFIG && !window.INTERCEPT_AUDIO_CONFIG.speedOfSoundEnabled;
@@ -456,6 +464,8 @@
       };
       L.air.frequency.setValueAtTime(clamp(airCutHz(distKm) * (P.maxDist > 40 ? 1.4 : 1), 300, 11500), now);
       L.pan.pan.setValueAtTime(clamp(pan, -1, 1), now);
+      L.toMix.gain.setValueAtTime(P.loud ? 0 : 1, now);
+      L.toLoud.gain.setValueAtTime(P.loud ? 1 : 0, now);
       L.echo.gain.setValueAtTime(P.echo || 0.5, now);
       let len = 0;
       for (const p of [L.crackG.gain, L.sweepG.gain, L.blastG.gain, L.subG.gain]) { p.cancelScheduledValues(now); p.setValueAtTime(0, now); }
@@ -498,6 +508,8 @@
       this.muted = false;
       this.out.gain.cancelScheduledValues(now);
       this.out.gain.setValueAtTime(CFG.masterGain, now);
+      this.loudOut.gain.cancelScheduledValues(now);
+      this.loudOut.gain.setValueAtTime(0.74, now);
       let v = this.voices.find((q) => !q.track);
       if (!v) v = this.voices[0];
       const tr = { cls, hVol: k.gain / (1 + distKm * CFG.distK), hDist: distKm, hPan: pan, hDoppler: 1, hAlt: 0, hPow: 1, boom: 0, ignite: cls === 'iron-dome' ? 1 : 0 };
@@ -519,6 +531,8 @@
       const now = this.ctx.currentTime;
       this.out.gain.cancelScheduledValues(now);
       this.out.gain.setTargetAtTime(0, now, 0.015);
+      this.loudOut.gain.cancelScheduledValues(now);
+      this.loudOut.gain.setTargetAtTime(0, now, 0.015);
     }
 
     clear() {

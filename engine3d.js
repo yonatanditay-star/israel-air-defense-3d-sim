@@ -35,6 +35,7 @@
     sceneRealSec: 5.5, // длина сцены от удара до затухания по часам (цель 4–7 с): темп = жизнь оболочки / эта длина
     minTimeScale: 0.4, // темп в сцене не медленнее / не быстрее этих границ
     maxTimeScale: 1.6,
+    preBrakeEnabled: false, // выключено: до кадра перехвата темп обычный, замедление только в самом кадре
     preBrakeRealSec: 0.6, // заатмосферный перехват: темп заранее плавно спадает к темпу кинокадра (остаток до входа / 0,6 с)
     preBrakeMinAltKm: 70, // только для встреч выше этой высоты (там, где гало Типа C)
     exitRampSec: 1.2, // после сцены темп плавно (по логарифму) возвращается к выбранному пользователем
@@ -14319,7 +14320,7 @@ ${LOG_V}${air}${traj}
 
       // Заатмосферный перехват: темп заранее плавно (экспоненциально по часам) спадает к темпу кинокадра,
       // чтобы вход в замедление не был скачком 10× → 0,01×. Расчёт только по текущим позициям, без аллокаций
-      if (this.cinematicIntercept && this.timeScale > 0 && !cinematicActive) {
+      if (EXO_DOLLY_CONFIG.preBrakeEnabled && this.cinematicIntercept && this.timeScale > 0 && !cinematicActive) {
         const DB = EXO_DOLLY_CONFIG;
         const U = window.KM_TO_UNITS;
         let want = Infinity;

@@ -43,7 +43,7 @@
     }
   };
 
-  // Звук пуска по классам (у 'iron-dome' остаётся прежний удар зажигания внутри голоса шлейфа).
+  // Звук пуска по классам (у 'rocket' остаётся прежний удар зажигания внутри голоса шлейфа).
   // crack — сухой хлопок [уровень, Гц, с]; sweep — свистящий срыв воздуха [уровень, Гц0, Гц1, Гц2, с, Q];
   // sub — саб-бас [уровень, Гц0, Гц1, с]; blast — газовый удар о землю [уровень, Гц0, Гц1, нарастание с, с]
   const LAUNCH = {
@@ -52,6 +52,8 @@
     'ballisticSpace': { gain: 5.2, maxDist: 120, loud: true, crack: [1.4, 700, 0.12], tear: [1.35, 1350, 500, 5.6], blast: [1.85, 1700, 340, 0.06, 6.0], sub: [0.65, 70, 27, 2.7], flutter: 0.45, echo: 1.1 },
     // «Хец»: горячий старт из контейнера — удар зажигания, сразу широкополосный рёв с рвущимся треском, который держится и уходит вверх.
     // tear — треск [уровень, Гц0, Гц1, с]; flutter — неровность пламени (доля); саб только поддерживает, без «барабана»
+    // «Тамир»: тот же характер, что у «Хец-3», но тише и короче (по просьбе пользователя)
+    'iron-dome':      { gain: 0.75, maxDist: 40, loud: true, crack: [1.4, 800, 0.1], tear: [1.35, 1500, 650, 1.7], blast: [1.85, 1900, 420, 0.04, 2.0], sub: [0.6, 80, 36, 1.0], flutter: 0.45, echo: 1.1 },
     'arrow-2':        { gain: 5.2, maxDist: 100, loud: true, crack: [1.5, 850, 0.11], tear: [1.5, 1700, 650, 3.4], blast: [1.7, 2100, 420, 0.05, 3.6], sub: [0.55, 78, 32, 1.6], flutter: 0.45, echo: 1.1 },
     'arrow-3':        { gain: 5.2, maxDist: 100, loud: true, crack: [1.4, 700, 0.12], tear: [1.35, 1350, 500, 3.8], blast: [1.85, 1700, 340, 0.06, 4.2], sub: [0.65, 70, 27, 1.9], flutter: 0.45, echo: 1.1 },
     'davids-sling':   { gain: 1.5,  maxDist: 45, crack: [1.0, 1150, 0.18], sweep: [1.9, 1100, 2100, 2000, 0.45, 2.8] }
@@ -322,7 +324,7 @@
       if (!n) return;
       let a = this._arrival(tr, 0, c, kmToUnits, camKm, instant);
       const first = a;
-      if (!tr.launched && a <= T) { tr.launched = true; if (!SMALL[tr.cls]) { this._launchFrom(tr, camera, kmToUnits, airK); tr.launchAt = this.ctx.currentTime; } }
+      if (!tr.launched && a <= T) { tr.launched = true; if (LAUNCH[tr.cls]) { this._launchFrom(tr, camera, kmToUnits, airK); tr.launchAt = this.ctx.currentTime; } }
       if (!tr.near) { this._hearLagged(tr, camera, kmToUnits, camKm, instant, airK, first); return; }
       if (tr.followed) { this._hearNear(tr, camera, kmToUnits, airK); return; }
       // без слежения: у края ближней зоны громкость плавно переходит в задержанный звук, без скачка
@@ -388,7 +390,7 @@
       tr.hPow = tr.p[found];
       const air = airK(tr.hAlt);
       tr.hVol = (k.gain * tr.hPow * air) / (1 + dist * CFG.distK);
-      if (!tr.igniteDone && SMALL[tr.cls]) {
+      if (!tr.igniteDone && SMALL[tr.cls] && !LAUNCH[tr.cls]) {
         if (te - tr.t[0] < 0.5) tr.ignite = 1;
         tr.igniteDone = true;
       }
@@ -409,7 +411,7 @@
       tr.hHull = 1 - clamp(air / 0.6, 0, 1);
       tr.hPow = Math.max(tr.cp, 0.4);
       tr.hVol = (k.gain * tr.hPow * Math.max(air, CFG.nearAirFloor)) / (1 + dist * CFG.distK);
-      if (!tr.igniteDone && SMALL[tr.cls]) {
+      if (!tr.igniteDone && SMALL[tr.cls] && !LAUNCH[tr.cls]) {
         if (this.now - tr.t[0] < 0.5) tr.ignite = 1;
         tr.igniteDone = true;
       }
@@ -610,7 +612,7 @@
       let v = this.voices.find((q) => !q.track);
       if (!v) v = this.voices[0];
       const tr = { cls, hVol: k.gain / (1 + distKm * CFG.distK), hDist: distKm, hPan: pan, hDoppler: 1, hAlt: 0, hPow: 1, boom: 0, ignite: SMALL[cls] ? 1 : 0 };
-      if (!SMALL[cls]) this.playLaunch(cls, distKm, pan, 1);
+      if (LAUNCH[cls]) this.playLaunch(cls, distKm, pan, 1);
       v.track = tr; this._drive(v, now); v.track = null;
       v.env.gain.setTargetAtTime(0, now + 4.5, 0.25);
       v.echo.gain.setTargetAtTime(0, now + 4.5, 0.25);

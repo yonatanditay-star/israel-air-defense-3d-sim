@@ -20,12 +20,19 @@
     warpCooldownSec: 0.1,
     jitter: 0.11,            // ±11 % к высоте тона, фильтрам и задержкам
     masterGain: 1.15,
-    // Кино-звук удара в вакууме (только замедленный кинокадр): не ударная волна, а «толчок через корпус»
+    // Кино-звук удара в вакууме (только замедленная съёмка): удар «через корпус», а не взрывная волна
     cinematicSpace: {
       belowDensity: 0.05,   // где воздушный звук практически не слышен
       airFullKm: 50, airNoneKm: 150, // «остаток воздуха»: 93 км → 0,57, 358 км → 0
-      gain: 0.85, thumpHz: 88, thumpEndHz: 32, thumpSec: [0.45, 0.75], // с: вакуум → 93 км
-      lowpassHz: [1500, 3200], rumbleSec: [0.35, 1.1], rumbleHz: 170, ticks: [7, 11], tickSec: [0.06, 0.9], tickGain: 0.09
+      gain: 0.78,
+      lowpassHz: [2600, 4200],            // с: вакуум → 93 км
+      impactSec: 0.6, impactHz: [900, 130], impactGain: 1.0,   // глухой удар (коричневый шум)
+      knockHz: 215, knockSec: 0.19, knockGain: 1.9,            // «стук», слышный на динамике телефона
+      subHz: 72, subEndHz: 29, subSec: [1.6, 2.1], subGain: 0.55,
+      hullHz: [118, 187, 293, 431], hullQ: 24, hullSec: [2.6, 1.3], hullGain: 7, // отклик корпуса
+      debrisDelaySec: 0.16, debrisLowpassHz: [1500, 2600], debrisGain: 1.3,
+      reverbSec: 2.8, reverbGain: 1.6, reverbLowpassHz: 1400,
+      airTailSec: 2.4, airTailHz: [900, 180], airTailGain: 0.9  // только там, где остался воздух
     },
     crackMaxKm: 3.0,
     debrisMaxKm: 2.2,
@@ -79,6 +86,9 @@
       this.pink = this._noise(6.5, true);
       this.white = this._noise(1.2, false);
       this.pulse = this._friedlander(0.012, 0.18);
+      this.brown = this._brown(2.5);
+      this.debrisBuf = this._debris(2.4);
+      this.room = this._impulse(CFG.cinematicSpace.reverbSec);
       this.drive = new Float32Array(2048);
       for (let i = 0; i < 2048; i++) this.drive[i] = Math.tanh(((i * 2) / 2048 - 1) * 2.6) / Math.tanh(2.6);
       this.comp = ctx.createDynamicsCompressor();
@@ -101,6 +111,54 @@
           b1 = 0.985 * b1 + w * 0.032;
           b2 = 0.95 * b2 + w * 0.048;
           d[i] = clamp((b0 + b1 + b2 + w * 0.18) * 2.2, -1, 1);
+        }
+      }
+      return buf;
+    }
+
+    _brown(sec) {
+      const len = Math.floor(this.ctx.sampleRate * sec);
+      const buf = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
+      const d = buf.getChannelData(0);
+      let v = 0;
+      for (let i = 0; i < len; i++) {
+        v = (v + 0.02 * (Math.random() * 2 - 1)) / 1.02;
+        d[i] = clamp(v * 3.5, -1, 1);
+      }
+      return buf;
+    }
+
+    // Осыпь осколков по корпусу: редеющие глухие зёрна разной яркости, отдельно в каждом канале
+    _debris(sec) {
+      const sr = this.ctx.sampleRate, len = Math.floor(sr * sec);
+      const buf = this.ctx.createBuffer(2, len, sr);
+      for (let g = 0; g < 170; g++) {
+        const u = Math.random(), at = Math.floor(u * u * (len - sr * 0.08));
+        const n = Math.floor(sr * (0.004 + Math.random() * 0.028));
+        const amp = Math.pow(Math.random(), 2.2) * Math.exp(-(at / sr) / 0.8);
+        const k = 0.06 + Math.random() * 0.4, side = Math.random();
+        const L = buf.getChannelData(0), R = buf.getChannelData(1);
+        let y = 0;
+        for (let i = 0; i < n && at + i < len; i++) {
+          y += k * ((Math.random() * 2 - 1) - y);
+          const s = y * amp * Math.exp((-5 * i) / n) * Math.min(1, i / 40);
+          L[at + i] += s * (1 - side); R[at + i] += s * side;
+        }
+      }
+      return buf;
+    }
+
+    // Отклик «отсека»: затухающий стереошум, со временем всё глуше
+    _impulse(sec) {
+      const sr = this.ctx.sampleRate, len = Math.floor(sr * sec);
+      const buf = this.ctx.createBuffer(2, len, sr);
+      for (let ch = 0; ch < 2; ch++) {
+        const d = buf.getChannelData(ch);
+        let y = 0;
+        for (let i = 0; i < len; i++) {
+          const x = i / len;
+          y += (0.5 * (1 - x) + 0.04) * ((Math.random() * 2 - 1) - y);
+          d[i] = y * Math.exp(-5.2 * x) * Math.min(1, i / (sr * 0.012));
         }
       }
       return buf;
@@ -284,58 +342,96 @@
       this.voices.push(v);
     }
 
-    // Удар в вакууме «для кадра»: низкий глухой толчок и тихий шелест осколков, без эха и раската
+    // Удар в вакууме «для кадра»: стук и глухой удар, просадка низа, гул корпуса, осыпь осколков и мягкий хвост
     playSpace(altKm, pan = 0, gainMul = 1) {
       const ctx = this.ctx, C = CFG.cinematicSpace;
       const now = ctx.currentTime + 0.005;
       const air = clamp((C.airNoneKm - altKm) / (C.airNoneKm - C.airFullKm), 0, 1);
       const mix = (a) => a[0] + (a[1] - a[0]) * air;
       const rnd = (a, b) => a + Math.random() * (b - a);
+      const jit = () => rnd(1 - CFG.jitter, 1 + CFG.jitter);
       while (this.voices.length >= CFG.voiceLimit) this._drop(this.voices.shift());
       const v = { nodes: [], sources: [], end: 0 };
       const node = (n) => { v.nodes.push(n); return n; };
       const gain = (val) => { const g = node(ctx.createGain()); g.gain.value = val; return g; };
       const filter = (type, f, q) => { const n = node(ctx.createBiquadFilter()); n.type = type; n.frequency.value = f; if (q) n.Q.value = q; return n; };
-      const env = (g, peak, attack, sec, at = now) => {
+      const env = (peak, attack, sec, at = now) => {
+        const g = gain(0);
         g.gain.setValueAtTime(0.0001, at);
         g.gain.linearRampToValueAtTime(peak, at + attack);
         g.gain.exponentialRampToValueAtTime(0.0001, at + sec);
+        return g;
       };
-      const source = (buffer) => { const s = ctx.createBufferSource(); s.buffer = buffer; v.sources.push(s); return s; };
+      const play = (buffer, at, dur) => {
+        const s = ctx.createBufferSource();
+        s.buffer = buffer;
+        v.sources.push(s);
+        s.start(at, Math.random() * Math.max(0, buffer.duration - dur), dur);
+        return s;
+      };
+
       const master = gain(C.gain * gainMul);
-      const lp = filter('lowpass', mix(C.lowpassHz), 0.5);
+      const lp = filter('lowpass', mix(C.lowpassHz), 0.4);
       const panner = node(ctx.createStereoPanner());
       panner.pan.value = clamp(pan, -1, 1) * 0.6;
       master.connect(lp).connect(panner).connect(this.comp);
+      const room = node(ctx.createConvolver());
+      room.buffer = this.room;
+      const send = gain(1);
+      send.connect(room).connect(filter('lowpass', C.reverbLowpassHz, 0.5)).connect(gain(C.reverbGain)).connect(master);
+      const out = (g, wet) => { g.connect(master); if (wet) g.connect(send); };
 
-      const sec = mix(C.thumpSec);
+      // удар: коричневый шум с быстро закрывающимся фильтром и мягким перегрузом
+      const hitLP = filter('lowpass', C.impactHz[0], 0.7);
+      hitLP.frequency.setValueAtTime(C.impactHz[0] * jit(), now);
+      hitLP.frequency.exponentialRampToValueAtTime(C.impactHz[1], now + C.impactSec);
+      const drive = node(ctx.createWaveShaper());
+      drive.curve = this.drive;
+      const hit = env(C.impactGain, 0.004, C.impactSec);
+      play(this.brown, now, C.impactSec + 0.05).connect(hitLP).connect(drive).connect(hit);
+      out(hit, true);
+
+      const knock = env(C.knockGain, 0.002, C.knockSec);
+      play(this.pink, now, C.knockSec + 0.05).connect(filter('bandpass', C.knockHz * jit(), 1.1)).connect(knock);
+      out(knock, true);
+
+      // низ: синус с перегрузом (обертоны слышны даже там, где 30 Гц динамик не берёт)
+      const sec = mix(C.subSec);
       const osc = ctx.createOscillator();
       v.sources.push(osc);
-      osc.frequency.setValueAtTime(C.thumpHz * rnd(0.94, 1.06), now);
-      osc.frequency.exponentialRampToValueAtTime(C.thumpEndHz, now + sec * 0.6);
-      const og = gain(0);
-      env(og, 0.95, 0.008, sec);
-      osc.connect(og).connect(master);
+      osc.frequency.setValueAtTime(C.subHz * jit(), now);
+      osc.frequency.exponentialRampToValueAtTime(C.subEndHz, now + 0.75);
+      const od = node(ctx.createWaveShaper());
+      od.curve = this.drive;
+      const og = env(C.subGain, 0.012, sec);
+      osc.connect(od).connect(og);
+      out(og, false);
       osc.start(now);
       osc.stop(now + sec + 0.05);
 
-      const rs = mix(C.rumbleSec);
-      const rumble = source(this.pink);
-      const rg = gain(0);
-      env(rg, 0.3 + 0.35 * air, 0.01, rs);
-      rumble.connect(filter('lowpass', C.rumbleHz)).connect(rg).connect(master);
-      rumble.start(now, Math.random() * 0.5, rs + 0.05);
+      // гул корпуса: узкие полосы шума (не чистые тоны), верхние гаснут раньше
+      C.hullHz.forEach((f, i) => {
+        const d = C.hullSec[0] + (C.hullSec[1] - C.hullSec[0]) * (i / (C.hullHz.length - 1));
+        const g = env(C.hullGain / (1 + i * 0.45), 0.02, d);
+        play(this.pink, now, d + 0.05).connect(filter('bandpass', f * jit(), C.hullQ)).connect(g);
+        out(g, true);
+      });
 
-      const n = Math.round(mix(C.ticks));
-      for (let i = 0; i < n; i++) {
-        const at = now + rnd(C.tickSec[0], C.tickSec[1]);
-        const tick = source(this.white);
-        const g = gain(0);
-        env(g, C.tickGain * rnd(0.4, 1), 0.001, rnd(0.015, 0.04), at);
-        tick.connect(filter('bandpass', rnd(1400, 3200), rnd(2, 5))).connect(g).connect(master);
-        tick.start(at, Math.random() * 0.5, 0.06);
+      // осыпь осколков чуть позже удара
+      const dg = gain(C.debrisGain);
+      play(this.debrisBuf, now + C.debrisDelaySec, this.debrisBuf.duration)
+        .connect(filter('lowpass', mix(C.debrisLowpassHz), 0.5)).connect(dg);
+      out(dg, true);
+
+      if (air > 0.02) { // разрежённый воздух (93 км): короткий шелестящий хвост
+        const tlp = filter('lowpass', C.airTailHz[0], 0.5);
+        tlp.frequency.setValueAtTime(C.airTailHz[0], now);
+        tlp.frequency.exponentialRampToValueAtTime(C.airTailHz[1], now + C.airTailSec);
+        const tg = env(C.airTailGain * air, 0.09, C.airTailSec);
+        play(this.pink, now, C.airTailSec + 0.05).connect(tlp).connect(tg);
+        out(tg, true);
       }
-      v.end = now + Math.max(sec, rs, C.tickSec[1]) + 0.1;
+      v.end = now + C.debrisDelaySec + this.debrisBuf.duration + C.reverbSec;
       this.voices.push(v);
     }
 

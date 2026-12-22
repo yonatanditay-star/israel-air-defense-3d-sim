@@ -17,6 +17,7 @@
     masterGain: 0.5,
     turbDepth: 0.34,
     boomGain: 1.1,
+    loudDrive: 1.6, loudGain: 0.6, // шина пуска баллистики и «Хецев»: разгон в мягкий ограничитель
     launchVoices: 4,
     // Камера следит за ракетой (или ближе nearKm к баллистике, «Хецу», «Праще»): мотор слышен сразу, без задержки и Доплера, и в космосе тоже.
     // В разрежённом воздухе остаётся глухой низкий рокот «через корпус» (hullHz), без треска, шипения и свиста.
@@ -42,10 +43,10 @@
   // crack — сухой хлопок [уровень, Гц, с]; sweep — свистящий срыв воздуха [уровень, Гц0, Гц1, Гц2, с, Q];
   // sub — саб-бас [уровень, Гц0, Гц1, с]; blast — газовый удар о землю [уровень, Гц0, Гц1, нарастание с, с]
   const LAUNCH = {
-    'ballisticMid':   { gain: 3.4,  maxDist: 70, loud: true, sub: [1.0, 90, 23, 2.0], blast: [1.3, 620, 200, 0.14, 2.6], crack: [0.45, 700, 0.18], echo: 1 },
-    'ballisticSpace': { gain: 3.8,  maxDist: 80, loud: true, sub: [1.15, 68, 21, 2.4], blast: [1.45, 520, 180, 0.18, 3.0], crack: [0.4, 560, 0.2], echo: 1.3 },
-    'arrow-2':        { gain: 1.55, maxDist: 65, crack: [0.9, 135, 0.16], sub: [0.8, 110, 34, 0.7], blast: [1.0, 260, 1200, 0.34, 0.75], echo: 1 },
-    'arrow-3':        { gain: 1.55, maxDist: 65, crack: [0.75, 115, 0.18], sub: [1.05, 92, 27, 0.9], blast: [1.0, 220, 950, 0.4, 0.8], echo: 1 },
+    'ballisticMid':   { gain: 6.5, maxDist: 110, loud: true, sub: [1.5, 90, 23, 3.2], blast: [1.5, 650, 200, 0.12, 4.0], crack: [0.7, 750, 0.24], echo: 1.2 },
+    'ballisticSpace': { gain: 7.2, maxDist: 120, loud: true, sub: [1.7, 68, 21, 3.8], blast: [1.65, 560, 180, 0.16, 4.5], crack: [0.65, 600, 0.26], echo: 1.5 },
+    'arrow-2':        { gain: 5.2, maxDist: 100, loud: true, crack: [1.1, 135, 0.2], sub: [1.4, 110, 34, 1.8], blast: [1.35, 300, 1300, 0.22, 2.4], echo: 1.1 },
+    'arrow-3':        { gain: 5.2, maxDist: 100, loud: true, crack: [0.95, 115, 0.22], sub: [1.6, 92, 27, 2.1], blast: [1.35, 260, 1050, 0.26, 2.6], echo: 1.1 },
     'davids-sling':   { gain: 1.5,  maxDist: 45, crack: [1.0, 1150, 0.18], sweep: [1.9, 1100, 2100, 2000, 0.45, 2.8] }
   };
 
@@ -123,8 +124,12 @@
       const lim = ctx.createDynamicsCompressor();
       lim.threshold.value = -5; lim.knee.value = 6; lim.ratio.value = 20;
       lim.attack.value = 0.003; lim.release.value = 0.25;
-      this.loudOut = gain(0.74);
-      lim.connect(this.loudOut).connect(ctx.destination);
+      const soft = ctx.createWaveShaper();
+      const curve = new Float32Array(1024);
+      for (let i = 0; i < 1024; i++) curve[i] = Math.tanh(((i * 2) / 1023 - 1) * 2);
+      soft.curve = curve; soft.oversample = '2x';
+      this.loudOut = gain(CFG.loudGain);
+      lim.connect(gain(CFG.loudDrive)).connect(soft).connect(this.loudOut).connect(ctx.destination);
       const loop = (buffer) => {
         const s = ctx.createBufferSource();
         s.buffer = buffer; s.loop = true;
@@ -382,7 +387,7 @@
     end(simDt, camera, kmToUnits, instant, airK) {
       const now = this.ctx.currentTime;
       if (!(simDt > 0)) { this.mute(); return; }
-      if (this.muted) { this.muted = false; this.loudOut.gain.cancelScheduledValues(now); this.loudOut.gain.setTargetAtTime(0.74, now, 0.02); this.out.gain.cancelScheduledValues(now); this.out.gain.setTargetAtTime(CFG.masterGain, now, 0.02); }
+      if (this.muted) { this.muted = false; this.loudOut.gain.cancelScheduledValues(now); this.loudOut.gain.setTargetAtTime(CFG.loudGain, now, 0.02); this.out.gain.cancelScheduledValues(now); this.out.gain.setTargetAtTime(CFG.masterGain, now, 0.02); }
       const camKm = Math.max(0, camera.position.y / kmToUnits);
       const cine = instant && CFG.cinematicInstantAudio;
       const lagOff = window.INTERCEPT_AUDIO_CONFIG && !window.INTERCEPT_AUDIO_CONFIG.speedOfSoundEnabled;
@@ -490,7 +495,7 @@
       const now = this.ctx.currentTime + 0.005;
       let L = this.launchers[0];
       for (let i = 1; i < this.launchers.length; i++) if (this.launchers[i].busyUntil < L.busyUntil) L = this.launchers[i];
-      const a = (P.gain * air) / (1 + distKm * CFG.distK * 0.7);
+      const a = (P.gain * air) / (1 + distKm * CFG.distK * (P.loud ? 0.45 : 0.7));
       const env = (param, peak, attack, sec) => {
         param.cancelScheduledValues(now);
         param.setValueAtTime(0.0001, now);
@@ -507,7 +512,7 @@
       L.pan.pan.setValueAtTime(clamp(pan, -1, 1), now);
       L.toMix.gain.setValueAtTime(P.loud ? 0 : 1, now);
       L.toLoud.gain.setValueAtTime(P.loud ? 1 : 0, now);
-      L.echo.gain.setValueAtTime(P.echo || 0.5, now);
+      L.echo.gain.setValueAtTime((P.echo || 0.5) * (P.loud ? 0.12 : 1), now);
       let len = 0;
       for (const p of [L.crackG.gain, L.sweepG.gain, L.blastG.gain, L.subG.gain]) { p.cancelScheduledValues(now); p.setValueAtTime(0, now); }
       if (P.crack) {
@@ -550,7 +555,7 @@
       this.out.gain.cancelScheduledValues(now);
       this.out.gain.setValueAtTime(CFG.masterGain, now);
       this.loudOut.gain.cancelScheduledValues(now);
-      this.loudOut.gain.setValueAtTime(0.74, now);
+      this.loudOut.gain.setValueAtTime(CFG.loudGain, now);
       let v = this.voices.find((q) => !q.track);
       if (!v) v = this.voices[0];
       const tr = { cls, hVol: k.gain / (1 + distKm * CFG.distK), hDist: distKm, hPan: pan, hDoppler: 1, hAlt: 0, hPow: 1, boom: 0, ignite: SMALL[cls] ? 1 : 0 };

@@ -9675,7 +9675,7 @@ ${LOG_V}${air}${traj}
           A.feed(ic, ic.pos.x, ic.pos.y, ic.pos.z, sid === 'iron-dome' ? 'tamir' : sid === 'davids-sling' ? 'stunner' : 'heavy', power);
         }
       }
-      const slow = !!this.savedCamBeforeSlowMo || !!this.powerRunning || (scale > 0 && scale < 0.99);
+      const slow = !!this.powerRunning || (scale > 0 && scale < 0.99);
       if (!this._airSoundFn) this._airSoundFn = (altKm) => this._airSoundK(altKm);
       A.end(simDt, this.camera, window.KM_TO_UNITS, slow, this._airSoundFn);
     }
@@ -14650,6 +14650,12 @@ ${LOG_V}${air}${traj}
           cinematicDist = (this.powerRunning && this._power && this._power.cfg.finaleDistUnits) || 0.024;
           cinematicScale = this._cinEntryScale(closingKmS);
           this.slowMoFocusPos = cinematicMid.clone();
+        } else if (this.slowMoHoldTimer <= 0 && this.savedCamBeforeSlowMo && !this.trailerRunning && !this.powerRunning) {
+          // кинокадр начался, а пара пропала без попадания: не оставляем режим «замедления» включённым навсегда
+          this.targetCam = { ...this.savedCamBeforeSlowMo };
+          this.camState = { ...this.savedCamBeforeSlowMo };
+          this.savedCamBeforeSlowMo = null;
+          this.slowMoFocusPos = null;
         } else if (this.slowMoHoldTimer > 0) {
           this.slowMoHoldTimer = Math.max(0, this.slowMoHoldTimer - dt);
           if (this.slowMoHoldTimer === 0 && this.savedCamBeforeSlowMo) {
@@ -15659,7 +15665,7 @@ ${LOG_V}${air}${traj}
       this._updatePlumeAudio(simDt, dt > 1e-6 ? simDt / dt : 0);
       // Фронты ударных волн растут только от simDt: пауза замораживает и их
       if (this.interceptAudio && this.soundEnabled) this.interceptAudio.update(simDt, this.camera, window.KM_TO_UNITS, dt > 1e-6 ? simDt / dt : 0,
-        !!this.savedCamBeforeSlowMo || !!(this.powerRunning && this._power && this._power.phase === 'INTERCEPT_SLOWMO_FINALE'));
+        !!(this.powerRunning && this._power && this._power.phase === 'INTERCEPT_SLOWMO_FINALE')); // остальные замедления видны по самому темпу
 
       // Динамическая подгрузка чётких тайлов с учётом реальной высоты камеры НАД РЕЛЬЕФОМ (100% одинаковая прорисовка в обычном режиме и в Трейлере!)
       const fastChase = !!(this.focusedThreatId && cinematicScale > 6.0);

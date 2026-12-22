@@ -799,6 +799,25 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
   LAUNCH_PLUME_VFX_CONFIG.profiles.arrow3 = LAUNCH_PLUME_VFX_CONFIG.profiles.arrow2;
   window.LAUNCH_PLUME_VFX_CONFIG = LAUNCH_PLUME_VFX_CONFIG;
 
+  // ── Высотный шлейф «Пращи Давида» (рисует лента solid-plume.js). Не связан с облаком у ПУ: у него свой срок жизни.
+  // Секунды — симуляции (simDt), x — возраст точки в долях её срока. Остальные ракеты сюда не смотрят
+  window.HIGH_TRAIL_VFX_CONFIG = {
+    segPool: 24000, segPoolMobile: 9000, // отрезков ленты на всех: один пуск «Пращи» с манёврами у цели — до 1500, это залп из 14 без кражи чужих отрезков
+    stunner: {
+      trailLifetimeSec: [75, 95], // срок жизни полосы выше altFullKm
+      lowFrac: 0.4,               // у земли — эта доля срока (30–38 с), между altLowKm и altFullKm плавно
+      altLowKm: 0.05, altFullKm: 0.95,
+      expandSec: 9,               // за это время (в e раз) узкая полоса раскрывается от r0 до r1
+      widenLate: 1.1,             // к концу жизни ещё во столько раз шире: ×(1 + widenLate·x)
+      opacityLate: 0.45,          // плотность перед концом жизни, доля начальной
+      fadeFrom: 0.86,             // до этой доли срока след не гаснет в ноль
+      skyMix: 0.65,               // сколько цвета неба в самом старом дыме
+      turbKm: 0.035,              // размах медленного изгиба полосы в спокойном воздухе
+      phases: { booster: 1, sustain: 0.62, terminal: 0.5 }, // плотность дыма по участкам двигателя
+      riseSec: 0.3, coastSec: 0.9 // разгорание и спад: на инерции след почти сразу становится прозрачным
+    }
+  };
+
   // ── VFX факела ЖРД для дальних БР (ballisticMid «Гадр», ballisticSpace «Шахаб-3») ──
   // Чисто визуальный эффект: не влияет на физику, траектории, скорость и высоту разделения.
   // Длины/радиусы в км (× KM_TO_UNITS), время в секундах СИМУЛЯЦИИ (simDt).

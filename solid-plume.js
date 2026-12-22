@@ -14,7 +14,7 @@
     // «Тамир»: лента держится плотной 20–30 с (гаснет с 42% жизни), затем медленно редеет
     // flameSec — видимое пламя двигателя с дымным следом после пуска, с (только картинка: разгон в расчёте не меняется)
     tamir: { r0: 1.6, r1: 10, seg: 30, gap: 8, puffMaxM: 45, life: [48, 60], alpha: 0.8, rag: 0.6, small: 1, tail: 1.9, burn: 0, flameSec: [20, 30] },
-    stunner: { r0: 3, r1: 24, seg: 55, gap: 15, puffMaxM: 70, life: [42, 55], alpha: 0.85, rag: 0.85, small: 0, tail: 2, burn: 0 },
+    stunner: { r0: 3, r1: 24, seg: 55, gap: 15, puffMaxM: 70, long: 1, life: [75, 95], alpha: 0.85, rag: 0.85, small: 0, tail: 2, burn: 0 },
     arrow2: { r0: 4, r1: 34, seg: 80, gap: 24, puffMaxM: 100, life: [48, 60], alpha: 0.88, rag: 0.9, small: 0, tail: 2.3, burn: 0 },
     arrow3: { r0: 4.4, r1: 38, seg: 80, gap: 26, puffMaxM: 100, life: [48, 60], alpha: 0.9, rag: 0.9, small: 0, tail: 2.2, burn: -1 },
     // Жидкостные: у земли густо, с высотой след быстро редеет и расходится, живёт меньше твердотопливного
@@ -93,7 +93,9 @@
       this.units = []; // последние пуски: габарит ПУ и точка пуска
       this.unitNow = null;
       const small = !!engine.touchUi;
-      this.maxSegs = small ? 3500 : 9000;
+      const HT = window.HIGH_TRAIL_VFX_CONFIG || {};
+      this.maxSegs = small ? HT.segPoolMobile || 3500 : HT.segPool || 9000;
+      this.long = HT.stunner || null; // долгий высотный шлейф «Пращи Давида»
       this.maxPuffs = small ? 2500 : 8000;
       const L = window.LAUNCH_PLUME_VFX_CONFIG || {};
       this.maxLaunchPuffs = small ? L.poolSizeMobile || 600 : L.poolSize || 1500; // стартовые облака: свой пул, следы в полёте не вытесняют
@@ -107,6 +109,12 @@
         uHazeOn: haze.U.uHazeOn,
         uHazeSunDir: haze.U.uHazeSunDir
       };
+      const T = this.long;
+      if (T) {
+        this.u.uTrA = { value: new THREE.Vector4(T.lowFrac, T.altLowKm, T.altFullKm, T.fadeFrom) };
+        this.u.uTrB = { value: new THREE.Vector4(T.opacityLate, T.widenLate, T.skyMix, T.expandSec) };
+        this.u.uTrC = { value: T.turbKm / 4 };
+      }
       this._p = new THREE.Vector3();
       this._d = new THREE.Vector3();
       this._t = new THREE.Vector3();
@@ -190,7 +198,7 @@
       });
     }
     _buildRibbon() {
-      this.rib = this._ring(this.maxSegs, ['iA', 'iB', 'iTA', 'iTB', 'iP', 'iU']);
+      this.rib = this._ring(this.maxSegs, ['iA', 'iB', 'iTA', 'iTB', 'iP', 'iU', 'iK']);
       const g = this.rib.g;
       g.setAttribute('position', new THREE.Float32BufferAttribute([0, -1, 0, 1, -1, 0, 1, 1, 0, 0, 1, 0], 3));
       g.setIndex([0, 1, 2, 0, 2, 3]);
@@ -202,19 +210,28 @@
         attribute vec4 iTA, iTB; // направление пути, расстояние вдоль следа (м)
         attribute vec4 iP;       // r0, r1 (м), срок жизни (со знаком минус — малая ракета), плотность + рваность
         attribute vec4 iU;       // своя ПУ: центр, радиус (0 — нет)
+        attribute vec4 iK;       // густота дыма в начале и в конце отрезка (по режиму двигателя)
         uniform float uNear;     // 1 — проход первых ~95 м следа поверх ПУ
+        uniform vec4 uTrA, uTrB; uniform float uTrC;
+        float longLife(float y) { return mix(uTrA.x, 1.0, smoothstep(uTrA.y, uTrA.z, y * 4.0)); }
+        varying vec2 vOld;       // долгий шлейф: возраст в долях срока, 1 — это он
         varying vec3 vSide, vView; varying vec4 vS; varying float vA, vRag;
         void main() {
           vec4 P = mix(iA, iB, position.x);
           vec4 T = mix(iTA, iTB, position.x);
-          float life = abs(iP.z), age = uClock - P.w, t = clamp(age / life, 0.0, 1.0);
+          float lng = step(400.0, iP.w), code = mod(iP.w, 400.0), q = mix(iK.x, iK.y, position.x);
+          float life = abs(iP.z) * mix(1.0, longLife(P.y), lng), age = uClock - P.w, t = clamp(age / life, 0.0, 1.0);
+          vOld = vec2(t * lng, lng);
           vec3 c = P.xyz + drift(P.xyz, age);
+          // Старая полоса медленно изгибается широкими волнами (сотни метров), а не висит проволокой
+          c += lng * uTrC * (1.0 - exp(-max(age, 0.0) / 40.0)) * vec3(sin(P.y * 19.0 + P.z * 7.0) + 0.4 * sin(P.y * 47.0), 0.25 * sin(P.x * 23.0 + P.z * 11.0), cos(P.y * 16.0 + P.x * 9.0) + 0.4 * cos(P.y * 41.0));
           float km = P.y * 4.0;
           float nearK = iU.w > 0.0 ? 1.0 - smoothstep(50.0, 95.0, T.w) : 0.0;
           vec3 to = cameraPosition - c;
           float dist = length(to);
-          float liquid = step(200.0, iP.w);
-          float a = mod(floor(iP.w), 200.0) * 0.01 * (1.0 - smoothstep(0.42, 1.0, t)) * passWeight(c.y);
+          float liquid = step(200.0, code);
+          float fade = mix(1.0 - smoothstep(0.42, 1.0, t), mix(1.0, uTrB.x, smoothstep(0.1, uTrA.w, t)) * (1.0 - smoothstep(uTrA.w, 1.0, t)), lng);
+          float a = mod(floor(code), 200.0) * 0.01 * fade * q * passWeight(c.y);
           // У самого сопла видно пламя, дым густеет за ним: считаем по расстоянию до ракеты, а не по времени
           float behind = max(age, 0.0) * abs(iTB.w - iTA.w) / max(iB.w - iA.w, 1e-3);
           a *= smoothstep(iP.x * 1.2, iP.x * 4.5, behind + age * 12.0);
@@ -225,7 +242,7 @@
           a *= mix(solidK, liquidK, liquid);
           a *= mix(1.0 - nearK, nearK, uNear);
           if (iP.z < 0.0) a *= 1.0 - smoothstep(80.0, 125.0, dist);
-          float r = mix(iP.x, iP.y, 1.0 - exp(-max(age, 0.0) / 5.0)) * (1.0 + 0.9 * liquid * (1.0 - smoothstep(0.1, 1.6, km))) * (1.0 + mix(1.4, 4.5, liquid) * smoothstep(16.0, mix(45.0, 70.0, liquid), km)) * (1.0 + 0.4 * t) * ${M};
+          float r = mix(iP.x, iP.y, 1.0 - exp(-max(age, 0.0) / mix(5.0, uTrB.w, lng))) * mix(1.0, (0.6 + 0.4 * q) * (1.0 + uTrB.y * t), lng) * (1.0 + 0.9 * liquid * (1.0 - smoothstep(0.1, 1.6, km))) * (1.0 + mix(1.4, 4.5, liquid) * smoothstep(16.0, mix(45.0, 70.0, liquid), km)) * (1.0 + 0.4 * t * (1.0 - lng)) * ${M};
           r *= mix(0.22, 1.0, 1.0 - exp(-(behind + age * 12.0) / (iP.x * 7.0)));
           vec3 side = cross(normalize(T.xyz), to / dist);
           side /= max(length(side), 1e-4);
@@ -241,10 +258,13 @@
           #ifdef USE_LOGDEPTHBUF_EXT
             if (uNear > 0.5) vFragDepth = launchDepth(gl_Position.w, iU, smoothstep(0.2, 0.7, age)); // только что вышедшую ракету дым не закрывает
           #endif
-          if (uClock - max(iA.w, iB.w) > life || (uNear > 0.5 && (iU.w <= 0.0 || iTA.w > 95.0))) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+          float lifeMax = abs(iP.z) * mix(1.0, max(longLife(iA.y), longLife(iB.y)), lng);
+          if (uClock - max(iA.w, iB.w) > lifeMax || (uNear > 0.5 && (iU.w <= 0.0 || iTA.w > 95.0))) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
         }`,
         `${this.haze.GLSL}
         ${FRAG}
+        uniform vec4 uTrB;
+        varying vec2 vOld;
         varying vec3 vSide, vView; varying vec4 vS; varying float vA, vRag;
         void main() {
           #include <logdepthbuf_fragment>
@@ -253,15 +273,23 @@
           float n = texture2D(uNoise, q).r * 0.55 + texture2D(uNoise, q * 3.1 + 0.37).r * 0.45;
           // Рваный только край: шум сдвигает кромку не дальше 40% полуширины, сердцевина остаётся сплошной —
           // раньше шум (×1,05) пробивал ленту насквозь и она распадалась на комки с просветами
-          float edge = 1.0 - abs(v) - vRag * 0.4 * (1.0 - n);
+          float rag = vRag * (1.0 + 0.15 * vOld.x);
+          float edge = 1.0 - abs(v) - rag * 0.4 * (1.0 - n);
           // Широкий мягкий край с шумом: вблизи лента не режет небо прямой линией; плотность «дышит» ±20%, без дыр
           float a = vA * smoothstep(0.0, 0.85, edge + 0.2 * (n - 0.5)) * mix(1.0, 0.8 + 0.4 * n, min(1.0, vRag * 1.6));
           // У трубы лента проявляется по пути (~20 м, рваный край): прямого торца и угла над ПУ нет
           a *= smoothstep(2.0, 24.0, vS.x + 14.0 * (n - 0.5));
+          a *= mix(1.0, 0.75 + 0.5 * n, vOld.x); // старый дым рыхлый
           if (a < 0.008) discard;
           vec3 nrm = normalize(vSide + vView * sqrt(max(0.0, 1.0 - v * v)) + (n - 0.5) * vec3(0.8, 1.9, 0.6));
           a = min(a, 0.96);
-          gl_FragColor = vec4(smokeColorS(nrm, n, vS.w, 0.0, 1.0) * a, a);
+          vec3 col = smokeColorS(nrm, n, vS.w, 0.0, 1.0);
+          // Долгий шлейф с возрастом подмешивается к небу, а в сумерках и ночью гаснет вместе с ним
+          float day = smoothstep(-0.12, 0.18, uHazeSunDir.y);
+          col = mix(col, hazeAirColor(vRay, uHazeSunDir), uTrB.z * smoothstep(0.08, 0.95, vOld.x));
+          col *= mix(1.0, mix(0.1, 1.0, day), vOld.y);
+          a *= mix(1.0, mix(0.45, 1.0, day), vOld.y);
+          gl_FragColor = vec4(col * a, a);
         }`,
         [13.9, 23, 23.05]
       );
@@ -631,7 +659,8 @@
       this._put(this.rib, i, 'iB', b.x, b.y, b.z, b.t);
       this._put(this.rib, i, 'iTA', a.dx, a.dy, a.dz, a.s);
       this._put(this.rib, i, 'iTB', b.dx, b.dy, b.dz, b.s);
-      this._put(this.rib, i, 'iP', K.r0, K.r1, st.life * (K.small ? -1 : 1), Math.round(K.alpha * 100) + (K.liquid ? 200 : 0) + K.rag * 0.95);
+      this._put(this.rib, i, 'iP', K.r0, K.r1, st.life * (K.small ? -1 : 1), Math.round(K.alpha * 100) + (K.liquid ? 200 : 0) + (K.long && this.long ? 400 : 0) + K.rag * 0.95);
+      this._put(this.rib, i, 'iK', a.q, b.q, 0, 0);
       const w = st.unit;
       this._put(this.rib, i, 'iU', w ? w.x : 0, w ? w.y : 0, w ? w.z : 0, w ? w.r : 0);
       this.lastDeath = Math.max(this.lastDeath, b.t + st.life);
@@ -867,7 +896,7 @@
 
     _state(o, kind, isThreat) {
       const K = KINDS[kind];
-      return { o, kind, K, isThreat, life: rnd(...K.life), flame: K.flameSec ? rnd(...K.flameSec) : 0, el: 0, on: false, open: -1, a: null, last: null, gap: 0, seed: Math.random() * 10, ignT: 0, motor: null, unit: null, ...this._birth(o, isThreat) };
+      return { o, kind, K, isThreat, life: rnd(...(K.long && this.long ? this.long.trailLifetimeSec : K.life)), q: 1, emit: true, flame: K.flameSec ? rnd(...K.flameSec) : 0, el: 0, on: false, open: -1, a: null, last: null, gap: 0, seed: Math.random() * 10, ignT: 0, motor: null, unit: null, ...this._birth(o, isThreat) };
     }
     // След начинается у самой трубы, даже если первый кадр после пуска длился секунды
     _birth(o, isThreat) {
@@ -876,7 +905,7 @@
       const near = (w) => Math.hypot(w.ox - p.x, w.oy - p.y, w.oz - p.z);
       let unit = null;
       for (const w of this.units) if (near(w) < 0.01 && (!unit || near(w) <= near(unit))) unit = w; // не дальше 40 м от точки пуска
-      return { unit, on: true, last: { x: p.x, y: p.y, z: p.z, dx: d.x, dy: d.y, dz: d.z, t: this.clock - (o.elapsedSim || 0), s: 0 } };
+      return { unit, on: true, last: { x: p.x, y: p.y, z: p.z, dx: d.x, dy: d.y, dz: d.z, t: this.clock - (o.elapsedSim || 0), s: 0, q: 1 } };
     }
     _where(st) {
       return st.isThreat ? st.o.currentPos : st.o.pos;
@@ -911,7 +940,7 @@
         const m = motors.find((x) => x.o.parent === plume);
         // Финальный участок разгорается плавно за 1,5 с, без вспышки повторного зажигания посреди полёта
         const soft = p.n ? clamp01((o.elapsedSim - p.from) / 1.5) : 1;
-        return { m, k: clamp01(m.o.material.opacity / m.op) * soft * soft, flash: second && !p.n ? Math.exp(-(o.elapsedSim - st.ignT) / 0.22) : 0 };
+        return { m, n: p.n, k: clamp01(m.o.material.opacity / m.op) * soft * soft, flash: second && !p.n ? Math.exp(-(o.elapsedSim - st.ignT) / 0.22) : 0 };
       }
       if (!stages) return o.elapsedSim < Math.max(o.boostSec, st.flame) ? { m: motors[0], k: 1 } : null;
       const second = !!o.stage1Sep && stages.stage2Plume.visible;
@@ -954,7 +983,7 @@
       st.motor = o.alive ? motor : null;
       const d = this._heading(st, pos);
       const tail = K.tail * (o.mesh ? o.mesh.scale.x : 0.0002);
-      const now = { x: pos.x - d.x * tail, y: pos.y - d.y * tail, z: pos.z - d.z * tail, dx: d.x, dy: d.y, dz: d.z, t: this.clock, s: 0 };
+      const now = { x: pos.x - d.x * tail, y: pos.y - d.y * tail, z: pos.z - d.z * tail, dx: d.x, dy: d.y, dz: d.z, t: this.clock, s: 0, q: 1 };
       const was = st.last;
       const dt = el - st.el;
       st.last = now;
@@ -964,13 +993,24 @@
       if (!was || dt <= 0) return;
       const L = Math.hypot(now.x - was.x, now.y - was.y, now.z - was.z);
       now.s = was.s + L / M;
-      if (!wasOn && !st.on) {
+      // «Праща Давида»: густота дыма плавно следует за режимом двигателя (ускоритель → марш → инерция),
+      // поэтому на разделении ступеней полоса не рвётся, а после выгорания сходит на нет
+      const T = K.long && this.long;
+      const wasEmit = T ? st.emit : wasOn;
+      if (T) {
+        const ph = st.on ? (motor.n ? T.phases.terminal : o.stage1Sep ? T.phases.sustain : T.phases.booster) : 0;
+        st.q += (ph - st.q) * (1 - Math.exp(-dt / (ph > st.q ? T.riseSec : T.coastSec)));
+        now.q = st.q;
+        st.emit = st.q > 0.03;
+      }
+      const emit = T ? st.emit : st.on;
+      if (!wasEmit && !emit) {
         st.open = -1;
         return;
       }
       // Двигатель погас внутри шага: дым только до этого мгновения
       let end = 1;
-      if (!st.on && K.burn >= 0) {
+      if (!emit && !T && K.burn >= 0) {
         const ended = st.pulses && st.pulses.find((p) => p.to > el - dt && p.to < el);
         const stop = st.pulses ? (ended ? ended.to : -1) : st.kind === 'rocket' ? K.burn : Math.max(o.boostSec, st.flame || 0);
         if (stop > el - dt && stop < el) end = (stop - (el - dt)) / dt;
@@ -987,7 +1027,7 @@
         prev = cur;
       }
       this._puffsAlong(st, was, now, L, end, dt, thin);
-      if (!st.on) st.open = -1;
+      if (!emit) st.open = -1;
     }
     // Плавная кривая между двумя кадрами: на ×100 след не превращается в ломаную
     _curve(a, b, L, k, dt) {
@@ -1002,7 +1042,7 @@
       const dy = a.dy + (b.dy - a.dy) * k;
       const dz = a.dz + (b.dz - a.dz) * k;
       const q = Math.hypot(dx, dy, dz) || 1;
-      return { x: f('x', 'dx'), y: f('y', 'dy'), z: f('z', 'dz'), dx: dx / q, dy: dy / q, dz: dz / q, t: b.t - dt * (1 - k), s: a.s + (b.s - a.s) * k };
+      return { x: f('x', 'dx'), y: f('y', 'dy'), z: f('z', 'dz'), dx: dx / q, dy: dy / q, dz: dz / q, t: b.t - dt * (1 - k), s: a.s + (b.s - a.s) * k, q: a.q + (b.q - a.q) * k };
     }
     // Последний отрезок тянется за соплом и закрывается, когда стал длинным или путь повернул
     _extend(st, from, to, seg) {
@@ -1040,7 +1080,7 @@
         // Лёгкий боковой разброс и разный размер — столб неровный и турбулентный; плотность на клуб ниже, т.к. их втрое больше
         const j = K.r0 * 0.35 * M;
         this._p.set(c.x + rnd(-j, j), c.y + rnd(-j, j), c.z + rnd(-j, j));
-        this._puff(this._p, v, c.t, st.life * rnd(0.55, 0.9), K.r0 * rnd(0.7, 1.3), K.r1 * rnd(0.7, 1.35), 0.4 * K.alpha, st.unit ? 64 : 0, st.unit ? this.lpuf : this.puf, null, 0, st.unit);
+        this._puff(this._p, v, c.t, K.long && this.long ? st.life * this.long.lowFrac * rnd(0.75, 1.05) : st.life * rnd(0.55, 0.9), K.r0 * rnd(0.7, 1.3), K.r1 * rnd(0.7, 1.35), 0.4 * K.alpha, st.unit ? 64 : 0, st.unit ? this.lpuf : this.puf, null, 0, st.unit);
       }
     }
 

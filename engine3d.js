@@ -12292,7 +12292,7 @@ ${LOG_V}${air}${traj}
           opacity: 1
         });
         const steelBandM = new THREE.MeshStandardMaterial({ color: 0x64748b, metalness: 0.65, roughness: 0.3, transparent: true, opacity: 1 });
-        const darkTipM = new THREE.MeshStandardMaterial({ color: 0x4a545f, emissive: 0x333f4d, metalness: 0.45, roughness: 0.4, transparent: true, opacity: 1 });
+        const darkTipM = new THREE.MeshStandardMaterial({ color: 0x3a424c, emissive: 0x1a232e, metalness: 0.45, roughness: 0.4, transparent: true, opacity: 1 });
 
         const boosterGroup = new THREE.Group();
         const warheadGroup = new THREE.Group();
@@ -12377,14 +12377,14 @@ ${LOG_V}${air}${traj}
         // Иранская баллистическая ракета «Шахаб-3» (Shahab-3) — с реальной текстурой песочно-жёлтого металла (расшивка панелей, заклёпки, нагар у сопла)
         const sandYellowM = new THREE.MeshStandardMaterial({
           color: 0xffffff,
-          emissive: 0x3d444c,
+          emissive: 0x262b30,
           map: this._makeMilitarySurfaceTexture(0xc7b058, 'missile'),
           metalness: 0.24,
           roughness: 0.48,
           transparent: true,
           opacity: 1
         });
-        const darkRingM = new THREE.MeshStandardMaterial({ color: 0x4a545f, emissive: 0x333f4d, metalness: 0.45, roughness: 0.45, transparent: true, opacity: 1 });
+        const darkRingM = new THREE.MeshStandardMaterial({ color: 0x3a424c, emissive: 0x1a232e, metalness: 0.45, roughness: 0.45, transparent: true, opacity: 1 });
 
         const boosterGroup = new THREE.Group();
         const warheadGroup = new THREE.Group();

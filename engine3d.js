@@ -15613,7 +15613,8 @@ ${LOG_V}${air}${traj}
       // Обновляем пространственный звук двигателей «Гадр» и «Шахаб-3» с затуханием от расстояния до камеры
       this._updateBallisticAudio();
       // Фронты ударных волн растут только от simDt: пауза замораживает и их
-      if (this.interceptAudio && this.soundEnabled) this.interceptAudio.update(simDt, this.camera, window.KM_TO_UNITS, dt > 1e-6 ? simDt / dt : 0);
+      if (this.interceptAudio && this.soundEnabled) this.interceptAudio.update(simDt, this.camera, window.KM_TO_UNITS, dt > 1e-6 ? simDt / dt : 0,
+        !!this.savedCamBeforeSlowMo || !!(this.powerRunning && this._power && this._power.phase === 'INTERCEPT_SLOWMO_FINALE'));
 
       // Динамическая подгрузка чётких тайлов с учётом реальной высоты камеры НАД РЕЛЬЕФОМ (100% одинаковая прорисовка в обычном режиме и в Трейлере!)
       const fastChase = !!(this.focusedThreatId && cinematicScale > 6.0);

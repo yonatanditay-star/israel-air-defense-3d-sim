@@ -126,7 +126,8 @@
     }
 
     // camera — THREE.PerspectiveCamera; scale — действующий темп симуляции
-    update(simDt, camera, kmToUnits, scale) {
+    // instant — замедленный кинокадр перехвата: хлопок сразу в момент удара, без задержки по скорости звука
+    update(simDt, camera, kmToUnits, scale, instant = false) {
       const c = camera.position, m = camera.matrixWorld.elements;
       const camKm = Math.max(0, c.y / kmToUnits);
       for (let i = 0; i < this.pool.length; i++) {
@@ -141,7 +142,8 @@
           e.ageSimSec += simDt;
           e.radiusKm += meanSoundKmS(e.altKm, camKm) * simDt;
         }
-        if (CFG.speedOfSoundEnabled) {
+        const delayed = CFG.speedOfSoundEnabled && !instant;
+        if (delayed) {
           if (jumped && e.radiusKm - dist > CFG.cameraJumpKm) { e.on = false; continue; }
           if (e.radiusKm < dist) {
             if (e.ageSimSec > 600) e.on = false;
@@ -150,15 +152,15 @@
         }
         e.on = false;
         const pan = du > 1e-9 ? (dx * m[0] + dy * m[1] + dz * m[2]) / du : 0;
-        this._arrive(e, dist, camKm, pan, scale);
+        this._arrive(e, dist, camKm, pan, scale, delayed);
       }
     }
 
-    _arrive(e, dist, camKm, pan, scale) {
+    _arrive(e, dist, camKm, pan, scale, delayed) {
       const now = this.ctx.currentTime;
       const dens = densityGain(e.altKm, camKm);
       const c = meanSoundKmS(e.altKm, camKm);
-      const delay = CFG.speedOfSoundEnabled ? e.ageSimSec : 0;
+      const delay = delayed ? e.ageSimSec : 0;
       this._status(`${dist.toFixed(dist < 1 ? 2 : 1)} км · задержка ${delay.toFixed(1)} с · ${Math.round(c * 1000)} м/с${dens < 0.01 ? ' · почти неслышно' : ''}`);
       if (dens < 0.004) return;
       if (scale > CFG.warpCooldownFrom && now - this.lastRealTrigger < CFG.warpCooldownSec) return;

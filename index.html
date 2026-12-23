@@ -8,6 +8,7 @@
   <link rel="icon" type="image/png" href="icons/icon-192.png" />
   <link rel="stylesheet" href="styles.css?v=20261230a" />
   <link rel="stylesheet" href="mobile.css?v=20261226a" />
+  <link rel="stylesheet" href="desktop-ui.css?v=20270107a" />
   <script>
     // Телефон или планшет: включаем мобильный интерфейс (mobile.css + mobile.js). На ПК класс не ставится.
     // Для проверки на компьютере: ?mobile=1
@@ -27,6 +28,12 @@
         document.head.appendChild(n);
       });
     })();
+  </script>
+  <script>
+    // Компьютер: новый интерфейс (desktop-ui.css + desktop-ui.js). Прежний вид: ?ui=old
+    if (!document.documentElement.classList.contains('is-mobile') && !/[?&]ui=old/.test(location.search)) {
+      document.documentElement.classList.add('ui2');
+    }
   </script>
 </head>
 <body>
@@ -843,5 +850,6 @@
   <script src="engine3d.js?v=20270101a"></script>
   <script src="app.js?v=20270101a"></script>
   <script src="mobile.js?v=20261226a"></script>
+  <script src="desktop-ui.js?v=20270107a"></script>
 </body>
 </html>

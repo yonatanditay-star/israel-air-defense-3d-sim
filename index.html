@@ -1,13 +1,31 @@
 <!DOCTYPE html>
-<html lang="ru">
+<html lang="en">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>ПВО / ПРО Израиля — Интерактивная 3D-визуализация эшелонов</title>
-  <meta name="description" content="Интерактивный 3D-симулятор эшелонированной ПРО Израиля: Железный купол, Праща Давида, Хец-2 и Хец-3 на карте региона." />
+  <title>Israel Air &amp; Missile Defense — Interactive 3D tier visualization</title>
+  <meta name="description" content="Interactive 3D simulator of Israel's layered missile defense: Iron Dome, David's Sling, Arrow 2 and Arrow 3 on a map of the region." />
+  <meta property="og:type" content="website" />
+  <meta property="og:locale" content="en_US" />
+  <meta property="og:url" content="https://israel-air-defense-3d-sim.netlify.app/" />
+  <meta property="og:title" content="Israel Air &amp; Missile Defense — Interactive 3D tier visualization" />
+  <meta property="og:description" content="Interactive 3D simulator of Israel's layered missile defense: Iron Dome, David's Sling, Arrow 2 and Arrow 3 on a map of the region." />
+  <meta name="twitter:card" content="summary" />
+  <style>.i18n-wait body { visibility: hidden; }</style>
+  <script>
+    // Разметка написана по-русски: прячем её до перевода, чтобы при входе на английском не мелькал русский текст
+    (function () {
+      var ru = false, c = document.documentElement.classList;
+      try { ru = localStorage.getItem('exoshield.lang') === 'ru'; } catch (e) {}
+      if (ru) return;
+      c.add('i18n-wait');
+      setTimeout(function () { c.remove('i18n-wait'); }, 4000);
+    })();
+  </script>
   <link rel="icon" type="image/png" href="icons/icon-192.png" />
   <link rel="stylesheet" href="styles.css?v=20261230a" />
   <link rel="stylesheet" href="mobile.css?v=20261226a" />
+  <link rel="stylesheet" href="desktop-ui.css?v=20270107a" />
   <script>
     // Телефон или планшет: включаем мобильный интерфейс (mobile.css + mobile.js). На ПК класс не ставится.
     // Для проверки на компьютере: ?mobile=1
@@ -27,6 +45,12 @@
         document.head.appendChild(n);
       });
     })();
+  </script>
+  <script>
+    // Компьютер: новый интерфейс (desktop-ui.css + desktop-ui.js). Прежний вид: ?ui=old
+    if (!document.documentElement.classList.contains('is-mobile') && !/[?&]ui=old/.test(location.search)) {
+      document.documentElement.classList.add('ui2');
+    }
   </script>
 </head>
 <body>
@@ -67,6 +91,7 @@
             <button class="cam-btn icon-toggle active" id="btnAtmosphere" title="Показать/скрыть реалистичную 1:1 атмосферу Земли">Атмосфера</button>
             <button class="cam-btn icon-toggle active" id="btnClouds" title="Показать/скрыть пышные 3D-облака">Облака</button>
             <button class="cam-btn icon-toggle active" id="btnHaze" title="Показать/скрыть дымку у горизонта (воздушная перспектива)">Дымка</button>
+            <button class="cam-btn icon-toggle" id="btnGrain" title="Показать/скрыть зерно плёнки, как у настоящей камеры">Зерно</button>
             <button class="cam-btn icon-toggle active" id="btnTerrain3D" title="Показать/скрыть 3D-рельеф гор Израиля">3D-горы</button>
             <button class="cam-btn icon-toggle active" id="btnBorders" title="Показать/скрыть границы стран по рельефу">Границы</button>
             <button class="cam-btn icon-toggle" id="btnDomes" title="Показать/скрыть визуальные 3D-купола ПВО">Купола</button>
@@ -674,7 +699,20 @@
             </div>
             <span class="sm-vis-pill" id="smCloudsState">ВКЛ</span>
           </label>
-        </div>
+ 
+          <label class="sm-vis-toggle" id="smVisGrainLabel">
+            <input type="checkbox" id="smToggleGrain" />
+            <svg class="sm-vis-svg" viewBox="0 0 24 24" fill="none" stroke="#cbd5e1" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="3" y="5" width="18" height="14" rx="2" />
+              <path d="M7 9h.01M12 8.5h.01M17 9.5h.01M9.5 12h.01M14.5 12.5h.01M7 15.5h.01M12 16h.01M17 15h.01" />
+            </svg>
+            <div class="sm-vis-text">
+              <span class="sm-vis-title">Зерно плёнки</span>
+              <span class="sm-vis-sub">Лёгкий шум, как у камеры</span>
+            </div>
+            <span class="sm-vis-pill" id="smGrainState">ВЫКЛ</span>
+          </label>
+       </div>
 
         <div class="sm-section-label">ОБЛАЧНОСТЬ</div>
         <div class="sm-pk-list">
@@ -685,6 +723,15 @@
           </div>
         </div>
 
+
+        <div class="sm-section-label">ЗЕРНО ПЛЁНКИ</div>
+        <div class="sm-pk-list">
+          <div class="sm-pk-row sm-pk-master" style="--pk-c: #cbd5e1">
+            <span class="sm-pk-name">Сила зерна</span>
+            <input type="range" class="sm-pk-slider" id="smGrainAmount" min="0" max="1" step="0.01" value="0.05" />
+            <span class="sm-pk-val" id="smGrainAmountVal">0.05</span>
+          </div>
+        </div>
         <details class="sm-cam" id="smCamBlock">
           <summary class="sm-section-label">КАМЕРА — ЧУВСТВИТЕЛЬНОСТЬ, ПЛАВНОСТЬ, ИНВЕРСИЯ</summary>
           <div class="sm-pk-list">
@@ -830,18 +877,22 @@
     <button class="power-opt" role="menuitem" data-power="2"><b>Power 2</b><span>«Гадр» → перехват «Хец-2»</span></button>
     <button class="power-opt" role="menuitem" data-power="3"><b>Power 3</b><span>РСЗО → «Железный купол»</span></button>
     <button class="power-opt" role="menuitem" data-power="4" title="Хайфа · дневной залп · 67 с"><b>Power 4</b><span>Хайфа · дневной залп</span></button>
+    <button class="power-opt" role="menuitem" data-power="5" title="Трейлер · Ливан и Крайот · 32 с"><b>Power 5</b><span>Трейлер: залп и перехваты</span></button>
   </div>
+  <script src="i18n.js?v=20270104a"></script>
   <script src="vendor/three-0.128.0.min.js"></script>
-  <script src="i18n.js?v=20270101a"></script>
   <script src="data.js?v=20261224a"></script>
   <script src="staging3d.js?v=20261221s"></script>
-  <script src="solid-plume.js?v=20261231H"></script>
+  <script src="solid-plume.js?v=20270106a"></script>
   <script src="reentry-sound.js?v=20261220m7"></script>
-  <script src="plume-audio.js?v=20270101a"></script>
-  <script src="intercept-audio.js?v=20270101a"></script>
-  <script src="power4.js?v=20270101a"></script>
-  <script src="engine3d.js?v=20270101a"></script>
-  <script src="app.js?v=20270101a"></script>
+  <script src="plume-audio.js?v=20270107a"></script>
+  <script src="intercept-audio.js?v=20270107a"></script>
+  <script src="power4.js?v=20270102a"></script>
+  <script src="power5.js?v=20270108l"></script>
+  <script src="film-grain.js?v=20270104a"></script>
+  <script src="engine3d.js?v=20270106r"></script>
+  <script src="app.js?v=20270104a"></script>
   <script src="mobile.js?v=20261226a"></script>
+  <script src="desktop-ui.js?v=20270107a"></script>
 </body>
 </html>

@@ -215,6 +215,12 @@
  "Облака 3D": "3D clouds",
  "Объёмные кучевые слои": "Volumetric cumulus layers",
  "ОБЛАЧНОСТЬ": "CLOUD COVER",
+ "Зерно": "Grain",
+ "Показать/скрыть зерно плёнки, как у настоящей камеры": "Show/hide film grain, like real camera footage",
+ "Зерно плёнки": "Film grain",
+ "Лёгкий шум, как у камеры": "Subtle camera noise",
+ "ЗЕРНО ПЛЁНКИ": "FILM GRAIN",
+ "Сила зерна": "Grain intensity",
  "Облачность": "Cloud cover",
  "КАМЕРА — ЧУВСТВИТЕЛЬНОСТЬ, ПЛАВНОСТЬ, ИНВЕРСИЯ": "CAMERA — SENSITIVITY, SMOOTHNESS, INVERSION",
  "Осмотр (ЛКМ)": "Look (LMB)",
@@ -256,6 +262,8 @@
  "«Гадр» → перехват «Хец-2»": "Ghadr → Arrow 2 intercept",
  "РСЗО → «Железный купол»": "Rockets → Iron Dome",
  "Хайфа · дневной залп": "Haifa · daytime salvo",
+ "Трейлер: залп и перехваты": "Trailer: salvo and intercepts",
+ "Трейлер · Ливан и Крайот · 32 с": "Trailer · Lebanon and Krayot · 32 s",
  "1-й эшелон · Ближний радиус": "Tier 1 · Short range",
  "до 70 км": "up to 70 km",
  "до 10 км": "up to 10 km",
@@ -691,8 +699,9 @@
   const pattern = new RegExp([...table.keys()].filter((k) => !/^[\d ]+ [а-яё/]+$/i.test(k)).sort((a, b) => b.length - a.length)
     .map((k) => (new RegExp('^[' + L + ']').test(k) ? '(?<![' + L + '])' : '') + esc(k) + (new RegExp('[' + L + ']$').test(k) ? '(?![' + L + '])' : '')).join('|'), 'g');
   const cache = new Map();
-  let lang = 'ru';
-  try { if (localStorage.getItem('exoshield.lang') === 'en') lang = 'en'; } catch (_) {}
+  // первый вход — английский; русский остаётся, если его выбрали переключателем
+  let lang = 'en';
+  try { if (localStorage.getItem('exoshield.lang') === 'ru') lang = 'ru'; } catch (_) {}
 
   function toEn(s) {
     if (!s || !CYR.test(s)) return s;
@@ -761,6 +770,7 @@
     });
     // в русском режиме наблюдатель не нужен
     if (lang === 'en') observer.observe(document.body, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ATTRS });
+    document.documentElement.classList.remove('i18n-wait');
     listeners.forEach((f) => f(lang));
   }
   function setLanguage(next) {
@@ -777,6 +787,7 @@
     const b = e.target.closest && e.target.closest('[data-lang]');
     if (b) setLanguage(b.getAttribute('data-lang'));
   });
+  // скрипт стоит после разметки: переводим сразу, не дожидаясь остальных скриптов
+  apply();
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', apply);
-  else apply();
 })();

@@ -10,10 +10,14 @@
   // r0/r1 — радиус следа у сопла и у старого дыма, м; seg — длина отрезка ленты, м; gap — шаг клубов, м;
   // tail — где кончается сопло (в единицах модели); burn — время работы двигателя, с (0 — конец разгона из расчёта, -1 — до отделения)
   const KINDS = {
-    rocket: { r0: 3.2, r1: 40, seg: 40, gap: 9, puffMaxM: 40, life: [34, 44], alpha: 0.82, rag: 1, small: 1, tail: 1.4, burn: 5 },
-    // «Тамир»: лента держится плотной 20–30 с (гаснет с 42% жизни), затем медленно редеет
+    // РСЗО: тот же закон, что у «Тамира», но след чуть толще. Диаметр 1 м у сопла, ~7 м через 5 с, ~11 м через 10 с,
+    // ~20 м через минуту; плотность плавно падает до fadeTo, поэтому залп не сливается в белую стену
+    rocket: { r0: 0.5, r1: 10, growSec: 13, fadeSec: 12, fadeTo: 0.08, puffGapR: 1.2, seg: 30, gap: 8, puffMaxM: 45, life: [60, 64], alpha: 0.94, rag: 0.6, small: 1, tail: 1.4, burn: 5, foot: 0.35 },
+    // «Тамир»: тонкий след. Диаметр 0,7 м у сопла, ~5 м через 5 с, ~8 м через 10 с, ~16 м через минуту (2·r1);
+    // growSec — скорость расширения; плотность падает за ~fadeSec до доли fadeTo, поэтому свежий след ярче старого
+    // puffGapR — радиус, по которому считается шаг клубов у площадки, м
     // flameSec — видимое пламя двигателя с дымным следом после пуска, с (только картинка: разгон в расчёте не меняется)
-    tamir: { r0: 1.3, r1: 16, seg: 30, gap: 8, puffMaxM: 45, life: [48, 60], alpha: 0.8, rag: 0.6, small: 1, tail: 1.9, burn: 0, flameSec: [20, 30], foot: 0.3 },
+    tamir: { r0: 0.35, r1: 8, growSec: 15, fadeSec: 11, fadeTo: 0.08, puffGapR: 1, seg: 30, gap: 8, puffMaxM: 45, life: [60, 64], alpha: 0.92, rag: 0.6, small: 1, tail: 1.9, burn: 0, flameSec: [20, 30], foot: 0.3 },
     stunner: { r0: 3, r1: 24, seg: 55, gap: 15, puffMaxM: 70, long: 1, life: [75, 95], alpha: 0.85, rag: 0.85, small: 0, tail: 2, burn: 0 },
     arrow2: { r0: 4, r1: 34, seg: 80, gap: 24, puffMaxM: 100, life: [48, 60], alpha: 0.88, rag: 0.9, small: 0, tail: 2.3, burn: 0 },
     arrow3: { r0: 4.4, r1: 38, seg: 80, gap: 26, puffMaxM: 100, life: [48, 60], alpha: 0.9, rag: 0.9, small: 0, tail: 2.2, burn: -1 },
@@ -45,11 +49,13 @@
       float front = -(viewMatrix * vec4(unit.xyz, 1.0)).z - unit.w;
       return 1.0 + mix(w, min(w, max(front, 0.12 * w)), k);
     }
-    vec3 drift(vec3 p, float age) {
+    // calm 1 — тонкий след «Тамира»: только длинные плавные волны (сотни метров), мелкая рябь дала бы изломы
+    vec3 drift(vec3 p, float age, float calm) {
       float a = max(age, 0.0), km = p.y * 4.0;
       // Дым повисает там, где вышел: первые секунды почти стоит, потом его плавно сносит ветер (WIND)
       float w = (${F(WIND.baseMs)} + min(km, 14.0) * ${F(WIND.perKmMs)}) * ${M};
-      vec3 q = vec3(sin(p.y * 210.0 + p.x * 90.0), 0.35 * sin(p.x * 170.0 + p.z * 130.0), cos(p.y * 170.0 + p.z * 80.0));
+      vec3 f = p * mix(1.0, 0.16, calm);
+      vec3 q = vec3(sin(f.y * 210.0 + f.x * 90.0), 0.35 * sin(f.x * 170.0 + f.z * 130.0), cos(f.y * 170.0 + f.z * 80.0));
       return vec3(w, 0.0, w * 0.25) * (a - ${F(WIND.rampSec)} * (1.0 - exp(-a / ${F(WIND.rampSec)}))) + q * (1.0 - exp(-a / 25.0)) * 8.0 * ${M};
     }
     // С высоты низкий дым рисуется до облаков (они его закрывают), остальной — после них; снизу наоборот
@@ -111,7 +117,7 @@
       const HT = window.HIGH_TRAIL_VFX_CONFIG || {};
       this.maxSegs = small ? HT.segPoolMobile || 3500 : HT.segPool || 9000;
       this.long = HT.stunner || null; // долгий высотный шлейф «Пращи Давида»
-      this.maxPuffs = small ? 2500 : 8000;
+      this.maxPuffs = small ? 4000 : 14000; // тонкому следу «Тамира» на верхушке дуги нужно больше мелких клубов
       const L = window.LAUNCH_PLUME_VFX_CONFIG || {};
       this.maxLaunchPuffs = small ? L.poolSizeMobile || 600 : L.poolSize || 1500; // стартовые облака: свой пул, следы в полёте не вытесняют
       this.maxGlows = L.glowPoolSize || 16;
@@ -226,19 +232,22 @@
         attribute vec4 iP;       // r0, r1 (м), срок жизни (со знаком минус — малая ракета), плотность + рваность
         attribute vec4 iU;       // своя ПУ: центр, радиус (0 — нет)
         attribute vec4 iK;       // густота дыма в начале и в конце отрезка (по режиму двигателя)
+        uniform float uH;
         uniform float uNear;     // 1 — проход первых ~95 м следа поверх ПУ
         uniform vec4 uTrA, uTrB; uniform float uTrC;
         float longLife(float y) { return mix(uTrA.x, 1.0, smoothstep(uTrA.y, uTrA.z, y * 4.0)); }
         varying vec2 vOld;       // долгий шлейф: возраст в долях срока, 1 — это он
-        varying vec3 vSide, vView; varying vec4 vS; varying float vA, vRag, vSd;
+        varying vec3 vSide, vView; varying vec4 vS; varying float vA, vRag, vSd, vAge;
         void main() {
           vSd = iK.z;
+          float dome = step(0.5, iK.z); // тонкий след: «Тамир» и РСЗО
+          float rk = step(2.5, iK.z); // РСЗО
           vec4 P = mix(iA, iB, position.x);
           vec4 T = mix(iTA, iTB, position.x);
           float lng = step(400.0, iP.w), code = mod(iP.w, 400.0), q = mix(iK.x, iK.y, position.x);
           float life = abs(iP.z) * mix(1.0, longLife(P.y), lng), age = uClock - P.w, t = clamp(age / life, 0.0, 1.0);
           vOld = vec2(t * lng, lng);
-          vec3 c = P.xyz + drift(P.xyz, age);
+          vec3 c = P.xyz + drift(P.xyz, age, dome);
           // Старая полоса медленно изгибается широкими волнами (сотни метров), а не висит проволокой
           c += lng * uTrC * (1.0 - exp(-max(age, 0.0) / 40.0)) * vec3(sin(P.y * 19.0 + P.z * 7.0) + 0.4 * sin(P.y * 47.0), 0.25 * sin(P.x * 23.0 + P.z * 11.0), cos(P.y * 16.0 + P.x * 9.0) + 0.4 * cos(P.y * 41.0));
           float km = P.y * 4.0;
@@ -247,6 +256,8 @@
           float dist = length(to);
           float liquid = step(200.0, code);
           float fade = mix(1.0 - smoothstep(0.42, 1.0, t), mix(1.0, uTrB.x, smoothstep(0.1, uTrA.w, t)) * (1.0 - smoothstep(uTrA.w, 1.0, t)), lng);
+          vAge = max(age, 0.0);
+          fade = mix(fade, mix(mix(${KINDS.tamir.fadeTo.toFixed(3)}, ${KINDS.rocket.fadeTo.toFixed(3)}, rk), 1.0, exp(-pow(vAge / mix(${KINDS.tamir.fadeSec.toFixed(1)}, ${KINDS.rocket.fadeSec.toFixed(1)}, rk), 1.5))) * (1.0 - smoothstep(0.93, 1.0, t)), dome);
           float a = mod(floor(code), 200.0) * 0.01 * fade * q * passWeight(c.y);
           // У самого сопла видно пламя, дым густеет за ним: считаем по расстоянию до ракеты, а не по времени
           float behind = max(age, 0.0) * abs(iTB.w - iTA.w) / max(iB.w - iA.w, 1e-3);
@@ -258,16 +269,17 @@
           a *= mix(solidK, liquidK, liquid);
           a *= mix(1.0 - nearK, nearK, uNear);
           if (iP.z < 0.0) a *= 1.0 - smoothstep(80.0, 125.0, dist);
-          float r = mix(iP.x, iP.y, 1.0 - exp(-max(age, 0.0) / mix(5.0, uTrB.w, lng))) * mix(1.0, (0.6 + 0.4 * q) * (1.0 + uTrB.y * t), lng) * (1.0 + 0.9 * liquid * (1.0 - smoothstep(0.1, 1.6, km))) * (1.0 + mix(1.4, 4.5, liquid) * smoothstep(16.0, mix(45.0, 70.0, liquid), km)) * (1.0 + 0.4 * t * (1.0 - lng)) * ${M};
-          r *= mix(0.22, 1.0, 1.0 - exp(-(behind + age * 12.0) / (iP.x * 7.0)));
+          float r = mix(iP.x, iP.y, 1.0 - exp(-max(age, 0.0) / mix(mix(5.0, mix(${KINDS.tamir.growSec.toFixed(1)}, ${KINDS.rocket.growSec.toFixed(1)}, rk), dome), uTrB.w, lng))) * mix(1.0, (0.6 + 0.4 * q) * (1.0 + uTrB.y * t), lng) * (1.0 + 0.9 * liquid * (1.0 - smoothstep(0.1, 1.6, km))) * (1.0 + mix(1.4, 4.5, liquid) * smoothstep(16.0, mix(45.0, 70.0, liquid), km)) * (1.0 + 0.4 * t * (1.0 - lng) * (1.0 - dome)) * ${M};
+          r *= mix(mix(0.22, 1.0, dome), 1.0, 1.0 - exp(-(behind + age * 12.0) / (iP.x * 7.0)));
           vec3 side = cross(normalize(T.xyz), to / dist);
           float across = length(side); // синус угла между следом и взглядом
           side /= max(across, 1e-4);
           float px = uPx / max(dist, 1e-6);
-          float w = max(r, 0.75 / px);
-          a *= pow(r / w, 0.5) * airFade(c);
+          float w = max(r, mix(0.75, max(0.9, uH / 1900.0), dome) / px); // «Тамир»: тонкий след не распадается на точки в любом разрешении
+          a *= pow(r / w, mix(0.5, 0.2, dome)) * airFade(c); // тонкий свежий след «Тамира» читается и издалека
           // Где «Тамир» летит вдоль взгляда, лента складывается в острые «перья»: там её сменяют круглые клубы (_bendPuffs)
-          if (vSd > 0.5) a *= smoothstep(0.16, 0.45, across);
+          // Пока след тоньше нескольких пикселей, клубов ещё не видно и «перьев» нет: лента остаётся, иначе в дуге дыра
+          if (vSd > 0.5) a *= mix(1.0, smoothstep(0.16, 0.45, across), smoothstep(2.0, 6.0, r * px * 1080.0 / max(uH, 1080.0)));
           vS = vec4(T.w, position.y, max(iP.y, 4.0), exp(-max(age, 0.0) / 0.11));
           vSide = side * position.y; vView = to / dist;
           vA = a; vRag = fract(iP.w) * smoothstep(0.7, 3.0, r * px);
@@ -284,16 +296,16 @@
         ${FRAG}
         uniform vec4 uTrB;
         varying vec2 vOld;
-        varying vec3 vSide, vView; varying vec4 vS; varying float vA, vRag, vSd;
+        varying vec3 vSide, vView; varying vec4 vS; varying float vA, vRag, vSd, vAge;
         void main() {
           #include <logdepthbuf_fragment>
           float v = vS.y;
           vec2 q = vec2(vS.x / (vS.z * 4.6), v * 0.2);
           float n = texture2D(uNoise, q).r * 0.55 + texture2D(uNoise, q * 3.1 + 0.37).r * 0.45;
           if (vSd > 0.5) {
-            // «Тамир»: клубы трёх размеров (~130, 45 и 17 м), одинаковые вдоль и поперёк — без смазанных полос.
+            // «Тамир»: клубы трёх размеров (~65, 22 и 8 м), одинаковые вдоль и поперёк — без смазанных полос.
             // Масштабы и сдвиги не кратны друг другу, поэтому рисунок не повторяется «бусинами»
-            vec2 m = vec2(vS.x, v * vS.z);
+            vec2 m = vec2(vS.x, v * vS.z) * 2.0;
             float n1 = texture2D(uNoise, m / 520.0 + vec2(vSd * 0.37, vSd * 0.71 + vS.x / 4300.0)).r;
             float n2 = texture2D(uNoise, vec2(m.x * 0.94 - m.y * 0.34, m.x * 0.34 + m.y * 0.94) / 183.0 + vSd * 1.3 + 0.12 * n1).r;
             float n3 = texture2D(uNoise, vec2(m.x * 0.82 + m.y * 0.57, m.y * 0.82 - m.x * 0.57) / 69.0 + vSd * 2.1 + 0.1 * n2).r;
@@ -304,7 +316,8 @@
           float rag = vRag * (1.0 + 0.15 * vOld.x);
           float edge = 1.0 - abs(v) - rag * 0.4 * (1.0 - n);
           // Широкий мягкий край с шумом: вблизи лента не режет небо прямой линией; плотность «дышит» ±20%, без дыр
-          float a = vA * smoothstep(0.0, 0.85, edge + 0.2 * (n - 0.5)) * mix(1.0, 0.8 + 0.4 * n, min(1.0, vRag * 1.6));
+          float soft = vSd > 0.5 ? mix(0.4, 0.95, clamp(vAge / 8.0, 0.0, 1.0)) : 0.85; // у «Тамира» свежий край чёткий, старый мягкий
+          float a = vA * smoothstep(0.0, soft, edge + 0.2 * (n - 0.5)) * mix(1.0, 0.8 + 0.4 * n, min(1.0, vRag * 1.6));
           // У трубы лента проявляется по пути (~20 м, рваный край): прямого торца и угла над ПУ нет
           a *= smoothstep(2.0, 24.0, vS.x + 14.0 * (n - 0.5));
           a *= mix(1.0, 0.75 + 0.5 * n, vOld.x); // старый дым рыхлый
@@ -368,7 +381,7 @@
           float dust = mod(fl, 2.0), squash = mod(floor(fl / 2.0), 2.0), hot = mod(floor(fl / 4.0), 2.0), far = mod(floor(fl / 8.0), 2.0), lie = mod(floor(fl / 16.0), 2.0);
           // 32 — клуб обволакивания, прижатый к ПУ: почти не сносится ветром; 64 — клуб начала следа (светлая тень, как у ленты)
           float hug = mod(floor(fl / 32.0), 2.0), trail = mod(floor(fl / 64.0), 2.0);
-          vec3 c = iA.xyz + (iV.xyz * 1.6 * (1.0 - exp(-age / 1.6)) + drift(iA.xyz, age)) * (1.0 - 0.7 * hug);
+          vec3 c = iA.xyz + (iV.xyz * 1.6 * (1.0 - exp(-age / 1.6)) + drift(iA.xyz, age, step(128.0, floor(iP.w)))) * (1.0 - 0.7 * hug);
           vec3 to = cameraPosition - c;
           float dist = length(to), seed = fract(iP.w), km = c.y * 4.0;
           float r = mix(iP.x, iP.y, 1.0 - exp(-age / 5.0)) * (1.0 + 0.3 * t) * ${M};
@@ -484,12 +497,15 @@
             // Издалека факел остаётся яркой точкой, а за сотни километров плавно гаснет
             // У жидкостной струи раздувается только облако газа, само яркое пятно остаётся размером с сопло
             float spot = iP.y / (1.0 + 5.5 * iP.z * step(0.5, iP.w));
-            float r = spot * 1.5, w = max(r, mix(2.6, 1.2, smoothstep(20.0, 110.0, dist)) / px);
+            // Огонёк уменьшается с расстоянием вместе со шлейфом: дальше ~2 км пиксельный минимум тает
+            float r = spot * 1.5, w = max(r, mix(2.6, 0.9, smoothstep(2.0, 24.0, dist * 4.0)) / px);
             dim = mix(1.0, 0.8, step(r, w)) * (1.0 - 0.75 * smoothstep(60.0, 160.0, dist));
             vec3 X = vec3(viewMatrix[0][0], viewMatrix[1][0], viewMatrix[2][0]);
             vec3 Y = vec3(viewMatrix[0][1], viewMatrix[1][1], viewMatrix[2][1]);
             p = iA.xyz + iB.xyz * spot * 0.7 + (X * position.x + Y * position.y) * w + to * r;
           }
+          // Твердотопливные («Град», перехватчики) с ~50 км почти не видны; жидкостные баллистические не меняются
+          if (iP.w < 0.5) dim *= 1.0 - 0.96 * smoothstep(8.0, 50.0, dist * 4.0);
           vF = vec4(iA.w * dim, iB.w, iP.z, 0.0);
           vec4 mvPosition = viewMatrix * vec4(p, 1.0);
           gl_Position = projectionMatrix * mvPosition;
@@ -688,7 +704,7 @@
       this._put(this.rib, i, 'iTA', a.dx, a.dy, a.dz, a.s);
       this._put(this.rib, i, 'iTB', b.dx, b.dy, b.dz, b.s);
       this._put(this.rib, i, 'iP', K.r0, K.r1, st.life * (K.small ? -1 : 1), Math.round(K.alpha * 100) + (K.liquid ? 200 : 0) + (K.long && this.long ? 400 : 0) + K.rag * 0.95);
-      this._put(this.rib, i, 'iK', a.q, b.q, st.kind === 'tamir' ? 1 + st.seed : 0, 0);
+      this._put(this.rib, i, 'iK', a.q, b.q, st.kind === 'tamir' ? 1 + (st.seed % 1) : st.kind === 'rocket' ? 3 + (st.seed % 1) : 0, 0);
       const w = st.unit;
       this._put(this.rib, i, 'iU', w ? w.x : 0, w ? w.y : 0, w ? w.z : 0, w ? w.r : 0);
       this.lastDeath = Math.max(this.lastDeath, b.t + st.life);
@@ -1098,7 +1114,7 @@
         prev = cur;
       }
       this._puffsAlong(st, was, now, L, end, dt, thin);
-      if (st.kind === 'tamir') this._bendPuffs(st, was, now, L, end, dt);
+      if (st.kind === 'tamir' || st.kind === 'rocket') this._bendPuffs(st, was, now, L, end, dt);
       if (!emit) st.open = -1;
     }
     // Плавная кривая между двумя кадрами: на ×100 след не превращается в ломаную
@@ -1141,17 +1157,17 @@
       const k = 1 - clamp01((sin - 0.2) / 0.32);
       if (k <= 0.02) return;
       // Шаг считается на экране: вдоль взгляда клубы и так накладываются друг на друга
-      const gap = Math.min(22, (K.r1 * 0.15) / Math.max(sin, 0.05)) * M;
+      const gap = Math.min(4.5, (K.r1 * 0.15) / Math.max(sin, 0.05)) * M;
       st.bend = (st.bend || 0) + L * end;
       let n = Math.floor(st.bend / gap);
       st.bend -= n * gap;
-      n = Math.min(n, 90);
+      n = Math.min(n, 160);
       for (let i = 0; i < n; i++) {
         const c = this._curve(was, now, L, ((i + Math.random()) / n) * end, dt);
         const j = K.r0 * 1.5 * M;
         this._p.set(c.x + rnd(-j, j), c.y + rnd(-j, j), c.z + rnd(-j, j));
         this._t.set(rnd(-1, 1), rnd(-1, 1), rnd(-1, 1)).multiplyScalar(K.r0 * M);
-        this._puff(this._p, this._t, c.t, st.life * rnd(0.75, 1), K.r0 * rnd(1.6, 2.4), K.r1 * rnd(1, 1.5), 0.3 * K.alpha * k, 0);
+        this._puff(this._p, this._t, c.t, st.life * rnd(0.44, 0.56), K.r0 * rnd(2.4, 3.2), K.r1 * rnd(0.55, 0.7), 0.22 * K.alpha * k, 128);
       }
     }
     // Закрывает ли точку (клуб перехвата радиуса R) более близкий к камере дымный след
@@ -1188,7 +1204,7 @@
       if ((was.s || 0) > (K.puffMaxM || 60)) return;
       // Шаг по длине дуги — треть радиуса ядра клуба (непрозрачная середина ~60% квада): клубы перекрываются
       // в 3+ слоя и сливаются в столб, а не в цепочку «бус»
-      const gap = Math.min(K.gap * thin, K.r0 * 0.33) * M;
+      const gap = Math.min(K.gap * thin, (K.puffGapR || K.r0) * 0.33) * M;
       st.gap += L * end;
       let n = Math.floor(st.gap / gap);
       st.gap -= n * gap;

@@ -5,6 +5,7 @@
 
   const CFG = {
     speedOfSoundEnabled: true,
+    lagMap: null, // (настоящая задержка, с) → задержка в кадре; включает только Power 5 на время трейлера
     vacuumSilence: true,
     minAltCutoffKm: 85,      // выше — тишина (воздуха нет)
     cutoffFadeKm: 15,        // плавный уход в ноль под границей
@@ -342,7 +343,8 @@
         const delayed = CFG.speedOfSoundEnabled && !e.instant;
         if (delayed) {
           if (jumped && e.radiusKm - dist > CFG.cameraJumpKm) { e.on = false; continue; }
-          if (e.radiusKm < dist) {
+          const early = CFG.lagMap && e.ageSimSec >= CFG.lagMap(dist / meanSoundKmS(e.altKm, camKm));
+          if (e.radiusKm < dist && !early) {
             if (e.ageSimSec > 600) e.on = false;
             continue;
           }
@@ -369,7 +371,7 @@
       if (scale > CFG.warpCooldownFrom && now - this.lastRealTrigger < CFG.warpCooldownSec) return;
       this.lastRealTrigger = now;
       if (this.onArrive) this.onArrive(dist);
-      const rate = scale >= 0.1 && scale <= 0.5 ? 0.78 + 0.22 * ((scale - 0.1) / 0.4) : 1;
+      const rate = !CFG.lagMap && scale >= 0.1 && scale <= 0.5 ? 0.78 + 0.22 * ((scale - 0.1) / 0.4) : 1;
       this.play(dist, e.cls, pan, dens * e.intensity, rate);
     }
 

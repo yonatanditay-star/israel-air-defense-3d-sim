@@ -1355,6 +1355,7 @@
       if (engine.powerRunning) return;
       if (engine.soundEnabled) engine._ensureRocketAudio();
       if (opt.dataset.power === '4') engine.runPower4();
+      else if (opt.dataset.power === '5') window.runPower5();
       else engine.startPower(onPowerState, Number(opt.dataset.power) || 1);
     });
     document.addEventListener('pointerdown', (ev) => {
@@ -1363,9 +1364,24 @@
     window.addEventListener('resize', () => setPowerMenu(false));
   }
 
-  engine.onPower4State = (active) => {
+  let power5Hud = false; // интерфейс спрятал трейлер Power 5, а не пользователь
+  engine.onPower4State = (active, kind) => {
     if (btnPower) btnPower.classList.toggle('active', !!active);
+    if (active && kind === 5 && !hudHidden) {
+      setHudHidden(true);
+      if (btnRestoreHud) btnRestoreHud.style.display = 'none'; // в кадре нет и этой кнопки: интерфейс вернёт касание
+      power5Hud = true;
+    } else if (!active && power5Hud) {
+      power5Hud = false;
+      setHudHidden(false);
+    }
   };
+  // касание или щелчок во время трейлера возвращает интерфейс, сцена идёт дальше
+  window.addEventListener('pointerdown', () => {
+    if (!power5Hud) return;
+    power5Hud = false;
+    setHudHidden(false);
+  });
   // Быстрый перезапуск из консоли: runPower4({ includeCodaBurst: false, autoCamera: true })
   window.runPower4 = (opts) => {
     if (engine.soundEnabled) engine._ensureRocketAudio();
@@ -1799,6 +1815,31 @@
     };
     smCloudAmount.addEventListener('input', () => applyCloudAmount(false));
     applyCloudAmount(true);
+  }
+
+  // Зерно плёнки (film-grain.js): при каждом входе выключено, сила запоминается
+  if (window.FilmGrain) {
+    const grain = (engine.filmGrain = new window.FilmGrain(engine.renderer));
+    const $g = (id) => document.getElementById(id);
+    const showGrain = () => {
+      $g('btnGrain').classList.toggle('active', grain.on);
+      $g('smVisGrainLabel').classList.toggle('active', grain.on);
+      $g('smToggleGrain').checked = grain.on;
+      $g('smGrainState').textContent = grain.on ? 'ВКЛ' : 'ВЫКЛ';
+      $g('smGrainAmount').value = String(grain.intensity);
+      $g('smGrainAmountVal').textContent = grain.intensity.toFixed(2);
+    };
+    let saved = null;
+    try { saved = localStorage.getItem('pvoGrainAmount'); } catch (e) {}
+    if (saved !== null && saved !== '' && Number(saved) >= 0 && Number(saved) <= 1) grain.intensity = Number(saved);
+    $g('btnGrain').addEventListener('click', () => { grain.on = !grain.on; showGrain(); });
+    $g('smToggleGrain').addEventListener('change', () => { grain.on = $g('smToggleGrain').checked; showGrain(); });
+    $g('smGrainAmount').addEventListener('input', () => {
+      grain.intensity = Number($g('smGrainAmount').value);
+      try { localStorage.setItem('pvoGrainAmount', String(grain.intensity)); } catch (e) {}
+      showGrain();
+    });
+    showGrain();
   }
 
   // Камера: чувствительность, плавность и инверсия (движок сам хранит их в localStorage)

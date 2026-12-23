@@ -963,10 +963,11 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
 
   // Видимая траектория «Тамира» («Железный купол»). Только картинка: физика, время и точка перехвата не меняются
   const TAMIR_ARC_CONFIG = {
-    arc: 0.06, sBend: 0.016, // ВЫСОТА ДУГИ и РАЗБРОС S-ИЗГИБА (доли дальности пуска)
+    arc: 0.1, sBend: 0.008, // ВЫСОТА ДУГИ и РАЗБРОС S-ИЗГИБА (доли дальности пуска)
+    wave: 0.02, waveFrom: 0.5, waveTo: 0.97, // ЛЁГКИЙ ИЗГИБ ДЫМА во второй половине дуги; к точке встречи сходит на нет
     lowArcMul: 0.2, lowSMul: 0.5, // близкий низкий перехват: почти плоско
     accelSec: 4, decel: 0.25, // разгон, с; на сколько гаснет скорость после половины пути
-    handle: 0.4, // длина «ручки» на старте (доля дальности): чем больше, тем плавнее разворот
+    handle: 0.55, // длина «ручки» на старте (доля дальности): чем больше, тем плавнее разворот
     noseLead: 0.35, flameDim: 0.6,
     follow: 1 // как быстро дуга идёт за уточнённой точкой встречи
   };
@@ -3828,7 +3829,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
         uniform vec3 uCam, uCamRel;
         uniform vec4 uBlob[10];
         uniform vec4 uSootB[4];
-        uniform float uSigma, uErode, uEvo, uSeed, uGlow, uSoot, uFade, uSteps, uSoft, uWarm;
+        uniform float uSigma, uErode, uEvo, uSeed, uGlow, uSoot, uFade, uSteps, uSoft, uWarm, uJag;
         varying vec3 vP; varying float vHaze;
         float nz(vec3 p) {
           ${vol ? 'return texture(uVol, p).r;' : 'return (texture2D(uNoise, p.xy).r + texture2D(uNoise, p.yz + 0.31).r + texture2D(uNoise, p.zx + 0.67).r) / 3.0;'}
@@ -3882,7 +3883,11 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
               col = min(col, vec3(0.965, 0.95, 0.925)); // без глухого белого
               // Отсвет вспышки изнутри: у центра светло-жёлтый, дальше янтарный
               float r2 = dot(p, p);
-              col += (vec3(1.0, 0.52, 0.2) * exp(-r2 * 4.5) + vec3(0.5, 0.42, 0.26) * exp(-r2 * 22.0)) * uGlow * (0.55 + 0.45 * n);
+              if (uJag > 0.5) { // Перехват «Купола»: тот же свет изнутри, но неровными языками, а не шаром
+                float s = clamp(0.85 + 0.4 * sin(p.x * 6.0 + uSeed) * sin(p.y * 5.0 - uSeed * 2.0) + 0.25 * sin((p.z + p.x - p.y) * 7.0 + uSeed * 3.0) + 1.6 * (n - 0.58), 0.35, 1.45);
+                r2 /= s * s * 0.62; // свет ближе к сердцевине, края клуба остаются белыми
+              }
+              col += (vec3(1.0, 0.52, 0.2) * exp(-r2 * 4.5) + vec3(0.5, 0.42, 0.26) * exp(-r2 * 22.0) * (1.0 - uJag)) * uGlow * (0.55 + 0.45 * n);
               // Днём свет изнутри: дым у центра золотисто-оранжевый и плавно переходит в обычный белый
               col = mix(col, vec3(1.0, 0.72, 0.34), uWarm * exp(-r2 * 3.2));
               float a = 1.0 - exp(-d * uSigma * dt);
@@ -4037,20 +4042,27 @@ ${LOG_V}${air}${traj}
           #include <logdepthbuf_vertex>
         }`;
       const flashFrag = `${LOG_F}
-        uniform float uK, uHalo, uWarm, uFk; varying vec2 vQ;
+        uniform float uK, uHalo, uWarm, uFk, uJag, uRay; varying vec2 vQ;
         void main() {
           #include <logdepthbuf_fragment>
-          float r2 = dot(vQ, vQ), e = 1.0 - smoothstep(0.55, 1.0, r2);
+          float r2 = dot(vQ, vQ);
+          if (uJag > 0.5) { // Перехват «Купола»: та же вспышка, но не круг — контур вытянутый и неровный
+            float g = atan(vQ.y, vQ.x);
+            float s = 0.72 + 0.14 * sin(g * 2.0 + uRay) + 0.09 * sin(g * 3.0 - uRay * 2.3) + 0.05 * sin(g * 5.0 + uRay * 1.7);
+            r2 /= s * s;
+          }
+          float e = 1.0 - smoothstep(0.55, 1.0, r2);
           vec3 c = vec3(1.0, 0.985, 0.93) * exp(-r2 * 38.0) * 1.5 + vec3(1.0, 0.74, 0.36) * exp(-r2 * 7.0) * uHalo;
           c *= uK * e;
           float al = 0.0;
           if (uWarm > 0.0) {
             // Днём: ядро #FFFDF5 → #FFE49E складывается со светом неба, ореол #FFAE42 ещё и заслоняет синеву (иначе он белый) и сжимается
-            float core = exp(-r2 * 26.0) * uK * 1.7;
+            float core = uJag > 0.5 ? exp(-r2 * 9.0) * uK * 0.8 : exp(-r2 * 26.0) * uK * 1.7; // у «Купола» сердцевина размыта
             float halo = exp(-r2 * mix(16.0, 5.5, uFk)) * uFk * e * 0.75;
             c = mix(vec3(1.0, 0.894, 0.62), vec3(1.0, 0.992, 0.96), clamp(core, 0.0, 1.0)) * core * e + vec3(1.0, 0.682, 0.259) * halo;
             al = halo;
           }
+          if (uJag > 0.5) c = min(c, vec3(1.0, 0.86, 0.6) * min(uK, 1.0)); // без белого «кругляшка» в середине
           if (max(c.r, c.b) < 0.004) discard;
           gl_FragColor = vec4(c, al);
         }`;
@@ -4109,11 +4121,12 @@ ${LOG_V}${air}${traj}
           uCam: { value: new THREE.Vector3() },
           uSoft: { value: 0 },
           uWarm: { value: 0 },
+          uJag: { value: 0 },
           uBlob: { value: Array.from({ length: 10 }, () => new THREE.Vector4()) },
           uSootB: { value: Array.from({ length: 4 }, () => new THREE.Vector4()) },
           uSigma: { value: 1 }, uErode: { value: 0 }, uEvo: { value: 0 }, uSeed: { value: 0 }, uSoot: { value: 0 }, uFade: { value: 0 }, uSteps: { value: 24 }
         };
-        const fu = { uSize: { value: 0.001 }, uK: { value: 0 }, uHalo: { value: 1 }, uWarm: { value: 0 }, uFk: { value: 0 } };
+        const fu = { uSize: { value: 0.001 }, uK: { value: 0 }, uHalo: { value: 1 }, uWarm: { value: 0 }, uFk: { value: 0 }, uJag: { value: 0 }, uRay: { value: 0 } };
         const su = { uSize: { value: 0.001 }, uK: { value: 0 }, uW: { value: 0.022 }, uHazeSunDir: shared.uHazeSunDir };
         const cloud = new THREE.Mesh(ball, new THREE.ShaderMaterial({ uniforms: cu, vertexShader: cloudVert, fragmentShader: cloudFrag, ...base, blending: THREE.NormalBlending }));
         const sg = new THREE.InstancedBufferGeometry();
@@ -4247,6 +4260,7 @@ ${LOG_V}${air}${traj}
       const agl = Math.max(0.03, (pos.y - this.getTerrainY(pos.x, pos.z)) / U);
       q.P = P;
       q.altKm = altKm;
+      e.jag = cls === 'iron-dome'; // перехват РСЗО «Куполом»: везде один вид (неровная вспышка, свет внутри клуба, без кольца ряби)
       q.r0 = Math.min(this._atmoAt(P.altKm, P.rStartKm, altKm) * jit, agl * 0.8);
       q.r1 = Math.max(q.r0, Math.min(this._atmoAt(P.altKm, P.rEndKm, altKm) * jit, agl)); // низко над землёй клуб не уходит под рельеф
       // В замедленном кинокадре камера стоит в 96 м: клуб раскрывается до rStartKm, чтобы её не накрыло сразу
@@ -4461,27 +4475,41 @@ ${LOG_V}${air}${traj}
         cu.uSoot.value = q.soot * Math.exp(-t / C.sootLifeSec);
         const ff = P.fadeFrom || C.fadeFrom;
         const f = Math.max(0, (x - ff) / (1 - ff));
-        cu.uFade.value = (P.bornSec ? ss(P.bornSec * 0.5, P.bornSec * 2, t) : ss(0, 0.02, t + 0.006)) * Math.pow(1 - f * f, 1.5) * (0.55 + 0.45 * Math.min(1, q.dens * 1.6));
+        const slow = this.power4 && this.power4.active && this.power4.slowScale ? this.power4.slowScale() : 1; // замедление внутри сцены
+        const born = P.bornSec && e.jag ? P.bornSec * slow : P.bornSec; // в замедлении клуб появляется без паузы
+        cu.uFade.value = (born ? ss(born * 0.5, born * 2, t) : ss(0, 0.02, t + 0.006)) * Math.pow(1 - f * f, 1.5) * (0.55 + 0.45 * Math.min(1, q.dens * 1.6));
         cu.uSteps.value = Math.max(q.soft ? 26 : 10, Math.min(steps, (R / dist) * px * 0.5));
         const glow = Math.exp(-t / (P.glowSec || C.glowSec)) * (0.75 + 1.05 * dark) + 0.05 * Math.exp(-t / 0.5);
-        cu.uWarm.value = P.warm ? P.warm * (1 - ss(0.08, 0.35, t)) : 0;
-        cu.uGlow.value = e.u.uGlow.value = glow;
+        cu.uWarm.value = P.warm ? P.warm * (1 - ss(0.08, 0.35, t)) * (e.jag ? 0.4 : 1) : 0;
+        cu.uGlow.value = e.u.uGlow.value = e.jag ? glow * 0.7 : glow;
+        cu.uJag.value = e.jag ? 1 : 0;
 
         // Вспышка
         const pk = P.flashPeakSec || F.peakSec;
-        const fk = t < pk ? ss(0, pk, t + pk * 0.5) : Math.exp(-(t - pk) / (P.flashSec * 0.3)) * (1 - ss(0.7, 1, t / P.flashSec));
+        let fk = t < pk ? ss(0, pk, t + pk * 0.5) : Math.exp(-(t - pk) / (P.flashSec * 0.3)) * (1 - ss(0.7, 1, t / P.flashSec));
         e.flash.visible = t < P.flashSec;
-        e.fu.uK.value = fk * (F.dayMul + (F.nightMul - F.dayMul) * dark) * (P.flashMul || 1);
-        e.fu.uHalo.value = F.dayHalo + (F.nightHalo - F.dayHalo) * dark;
+        e.fu.uJag.value = e.jag ? 1 : 0;
+        if (e.jag) { // вспышка идёт по штатным кривым, но по времени показа
+          const ts = t / slow;
+          fk = ts < pk ? ss(0, pk, ts + pk * 0.5) : Math.exp(-(ts - pk) / (P.flashSec * 0.3)) * (1 - ss(0.7, 1, ts / P.flashSec));
+          fk *= 1 - ss(0.05, 0.11, ts); // вспышка гаснет, пока клуб не вырос: кружка внутри него не остаётся
+          e.flash.visible = ts < 0.11;
+          e.fu.uRay.value = q.rb * 977 % 6.283; // у каждого подрыва свой контур
+        }
+        // Издалека вспышка — маленькая тёплая искра, а не яркое пятно; ближе ~3 км всё как было
+        const away = ss(3, 30, dist / U);
+        e.fu.uK.value = fk * (F.dayMul + (F.nightMul - F.dayMul) * dark) * (P.flashMul || 1) * (1 - 0.6 * away);
+        e.fu.uHalo.value = (F.dayHalo + (F.nightHalo - F.dayHalo) * dark) * (1 - 0.8 * away);
         const fs = P.flashKm * U * (0.7 + 0.3 * fk) * (1 + 0.12 * dark);
         const H = this.renderer.domElement.height;
-        e.fu.uSize.value = P.flashPx ? Math.min(Math.max(fs, (P.flashPx[0] * H * dist) / px), (P.flashPx[1] * H * dist) / px) : Math.max(fs, (F.minPx * dist) / px);
+        e.fu.uSize.value = P.flashPx ? Math.min(Math.max(fs, (P.flashPx[0] * (1 - 0.75 * away) * H * dist) / px), (P.flashPx[1] * H * dist) / px) : Math.max(fs, (F.minPx * (1 - 0.5 * away) * dist) / px);
+        if (e.jag) e.fu.uSize.value *= 2.6; // неровный контур в среднем уже круга, и крупный клуб не должен его терять
         e.fu.uWarm.value = P.warm || 0;
         e.fu.uFk.value = fk;
 
         // Рябь сжатия
         const sx = t / P.shockSec;
-        e.shock.visible = sx < 1 && q.damp > 0.01;
+        e.shock.visible = sx < 1 && q.damp > 0.01 && !e.jag; // кольцо ряби читалось как странный круг
         e.su.uSize.value = P.shockKm * U * (0.25 + 0.75 * Math.min(1, sx));
         e.su.uW.value = P.shockW || 0.022;
         e.su.uK.value = (P.shockAlpha !== undefined ? P.shockAlpha : cfg.shock.alpha) * q.damp * Math.pow(Math.max(0, 1 - sx), 1.5) * (1 - 0.7 * (1 - day));
@@ -9816,7 +9844,7 @@ ${LOG_V}${air}${traj}
           const sid = ic.system.typeId || ic.system.id;
           if (sid !== 'arrow-3' && sid !== 'arrow-2' && sid !== 'davids-sling' && sid !== 'iron-dome') continue;
           const power = sid === 'arrow-3' && ic.stage2Sep ? 0.08 : sid === 'arrow-2' && ic.stage1Sep ? 0.6 : sid === 'davids-sling' && ic.stage1Sep ? 0.8 : 1;
-          A.feed(ic, ic.pos.x, ic.pos.y, ic.pos.z, sid, power, ic.id === this.focusedThreatId, this.camera.position, window.KM_TO_UNITS);
+          A.feed(ic, ic.pos.x, ic.pos.y, ic.pos.z, sid, power, ic.id === this.focusedThreatId || !!(this.power4 && this.power4.followed === ic), this.camera.position, window.KM_TO_UNITS);
         }
       }
       const slow = !!this.powerRunning || (scale > 0 && scale < 0.99);
@@ -14352,12 +14380,15 @@ ${LOG_V}${air}${traj}
       const x2 = end.x - dx * 0.33 * c, y2 = end.y - dy * 0.33 * c, z2 = end.z - dz * 0.33 * c;
       const lift = C.arc * c * (a.low ? C.lowArcMul : 1);
       const bend = C.sBend * c * a.sign * a.mag * (a.low ? C.lowSMul : 1);
+      const wave = C.wave * c * a.mag * (a.low ? C.lowSMul : 1);
       const P = a.pts;
       for (let i = 0; i <= 128; i++) {
         const u = (i / 128) ** 1.6, v = 1 - u; // у старта точки чаще: там главный разворот
         const b0 = v * v * v, b1 = 3 * v * v * u, b2 = 3 * v * u * u, b3 = u * u * u;
         const w = Math.sin(Math.PI * u) ** 2;
-        const up = lift * w, sd = bend * w * Math.sin(2 * Math.PI * u);
+        const q = Math.max(0, Math.min(1, (u - C.waveFrom) / (C.waveTo - C.waveFrom)));
+        const wv = wave * Math.sin(Math.PI * q) ** 2 * Math.sin(2 * Math.PI * q);
+        const up = lift * w + 0.6 * wv, sd = bend * w * Math.sin(2 * Math.PI * u) + a.sign * wv; // наискось: изгиб виден с любой стороны
         const j = i * 3;
         P[j] = b0 * ax + b1 * x1 + b2 * x2 + b3 * end.x + ux * up + rx * sd;
         P[j + 1] = b0 * ay + b1 * y1 + b2 * y2 + b3 * end.y + uy * up + ry * sd;
@@ -15083,6 +15114,8 @@ ${LOG_V}${air}${traj}
         cinematicScale = this.timeScale * this.trailerSpeedMult;
       }
 
+      const scene = this.power4;
+      if (scene && scene.active && scene.slowScale) cinematicScale *= scene.slowScale(); // замедление внутри сцены (Power 5)
       this.currentEffectiveScale = cinematicScale;
       if (this.powerRunning) this._updatePower(dt, dt * cinematicScale);
       // «Power 4» ждёт, пока загрузится карта и кадры пойдут ровно: сцена стоит, время не идёт
@@ -15696,11 +15729,16 @@ ${LOG_V}${air}${traj}
               ic.flare.scale.set(fSize, fSize, 1);
               const baseAlpha = Math.min(0.92, (0.74 - 0.52 * Math.pow(tDist, 0.85)) * sparkMul) * farFade * 0.20;
               ic.flare.material.opacity = baseAlpha * nearFade;
+              const gone = Math.min(1, Math.max(0, (distKm - 8) / 42)); // издалека огонёк тает вместе со шлейфом
+              ic.flare.scale.multiplyScalar((1 - 0.6 * gone) * Math.min(1, this.camera.fov / 40)); // при приближении пятно не раздувается
+              ic.flare.material.opacity *= 1 - gone * gone * (3 - 2 * gone);
             } else {
               const fade = Math.max(0, 1 - distKm / maxVisibleKm);
               const fSize = Math.max(0.003, Math.min(0.24, fDist * 0.0028));
               ic.flare.scale.set(fSize, fSize, 1);
-              ic.flare.material.opacity = (0.08 + fade * 0.18) * nearFade;
+              const gone = Math.min(1, Math.max(0, (distKm - 8) / 42));
+              ic.flare.scale.multiplyScalar((1 - 0.6 * gone) * Math.min(1, this.camera.fov / 40));
+              ic.flare.material.opacity = (0.08 + fade * 0.18) * nearFade * (1 - 0.9 * gone);
             }
           }
         }
@@ -16195,6 +16233,7 @@ ${LOG_V}${air}${traj}
       this.lastTs = ts;
       this._update(dt);
       this.renderer.render(this.scene, this.camera);
+      if (this.filmGrain) this.filmGrain.draw(); // film-grain.js, по умолчанию выключено
       if (this.touchUi) this._adaptResolution(dt);
     }
   }

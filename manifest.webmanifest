@@ -1,7 +1,7 @@
 {
-  "name": "ПВО / ПРО Израиля — 3D-симулятор",
-  "short_name": "ПВО 3D",
-  "lang": "ru",
+  "name": "Israel Air Defense — 3D Simulator",
+  "short_name": "Air Defense 3D",
+  "lang": "en",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",

@@ -26,6 +26,8 @@
     // В разрежённом воздухе остаётся глухой низкий рокот «через корпус» (hullHz), без треска, шипения и свиста.
     nearKm: 5, followMaxKm: 2, nearFadeKm: 1.5, // РСЗО и «Тамир» без слежения — только по физике задержки
     nearAirFloor: 0.45, hullHz: 320,
+    // Слежение: до followFullKm от ракеты мотор слышен в полную силу, дальше плавно стихает и с followMuteKm — тишина
+    followFullKm: 8, followMuteKm: 40,
     ignitionGain: 0.9,
     echo: [[0.19, 980, 0.15, -0.45], [0.41, 640, 0.105, 0.5], [0.74, 420, 0.07, -0.25]], // с, Гц, доля, панорама
     echoMaxAltKm: 3,
@@ -304,7 +306,9 @@
     _arrival(tr, i, c, kmToUnits, camKm, instant) {
       const dx = tr.x[i] - c.x, dy = tr.y[i] - c.y, dz = tr.z[i] - c.z;
       const dist = Math.sqrt(dx * dx + dy * dy + dz * dz) / kmToUnits;
-      const lag = dist / window.interceptAudioMath.meanSoundKmS(Math.max(0, tr.y[i] / kmToUnits), camKm);
+      let lag = dist / window.interceptAudioMath.meanSoundKmS(Math.max(0, tr.y[i] / kmToUnits), camKm);
+      const M = window.INTERCEPT_AUDIO_CONFIG && window.INTERCEPT_AUDIO_CONFIG.lagMap; // сжатая задержка Power 5
+      if (M) lag = M(lag);
       return tr.t[i] + (instant ? Math.min(CFG.cinematicMaxLagSec, lag * CFG.cinematicLagK) : lag);
     }
 
@@ -317,7 +321,9 @@
         let at = tr.deadT;
         if (!instant) {
           const dx = tr.deadX - c.x, dy = tr.deadY - c.y, dz = tr.deadZ - c.z;
-          at += Math.sqrt(dx * dx + dy * dy + dz * dz) / kmToUnits / window.interceptAudioMath.meanSoundKmS(Math.max(0, tr.deadY / kmToUnits), camKm);
+          const lag = Math.sqrt(dx * dx + dy * dy + dz * dz) / kmToUnits / window.interceptAudioMath.meanSoundKmS(Math.max(0, tr.deadY / kmToUnits), camKm);
+          const M = window.INTERCEPT_AUDIO_CONFIG && window.INTERCEPT_AUDIO_CONFIG.lagMap;
+          at += M ? M(lag) : lag;
         }
         if (T >= at) { tr.owner = null; return; } // голос гаснет за ~0,15 с, остаток истории не звучит
       }
@@ -401,6 +407,7 @@
       const dx = tr.cx - c.x, dy = tr.cy - c.y, dz = tr.cz - c.z;
       const du = Math.sqrt(dx * dx + dy * dy + dz * dz);
       let dist = du / kmToUnits;
+      const realKm = dist; // при слежении тембр «вблизи», но громкость — по настоящему расстоянию до камеры
       if (tr.followed) dist = Math.min(dist, CFG.followMaxKm);
       tr.heard = true;
       tr.hDist = dist;
@@ -411,6 +418,8 @@
       tr.hHull = 1 - clamp(air / 0.6, 0, 1);
       tr.hPow = Math.max(tr.cp, 0.4);
       tr.hVol = (k.gain * tr.hPow * Math.max(air, CFG.nearAirFloor)) / (1 + dist * CFG.distK);
+      const far = clamp((CFG.followMuteKm - realKm) / (CFG.followMuteKm - CFG.followFullKm), 0, 1);
+      tr.hVol *= far * far;
       if (!tr.igniteDone && SMALL[tr.cls] && !LAUNCH[tr.cls] && !(tr.owner && tr.owner.noSmoke)) { // ракета Power 4 уже в полёте: без хлопка зажигания
         if (this.now - tr.t[0] < 0.5) tr.ignite = 1;
         tr.igniteDone = true;
@@ -529,6 +538,8 @@
     playLaunch(cls, distKm, pan = 0, air = 1) {
       const P = LAUNCH[cls];
       if (!P || distKm > P.maxDist || air <= 0.01) return;
+      // Power 5: залп дальних «Тамиров» приходит разом и звучит как взрыв до перехвата — его не играем
+      if (cls === 'iron-dome' && distKm > 2 && window.INTERCEPT_AUDIO_CONFIG && window.INTERCEPT_AUDIO_CONFIG.lagMap) return;
       const now = this.ctx.currentTime + 0.005;
       let L = this.launchers[0];
       for (let i = 1; i < this.launchers.length; i++) if (this.launchers[i].busyUntil < L.busyUntil) L = this.launchers[i];

@@ -818,6 +818,8 @@ const short = (s) => (s === 'БПЛА' ? t(s) : tr(s)).replace(/ \((?:космо
     if (!veil.hidden) { if (started) closeMenu(); e.stopImmediatePropagation(); return; }
     if (report.style.display !== 'none') { $('btnAarClose').click(); e.stopImmediatePropagation(); return; }
     if (picking) { picking = false; sync(); }
+    // Esc закрывает открытый раздел; расстановку на карте и ролики отменяет app.js, это важнее
+    else if (current && !engine.placementMode && !engine.trailerRunning && !filmOn()) { openPanel(null); e.stopImmediatePropagation(); }
   }, true);
   // щелчок мышью не оставляет фокус на кнопке или ползунке: иначе клавиши полёта и пробел попадали бы в них
   document.addEventListener('pointerup', (e) => {

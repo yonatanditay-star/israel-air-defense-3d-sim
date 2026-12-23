@@ -11574,6 +11574,7 @@ ${LOG_V}${air}${traj}
     }
 
     _emitThreats() {
+      this._emittedCount = this.threats.length + this.interceptors.length;
       if (this.callbacks.onThreatsChange) {
         const threatItems = this.threats.map((t) => {
           const activeIc = this.interceptors.find((ic) => ic.threat === t && ic.alive);
@@ -16104,6 +16105,8 @@ ${LOG_V}${air}${traj}
       if (this.focusedThreatId && this.time - this.lastTelemetryPush > 0.16) {
         this.lastTelemetryPush = this.time;
         this._emitThreats();
+      } else if (this.threats.length + this.interceptors.length !== this._emittedCount) {
+        this._emitThreats(); // часть целей убирается без оповещения: без этого они «висят» в списке после боя
       }
 
       // Постоянный плавный экранный размер подписей ПВО (без скачков и всегда видимы даже при слежении)

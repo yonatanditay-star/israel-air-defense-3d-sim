@@ -233,7 +233,7 @@ body.hud-hidden .u-root, body.trailer-active .u-root { display: none; }
 .u-root .u-chip[aria-pressed=true] { background: var(--picked); color: #fff; }
 .u-dock .scenario-progress-strip { padding: 8px 8px 11px 14px; gap: 6px; }
 .u-dock .sp-top { font: 400 13px/1.35 var(--font-ui); gap: 10px; }
-.u-dock .sp-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; letter-spacing: 0; color: var(--text); }
+.u-dock .sp-name { flex: 1; min-width: 0; line-height: 1.25; font-weight: 600; letter-spacing: 0; color: var(--text); }
 .u-dock .sp-meta { font-family: var(--font-mono); font-size: 12px; color: var(--text-muted); white-space: nowrap; }
 .u-dock .sp-track { width: auto; margin-right: 6px; height: 4px; border: 0; border-radius: 2px; background: #3a434d; }
 .u-dock .sp-fill { background: var(--accent); box-shadow: none; border-radius: 2px; }

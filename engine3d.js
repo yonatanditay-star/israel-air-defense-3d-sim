@@ -8179,7 +8179,7 @@ ${LOG_V}${air}${traj}
           const p1 = launcher.podGroup.localToWorld(new THREE.Vector3(0, 0, 1));
           launcher.launchDir = p1.sub(p0).normalize();
         } else if (launcher.kind === 'ballisticSpace' || launcher.kind === 'ballisticMid') {
-          launcher.launchPos = launcher.rig.localToWorld(new THREE.Vector3(0, window.Shahab3Model.launchY, -4.45));
+          launcher.launchPos = launcher.rig.localToWorld(new THREE.Vector3(0, window.Shahab3Model.launchY(launcher.kind), -4.45));
           launcher.basePadPos = launcher.rig.localToWorld(new THREE.Vector3(0, 0, -4.45));
         } else if (launcher.launchLocal) {
           launcher.launchPos = launcher.rig.localToWorld(launcher.launchLocal.clone());
@@ -9022,7 +9022,7 @@ ${LOG_V}${air}${traj}
         this.scene.add(root);
 
         root.updateMatrixWorld(true);
-        const launchPos = tel.localToWorld(new THREE.Vector3(0, window.Shahab3Model.launchY, -4.45));
+        const launchPos = tel.localToWorld(new THREE.Vector3(0, window.Shahab3Model.launchY(presetKey), -4.45));
         const basePadPos = tel.localToWorld(new THREE.Vector3(0, 0, -4.45));
 
         const launcher = {
@@ -9038,6 +9038,7 @@ ${LOG_V}${air}${traj}
           launchPos,
           yaw: yawToTarget
         };
+        window.Shahab3Model.park(this, launcher, preset.modelType); // ракета стоит на столе до пуска
         if (!this.shahabLaunchers[presetKey]) this.shahabLaunchers[presetKey] = [];
         this.shahabLaunchers[presetKey].push(launcher);
         if (this.threatLauncherMarkersGroup) {
@@ -14275,7 +14276,7 @@ ${LOG_V}${air}${traj}
 
       if (shahabTel && shahabTel.root && shahabTel.rig) {
         shahabTel.root.updateMatrixWorld(true);
-        shahabTel.launchPos = shahabTel.rig.localToWorld(new THREE.Vector3(0, window.Shahab3Model.launchY, -4.45));
+        shahabTel.launchPos = shahabTel.rig.localToWorld(new THREE.Vector3(0, window.Shahab3Model.launchY(presetKey), -4.45));
         shahabTel.basePadPos = shahabTel.rig.localToWorld(new THREE.Vector3(0, 0, -4.45));
       }
       if (padLauncher && padLauncher.root && padLauncher.rig && padLauncher.launchLocal) {
@@ -14322,6 +14323,7 @@ ${LOG_V}${air}${traj}
         }
         this._playMlrsLaunchSound(mlrsSpawn);
       } else if (shahabTel) {
+        window.Shahab3Model.release(shahabTel); // со стола уходит сама ракета, её место до конца полёта пусто
         this._spawnBallisticLaunchFX(shahabTel.basePadPos, shahabTel.root);
         if (focusOnLauncher && this.autoFlyToLauncher) {
           this._focusOnLauncher(shahabTel, true);
@@ -14513,6 +14515,7 @@ ${LOG_V}${air}${traj}
       const assignedSystem = threat.assignedSystem;
 
       this.threats.push(threat);
+      if (shahabTel) shahabTel.flight = threat;
       this.stats.launched += 1;
       this._emitStats();
       this._emitThreats();
@@ -17082,6 +17085,7 @@ ${LOG_V}${air}${traj}
       else if (!this._blastsWarm) { this._blastsWarm = true; this.renderer.compile(this.scene, this.camera); } // шейдеры взрывов собираются заранее, чтобы первый удар о землю не замирал
       this._runTileJobs();
       this._hideTinyModels();
+      window.Shahab3Model.reload(this, dt);
 
       // Быстрое проявление загруженных тайлов без пауз и вспышек
       const fadeStep = dt * 16.0;

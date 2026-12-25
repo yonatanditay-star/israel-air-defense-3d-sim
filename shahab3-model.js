@@ -545,7 +545,7 @@
         b.use('metal', 0x3b3830);
         b.lathe([[0.86, 0.6], [1.02, 0.6], [1.02, 0.78], [0.86, 0.78], [0.86, 0.6]], 36);
         b.use('metal', 0x57503f); b.lathe([[0.88, 0.78], [0.98, 0.78], [0.98, 0.86], [0.88, 0.86], [0.88, 0.78]], 36);
-        b.use('metal', 0x2a2521); b.lathe([[0.8, 0.1], [0.42, 0.2], [0.16, 0.38], [0, 0.56]], 28, null, true); // газоотбойный конус
+        b.use('metal', 0x2a2521); b.lathe([[0.8, 0.1], [0.42, 0.2], [0.16, 0.36], [0, 0.48]], 28, null, true); // газоотбойный конус
         b.lathe([[0.95, 0.0], [0.95, 0.06], [0.8, 0.1]], 28);
       });
       for (let i = 0; i < 4; i++) b.at(0, 0, 0, 0, (i * Math.PI) / 2, 0, () => {
@@ -604,14 +604,54 @@
     telCache.forEach(([g, m]) => rig.add(new T.Mesh(g, m)));
   }
 
-  window.Shahab3Model = {
+  // ---------- Ракета на столе ----------
+  // Стоит ровно там, откуда стартует настоящая: launchThreat снимает её и в том же кадре ставит цель.
+  // Из сцены именно убираем, а не прячем: по габариту установки считается стартовый дым
+  const VEHICLE_SCALE = { ballistic: 0.00089, ghadr: 0.0007 }; // как threatScale в engine3d.js
+  const RELOAD_SEC = 1.2; // за сколько проявляется новая ракета
+
+  function park(engine, launcher, modelType) {
+    const m = engine._createVehicleMesh(modelType, 0xffffff), ud = m.userData;
+    ud.plumeGroup.visible = false;
+    m.scale.setScalar(VEHICLE_SCALE[modelType] / launcher.rig.scale.x);
+    m.position.set(0, api.launchY(launcher.kind), api.tableZ);
+    m.rotation.x = -Math.PI / 2;
+    const mats = new Set();
+    [ud.boosterGroup, ud.warheadGroup].forEach((g) => g.children.forEach((o) => o.isMesh && mats.add(o.material)));
+    launcher.parked = { mesh: m, mats: [...mats], shown: 1 };
+    launcher.rig.add(m);
+  }
+  function release(launcher) {
+    const p = launcher.parked;
+    if (!p) return;
+    launcher.rig.remove(p.mesh);
+    p.shown = 0;
+  }
+  // Новая ракета появляется, когда прежняя долетела, сбита или симуляция сброшена
+  function reload(engine, dt) {
+    for (const key in engine.shahabLaunchers) for (const l of engine.shahabLaunchers[key]) {
+      const p = l.parked;
+      if (!p || p.shown >= 1) continue;
+      if (l.flight && l.flight.alive && engine.threats.includes(l.flight)) continue;
+      l.flight = null;
+      if (!p.mesh.parent) l.rig.add(p.mesh);
+      p.shown = Math.min(1, p.shown + dt / RELOAD_SEC);
+      p.mats.forEach((m) => (m.opacity = p.shown));
+    }
+  }
+
+  const api = (window.Shahab3Model = {
     addMissile,
     addLauncher,
+    park,
+    release,
+    reload,
     noseZ: Z.tip,
     baseZ: Z.sep,
     radius: R,
     // Центр ракеты над столом в единицах установки: стабилизаторы стоят на опорах
-    launchY: (TABLE_Y - Z.fin * MISSILE_M) / TEL_M,
+    // («Гадр», ballisticMid, короче: низ его стабилизаторов в 5,9 м от центра)
+    launchY: (kind) => (TABLE_Y + (kind === 'ballisticMid' ? 5.9 : -Z.fin * MISSILE_M)) / TEL_M,
     tableZ: TABLE_Z / TEL_M
-  };
+  });
 })();

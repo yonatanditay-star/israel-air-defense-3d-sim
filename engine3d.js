@@ -25,6 +25,7 @@
   // Авто-отъезд камеры при замедленном перехвате с гало Типа C: дистанция по текущему размеру гало и роя обломков
   // Звук против плотности воздуха: до fullAltKm — полный, дальше спад exp(−h/scaleKm); vacuumSilence: true — выше silentAltKm тишина
   const SOUND_AIR_CONFIG = { vacuumSilence: true, fullAltKm: 14, scaleKm: 30, fadeFromKm: 70, silentAltKm: 100, floor: 0.12 };
+  const UAV_BUZZ_DIST = 1.4; // мотор БПЛА слышен до ~5,6 км
   const EXO_DOLLY_CONFIG = {
     fillFactor: 0.66, // доля половины меньшего угла обзора, которую занимает кадрируемое облако (остальное — тёмный космос)
     minDistKm: 6, // стартовая дистанция кинокадра (вспышка и первые обломки видны вблизи)
@@ -87,6 +88,7 @@
     damping: 0.5, // 0 — почти мгновенно, без заноса; 1 — мягкая длинная инерция
     invertLookX: false,
     invertLookY: false,
+    orbitDrag: false, // поворот ЛКМ: false — камера стоит на месте, true — ходит вокруг точки взгляда
     baseLookRadPerPx: 0.0011, // рад/px при FOV 48° (≈ угол обзора на высоту окна 768 px: сцена идёт за курсором)
     baseFovDeg: 48,
     lambdaFast: 30, // 1/с при damping 0
@@ -127,6 +129,7 @@
   })();
   const glslNum = (v) => Number(v).toFixed(5);
   const HAZE_UNIFORMS = {
+    uHazeAgl: { value: 0 }, // высота камеры над рельефом под ней
     uHazeOn: { value: 1 },
     uHazeCamAltKm: { value: 50 },
     // Своя позиция камеры: встроенная cameraPosition в MeshBasicMaterial без envMap не передаётся (была бы 0,0,0)
@@ -142,8 +145,8 @@
 vec3 hazeAirColor(vec3 rd, vec3 sun) {
   float s = 0.5 + 0.5 * dot(rd.xz, sun.xz) / max(length(rd.xz) * length(sun.xz), 1e-5);
   // Вдали от солнца прохладный голубой (Рэлей), к солнцу — мягкий тёплый молочно-золотистый (Ми)
-  vec3 c = mix(vec3(0.71, 0.82, 0.93), vec3(0.88, 0.91, 0.92), s * s);
-  return mix(c, vec3(0.99, 0.94, 0.85), ${glslNum(VISUAL_ATMOSPHERE_CONFIG.haze.mieStrength)} * pow(s, 9.0));
+  vec3 c = mix(vec3(0.50, 0.67, 0.89), vec3(0.62, 0.76, 0.92), s * s);
+  return mix(c, vec3(0.86, 0.87, 0.88), ${glslNum(VISUAL_ATMOSPHERE_CONFIG.haze.mieStrength)} * pow(s, 9.0));
 }
 // Ближний и средний план чистые: дымка набирает силу постепенно
 float hazeNear(float dKm) { return smoothstep(${glslNum(VISUAL_ATMOSPHERE_CONFIG.haze.startDistance)}, ${glslNum(VISUAL_ATMOSPHERE_CONFIG.haze.fullDistance)}, dKm); }
@@ -189,6 +192,7 @@ float hazeLimit(float d, float camKm, float elev) {
   const HAZE_VERTEX_PARS = '\nvarying vec3 vHazeWorld;';
   const HAZE_VERTEX = '\nvHazeWorld = (modelMatrix * vec4(transformed, 1.0)).xyz;';
   const HAZE_FRAGMENT_PARS = `
+uniform float uHazeAgl;
 uniform float uHazeOn;
 uniform float uHazeCamAltKm;
 uniform vec3 uHazeCamPos;
@@ -308,7 +312,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
     // У земли на 45 км даль в дымке, к 75 км пропадает и рельеф, и силуэты гор. Конечный цвет —
     // ровно цвет неба за горой (hazeAirColor), поэтому виден воздух, а не закрашенный склон
     float hzMix = hazeAmount(hzRay, hzGroundKm, hzDistKm);
-    vec3 hzAir = mix(vec3(0.68, 0.80, 0.94), hazeAirColor(hzRay, uHazeSunDir), smoothstep(0.0, 0.8, hzMix));
+    vec3 hzAir = mix(vec3(0.52, 0.68, 0.90), hazeAirColor(hzRay, uHazeSunDir), smoothstep(0.0, 0.8, hzMix));
     float hzFog = uHazeInCloud * (1.0 - exp(-hzDistKm / 2.5));
     gl_FragColor.rgb = mix(mix(gl_FragColor.rgb, hzAir, hzMix), vec3(0.90, 0.92, 0.95), hzFog);
   }`;
@@ -319,7 +323,17 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
   // скачок ровно на шве и сходит на нет вдали от него. Поле одно на все зумы, поэтому цвет не прыгает при смене
   // уровня детализации. Покрытие в глобальных пикселях Z7: x 19326–21276, y 12576–14176 (≈ 32–46° в. д., 23–37° с. ш.).
   const SEAM_RECT = { x0: 71 * 256 + 1150, y0: 46 * 256 + 800, w: 1950, h: 1600, z: 7, range: 0.6 };
-  const SEAM_UNIFORMS = { uSeamTex: { value: null }, uBorderTex: { value: null } };
+  const SEAM_UNIFORMS = { uSeamTex: { value: null }, uBorderTex: { value: null }, uWaterTex: { value: null } };
+  // Маска открытой воды (tools/water_mask.py): тёмная кайма мозаики у берегов и мусор снимков в море закрашиваются
+  // ровным цветом моря. Покрытие в пикселях Z7: тайлы x 71–84, y 46–56
+  const WATER_GLSL = `
+            float seaMask = 0.0;
+            #ifdef USE_MAP
+            if (uWaterReady > 0.5) {
+              vec2 wmUv = (uSeamTile.xy + vec2(vUv.x, 1.0 - vUv.y) * uSeamTile.z - vec2(${(71 * 256).toFixed(1)}, ${(46 * 256).toFixed(1)})) / vec2(${(14 * 256).toFixed(1)}, ${(11 * 256).toFixed(1)});
+              if (wmUv.x > 0.0 && wmUv.x < 1.0 && wmUv.y > 0.0 && wmUv.y < 1.0) seaMask = texture2D(uWaterTex, wmUv).r;
+            }
+            #endif`;
   // Сезонный шов Голаны/Иордания — Сирия (зимняя зелень против летней бурой земли): поле с шагом Z9 точно по
   // линии стыка, tools/border_correction.py. Координаты — те же глобальные пиксели Z7
   const BORDER_RECT = { x0: 19526, y0: 13076, w: 360, h: 320, range: 0.7 };
@@ -344,6 +358,15 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       tex.wrapS = tex.wrapT = THREE.ClampToEdgeWrapping;
       tex.needsUpdate = true;
       SEAM_UNIFORMS.uBorderTex.value = tex;
+    });
+    new THREE.TextureLoader().load('tiles/eox-water-mask.png?v=2', (tex) => {
+      tex.flipY = false;
+      tex.generateMipmaps = true; // без мипов берег по маске рябил вдали
+      tex.minFilter = THREE.LinearMipmapLinearFilter;
+      tex.magFilter = THREE.LinearFilter;
+      tex.wrapS = tex.wrapT = THREE.ClampToEdgeWrapping;
+      tex.needsUpdate = true;
+      SEAM_UNIFORMS.uWaterTex.value = tex;
     });
   }
   const SEAM_FRAGMENT = `
@@ -408,7 +431,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
             }
           }`;
 
-  function setupTileShader(mat, seaMode, pullRank, tile) {
+  function setupTileShader(mat, seaMode, pullRank, tile, flat) {
     const seamOn = !!(seaMode && tile);
     if (seamOn) {
       ensureSeamTexture();
@@ -436,8 +459,10 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
         shader.uniforms.uBorderReady = { get value() { return SEAM_UNIFORMS.uBorderTex.value ? 1 : 0; } };
         shader.uniforms.uSeamRect = { value: new THREE.Vector4(SEAM_RECT.x0, SEAM_RECT.y0, SEAM_RECT.w, SEAM_RECT.h) };
         shader.uniforms.uSeamReady = { get value() { return SEAM_UNIFORMS.uSeamTex.value ? 1 : 0; } };
+        shader.uniforms.uWaterTex = SEAM_UNIFORMS.uWaterTex;
+        shader.uniforms.uWaterReady = { get value() { return SEAM_UNIFORMS.uWaterTex.value ? 1 : 0; } };
         shader.fragmentShader = shader.fragmentShader
-          .replace('#include <common>', '#include <common>\nuniform sampler2D uSeamTex;\nuniform vec3 uSeamTile;\nuniform vec4 uSeamRect;\nuniform float uSeamReady;\nuniform sampler2D uBorderTex;\nuniform float uBorderReady;')
+          .replace('#include <common>', '#include <common>\nuniform sampler2D uSeamTex;\nuniform vec3 uSeamTile;\nuniform vec4 uSeamRect;\nuniform float uSeamReady;\nuniform sampler2D uBorderTex;\nuniform float uBorderReady;\nuniform sampler2D uWaterTex;\nuniform float uWaterReady;')
           .replace('#include <map_fragment>', '#include <map_fragment>' + SEAM_FRAGMENT);
       }
       shader.vertexShader = shader.vertexShader
@@ -449,6 +474,12 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       shader.fragmentShader = shader.fragmentShader
         .replace('#include <common>', '#include <common>' + HAZE_FRAGMENT_PARS)
         .replace('#include <fog_fragment>', '#include <fog_fragment>' + (seaMode === 'tint' ? SEA_FRAGMENT : '') + HAZE_FRAGMENT);
+      // Огромная плоская плитка проходит под камерой за спину. Там, где её отсекает плоскость камеры, у строки пикселей
+      // на горизонте глубина выходила почти нулевой: море «в метре от глаз» рисовалось без дымки светлой линией поверх неба.
+      // Точка плоскости y = 0 не может быть ближе доли высоты камеры, такие пиксели ложные
+      // а у плиток с рельефом порог считается от высоты камеры над землёй: их ложная строка резала горы и дым
+      shader.fragmentShader = shader.fragmentShader.replace('#include <logdepthbuf_fragment>',
+        'if (1.0 / gl_FragCoord.w < ' + (flat ? '0.3 * uHazeCamPos.y' : '0.15 * uHazeAgl') + ') discard;\n#include <logdepthbuf_fragment>');
       if (seaMode) {
         // Мозаика Sentinel-2 в лесах и городах очень тёмная: мягко поднимаем только тени суши (вода и светлые пески не меняются)
         shader.fragmentShader = shader.fragmentShader.replace(
@@ -477,6 +508,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
             // и сквозь неё острым светлым клином торчал слой карты под ним
             float seaBlack = smoothstep(0.07, 0.04, seaMx) * smoothstep(-0.009, 0.0, diffuseColor.b - diffuseColor.g);
             float seaK = max(max(smoothstep(0.20, 0.12, seaMx) * seaHue, seaBlack), seaBlue);
+            ${seamOn ? WATER_GLSL + '\n            seaK = max(seaK, seaMask);' : ''}
             if (seaK > 0.985) discard;
             diffuseColor.a *= 1.0 - seaK;
           }`
@@ -493,13 +525,14 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
             float seaBlue = smoothstep(0.06, 0.12, diffuseColor.b - diffuseColor.r) * smoothstep(0.02, 0.06, diffuseColor.b - diffuseColor.g);
             float seaK = max(max(smoothstep(0.20, 0.12, seaMx) * seaHue, smoothstep(0.07, 0.04, seaMx)), seaBlue);
             float seaLum = dot(diffuseColor.rgb, vec3(0.333));
+            ${seamOn ? WATER_GLSL + '\n            seaK = max(seaK, seaMask);\n            seaLum = mix(seaLum, 0.16, seaMask);' : ''}
             diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.082, 0.149, 0.267) + vec3(seaLum - 0.16) * 0.12, seaK);
             gSea = seaK;
           }`
         );
       }
     };
-    mat.customProgramCacheKey = () => 'tile_' + (seaMode || 'none') + (seamOn ? '_seam' : '');
+    mat.customProgramCacheKey = () => 'tile_' + (seaMode || 'none') + (seamOn ? '_seam' : '') + (flat ? '_flat' : '');
   }
 
   // Сдвиг вниз активного самого грубого слоя рельефа (ед. сцены): mid на 12 м; динамический, детальный и z12 — на 0
@@ -634,7 +667,18 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
     dayOpacityMul: 0.5, // над яркой дневной Землёй / низкая камера (аддитивный газ приглушается)
     brightnessScale: 1.0, // общая подстройка яркости
     sunGlowStrength: 1, // доля деликатного опалового отлива со стороны Солнца (×0.15 в шейдере)
-    renderOrder: 21
+    renderOrder: 21,
+    // Обычная игра (не фильмы Power и не трейлер): «Хец-2» и «Хец-3» рисуют один и тот же газовый ореол и осколки
+    game: {
+      minAltKm: 25,
+      // «Хец-2»: компактнее, фронт тормозит быстрее; «Хец-3»: радиус по таблице высот, расширяется свободнее
+      // Радиусы в 3,5 раза меньше прежних (было 1,5 км и таблица высот, с вуалью ×1,55)
+      arrow2: { radiusKm: 0.66, lifeSec: 4.2, brake: 4.2 },
+      arrow3: { radiusMul: 0.443, lifeSec: 5.4, brake: 3.2 },
+      popSec: 0.5, popShare: 0.68, // за 0,5 с фронт проходит основную часть пути
+      peakAlpha: 0.3, centerAlpha: 0.03, // полая оболочка: светится только мягкий фронт
+      sparks: [16, 23], fragments: [8, 12], targetMass: 2 // масса БЧ цели к массе боевого блока — для общего импульса
+    }
   };
 
   // ── Атмосферный перехват (ATMOSPHERIC_INTERCEPT_VFX_CONFIG): вспышка, клуб дыма, дымные «усы», обломки, рябь сжатия.
@@ -643,8 +687,9 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
   // Таблицы профиля (R, жизнь, плотность…) заданы в опорных высотах altKm, между ними линейно; пары [от, до] — случайный разброс
   const ATMOSPHERIC_INTERCEPT_VFX_CONFIG = {
     exoAltKm: 70, // «Хец-2» и «Праща Давида»: с этой высоты вместо дыма — гало Типа C
-    poolSize: 48, // событий одновременно (облако живёт 1–2 минуты); каждое несёт свои 16 лент и 48 точек. Нет свободного — берётся самое поблёкшее
-    poolSizeMobile: 20,
+    poolSize: 220, // событий одновременно (облако живёт 1–2 минуты); каждое несёт свои 16 лент и 48 точек
+    poolSizeMobile: 48,
+    retireSec: 3, // мест остаётся мало — самые старые клубы заранее плавно тают за это время (симуляции), а не пропадают рывком
     maxStreaks: 16, // 14 «усов» + до 2 стыков с дымом ещё работающих двигателей
     maxPoints: 48, // искры на концах «усов», тёмные обломки, искры топлива
     steps: [40, 18], // шагов луча сквозь клуб: ПК, телефон (вдали меньше)
@@ -656,6 +701,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       sigma: 17, // оптическая плотность свежего клуба
       fadeFrom: 0.3, // доля жизни, с которой клуб плавно тает до нуля
       glowSec: 0.2, // янтарная подсветка изнутри: спад в e раз (заметна ~0,35 с, дальше слабый отсвет)
+      gameGrow: 0.35, gameGrowSec: 20, gameShear: 0.15, // обычная игра: взрыв раскрыл клуб сразу, дальше его ширит только перемешивание с воздухом — около +35% радиуса за минуту и небольшая вытяжка по ветру
       sootLifeSec: 16 // копоть перемешивается с белым дымом
     },
     streak: { gravityMul: 2, dragPerSec: [8, 32], sag: 0.32, bend: 0.2, impulseBias: 0.4, minPx: 1.1 }, // торможение: [разреженный воздух, у земли] — 90% пути за ~0,1 с; sag — провисание следа, bend — изгиб вбок, доли длины. streakKm считается от центра: «усы» лишь немного выходят за клуб
@@ -670,16 +716,16 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
         soft: 1, vary: 0.35, // мягкий край и разброс размера, формы, плотности и срока жизни (доля)
         cloudLifeSec: [112, 108, 104], fadeFrom: 0.5, // даже самое короткое облачко (vary) тает позже следа «Тамира» (48–60 с)
         density: [1, 1, 0.85],
-        puffs: [8, 10], sootPuffs: [3, 4], soot: 0.88, stretch: 0.1,
+        puffs: [8, 10], sootPuffs: [2, 3], soot: 0.16, stretch: 0.1,
         // дневная вспышка: пик за 1–2 кадра, спад по экспоненте за ~0,22 с; ядро бело-жёлтое, ореол янтарный и сжимается.
         // Размер — не меньше flashPx[0] и не больше flashPx[1] долей высоты кадра: у Акко яркая точка, вблизи не шар
-        flashKm: 0.035, flashSec: 0.22, flashMul: 1.15, flashPeakSec: 0.035, flashPx: [0.018, 0.05], warm: 0.8,
+        flashKm: 0.035, flashSec: 0.18, flashMul: 1.45, flashPeakSec: 0.035, flashPx: [0.018, 0.05], warm: 0.8,
         glowSec: 0.12, bornSec: 0.03, hotSec: [0.2, 0.3], // дым рождается из вспышки через 0,03 с и светится изнутри ~0,3 с
         // плотный воздух: дуги гладкие (wobble — частота завитков), круто гнутся вниз (sag), вверх бьют слабо и коротко (upScale),
         // конус от тонкого начала к рыхлому прозрачному хвосту (cone), искры на концах крошечные (hotPx)
         sag: 0.42, bend: 0.55, grav: 0.55, wobble: 0.7, upScale: 0.45, cone: 0.7, hotPx: 5,
         streaks: [10, 14], streakKm: [0.035, 0.105], streakFlySec: [0.6, 2.4], streakLifeSec: [2.2, 7], streakWidthKm: [0.0009, 0.0033], streakAlpha: 0.92, ragged: 1,
-        debris: [14, 20], debrisKm: [0.025, 0.08],
+        debris: [0, 0], debrisKm: [0.025, 0.08], // тёмные обломки читались как «конфетти»
         shockKm: 0.085, shockSec: 0.11, shockW: 0.16, shockAlpha: 0.2
       },
       'davids-sling': { // удар корпусом: сухой хлопок, мало копоти, редкие струи
@@ -714,6 +760,21 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       rocket: { soot: 0.6, sparks: 0 },
       other: { soot: 1, sparks: 0 }
     }
+  };
+
+  // Замедленные перехваты в самом симуляторе (трейлер и сцены Power это не затрагивает)
+  const SIM_SLOWMO_FX_CONFIG = {
+    viewPitch: -0.11, // камера на ~6° ниже точки встречи и смотрит чуть вверх: ракеты на фоне неба
+    viewDist: [0.022, 0.09], // боковая дистанция, ед. (88–360 м); узкий экран телефона требует больше
+    viewMargin: 1.04,
+    cutSepUnits: 0.05, // с 200 м между ракетами: к концу поворота камеры они ещё у краёв кадра
+    viewDriftRadSec: 0.022, // едва заметный облёт во время замедления
+    cloudRadiusPerDist: 0.17, // радиус клуба в кинокадре не больше этой доли расстояния до камеры (кадр не тонет в дыму)
+    flashSizePerDist: 0.07, // то же для вспышки
+    streakAlphaMul: 0.45, // «усы» бледнее
+    streakMaxKm: 0.022, // и не длиннее этого, когда перехват идёт в замедлении
+    camInSec: 0.7, // перелёт камеры в боковой ракурс вместо склейки
+    camOutSec: 1.3 // и обратно
   };
 
   // ── Стартовые облака (LAUNCH_PLUME_VFX_CONFIG): рисует solid-plume.js в своём пуле, все размеры в км ──
@@ -754,9 +815,9 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
   }
 
   const LAUNCH_PLUME_VFX_CONFIG = {
-    poolSize: 6000, // клубов на все стартовые облака (~100–210 на пуск): залп из 12 РСЗО + 4 «Хец» + 2 БР ≈ 2500; при переполнении
+    poolSize: 14000, // клубов на все стартовые облака (~100–210 на пуск): залп из 12 РСЗО + 4 «Хец» + 2 БР ≈ 2500; при переполнении
     // берётся самый поблёкший из ближайших к голове кольца слотов (самый старый по доле жизни), живая середина облака не крадётся
-    poolSizeMobile: 2000,
+    poolSizeMobile: 3500,
     glowPoolSize: 16,
     groundLiftKm: 0.0005, // над опорой, плюс мягкое затухание у земли в шейдере
     profiles: {
@@ -838,7 +899,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
   // ── Высотный шлейф «Пращи Давида» (рисует лента solid-plume.js). Не связан с облаком у ПУ: у него свой срок жизни.
   // Секунды — симуляции (simDt), x — возраст точки в долях её срока. Остальные ракеты сюда не смотрят
   window.HIGH_TRAIL_VFX_CONFIG = {
-    segPool: 24000, segPoolMobile: 9000, // отрезков ленты на всех: один пуск «Пращи» с манёврами у цели — до 1500, это залп из 14 без кражи чужих отрезков
+    segPool: 64000, segPoolMobile: 16000, // отрезков ленты на всех: один пуск «Пращи» с манёврами у цели — до 1500, это залп из 14 без кражи чужих отрезков
     stunner: {
       trailLifetimeSec: [75, 95], // срок жизни полосы выше altFullKm
       lowFrac: 0.4,               // у земли — эта доля срока (30–38 с), между altLowKm и altFullKm плавно
@@ -962,6 +1023,16 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
   });
 
   // Видимая траектория «Тамира» («Железный купол»). Только картинка: физика, время и точка перехвата не меняются
+  // Повторный пуск после промаха запрещён, если цель вот-вот упадёт или встреча выйдет у самой земли
+  // «Тамир»: пороги пуска (цель и расчётная точка встречи) и сброса захвата в полёте; после промаха второго пуска нет
+  const TAMIR_MIN_ALT_KM = 2.0;
+  const TAMIR_MIN_TTI_SEC = 10;
+  const TAMIR_MIN_PIP_AGL_KM = 1.2; // и не ниже этого над самой землёй: в горах 2 км над морем — это уже низко
+  const TAMIR_LOW_FLYER_TTI_SEC = 5; // БПЛА и крылатые всегда летят низко: пороги высоты не для них, только время до удара
+  const TAMIR_ABORT_ALT_KM = 1.2;
+  const REENGAGE_MIN_TTI_SEC = 9;
+  const REENGAGE_MIN_PIP_KM = 1.7;
+
   const TAMIR_ARC_CONFIG = {
     arc: 0.1, sBend: 0.008, // ВЫСОТА ДУГИ и РАЗБРОС S-ИЗГИБА (доли дальности пуска)
     wave: 0.02, waveFrom: 0.5, waveTo: 0.97, // ЛЁГКИЙ ИЗГИБ ДЫМА во второй половине дуги; к точке встречи сходит на нет
@@ -986,6 +1057,21 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
     return d;
   }
 
+  // Метки ракет вдали рисовались квадратами: точкам нужна круглая картинка
+  let dotTexture = null;
+  function dotMap() {
+    if (dotTexture) return dotTexture;
+    const cv = document.createElement('canvas');
+    cv.width = cv.height = 32;
+    const g = cv.getContext('2d');
+    g.fillStyle = '#fff';
+    g.beginPath();
+    g.arc(16, 16, 15, 0, Math.PI * 2);
+    g.fill();
+    dotTexture = new THREE.CanvasTexture(cv);
+    return dotTexture;
+  }
+
   class DefenseEngine3D {
     constructor(canvas, callbacks = {}) {
       this.canvas = canvas;
@@ -1003,8 +1089,15 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       this.showTerrain3D = true; // Реалистичный 1:1 3D-рельеф гор (Хермон, Кармель, Голаны, Галилея, Иерусалим, Негев)
       this.showBorders = true; // Видимые границы стран (прилегают к 3D-рельефу и скрываются за горами)
       this.showHaze = true; // Воздушная перспектива: дальние участки карты растворяются в голубоватой дымке
-      this.showClouds = true; // Объёмные пышные 3D-облака с реалистичной текстурой и прозрачностью
+      this.showClouds = true; // прежние «Облака»: включены по умолчанию
+      this.showClouds2 = false; // «Облака 2» (clouds2.js): включаются переключателем
       this.menuIdleOrbit = false; // Камера стоит строго стабильно и не крутится сама по себе
+      // Перелёт камеры в замедление и обратно: два заранее созданных снимка, без аллокаций в кадре
+      this._camShown = { yaw: 0, pitch: 0, distance: 1, targetX: 0, targetY: 0, targetZ: 0 };
+      this._camBlend = { yaw: 0, pitch: 0, distance: 1, targetX: 0, targetY: 0, targetZ: 0 };
+      this._camShownOk = false;
+      this._camBlendT = 0;
+      this._camBlendDur = 0;
       this.systemPk = {
         'iron-dome': 90,
         'davids-sling': 92,
@@ -1073,7 +1166,63 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       this._buildExoHaloPool(); // Тип C: гало высотного перехвата
       this._buildLiquidPlumePool();
       this._buildAtmoInterceptPool(); // атмосферный перехват
+      // Удар РСЗО о землю (ground-impact.js): вспышка, грунт, пыль, дым и звук с задержкой
+      this.groundImpact = window.GroundImpact ? new window.GroundImpact(this.scene, this._gasNoise, this.atmosphereUniforms.uSunDir) : null;
+      // Удар БПЛА о землю (uav-explosion.js): объёмный огонь и дым, выброс грунта, отсвет и тень
+      this.uavExplosion = window.UavExplosion && this.renderer.capabilities.isWebGL2 ? new window.UavExplosion(this.scene, this.atmosphereUniforms.uSunDir) : null;
+      // Крылатая ракета и РСЗО у земли: тот же объёмный дым (cruise-explosion.js, grad-explosion.js), шум общий с БПЛА
+      const blastVol = this.uavExplosion && this.uavExplosion.vol, gl2 = this.renderer.capabilities.isWebGL2;
+      this.cruiseExplosion = window.CruiseExplosion && gl2 ? new window.CruiseExplosion(this.scene, this.atmosphereUniforms.uSunDir, blastVol) : null;
+      this.gradExplosion = window.GradExplosion && this.groundImpact && gl2 ? new window.GradExplosion(this.scene, this.atmosphereUniforms.uSunDir, blastVol) : null;
+      // «Гадр» и «Шахаб-3» у земли: грибовидный взрыв с ударной волной (ballistic-explosion.js), «Шахаб» на 12% крупнее
+      this.ghadrExplosion = window.BallisticExplosion && gl2 ? new window.BallisticExplosion(this.scene, this.atmosphereUniforms.uSunDir, blastVol, 1) : null;
+      this.ballisticExplosion = window.BallisticExplosion && gl2 ? new window.BallisticExplosion(this.scene, this.atmosphereUniforms.uSunDir, blastVol, 1.12) : null;
+      // прежний дым РСЗО не рисуется; звук с задержкой и след гари по-прежнему ведёт groundImpact
+      if (this.gradExplosion) this.groundImpact.slots.forEach((s) => s.mesh.layers.disableAll());
+      // Звук удара БПЛА (uav-impact-audio.js): записи декодируются заранее, задержка идёт по simDt
+      this.uavImpactAudio = window.UavImpactAudio ? new window.UavImpactAudio() : null;
+      this.cruiseImpactAudio = window.CruiseImpactAudio ? new window.CruiseImpactAudio() : null; // удар крылатой ракеты: свой звук
+      this.ballisticImpactAudio = window.BallisticImpactAudio ? new window.BallisticImpactAudio() : null; // «Гадр» и «Шахаб-3»
+      this._uavImpactPos = new THREE.Vector3();
+      this._uavEngineCut = 0; // громкость мотора, который обрывается в этом кадре
+      this._uavCutUntil = 0;
+      this._uavImpactListen = (e) => {
+        const p = this._uavImpactPos.set(e.x, e.y, e.z), d = this.camera.position.distanceTo(p);
+        if (window.UAV_IMPACT_AUDIO_CONFIG.engineHold) this._uavEngineCut = Math.max(this._uavEngineCut, this._uavBuzz(d));
+        if (!this.soundEnabled || this.timeScale === 0 || !this._ensureRocketAudio()) return;
+        const m = this.camera.matrixWorld.elements, c = this.camera.position; // проекция на правую сторону камеры
+        const pan = d > 1e-6 ? (0.6 * ((e.x - c.x) * m[0] + (e.y - c.y) * m[1] + (e.z - c.z) * m[2])) / d : 0;
+        if (!this._playFollowed(() => this.uavImpactAudio.play((d / window.KM_TO_UNITS) * 1000, pan), this.uavImpactAudio, 'bus', p, 'abs')) this._playInterceptExplosionSound(p, true);
+      };
+      this._cruiseImpactListen = (e) => {
+        const p = this._uavImpactPos.set(e.x, e.y, e.z), c = this.camera.position, d = c.distanceTo(p);
+        if (!this.soundEnabled || this.timeScale === 0 || !this._ensureRocketAudio()) return;
+        const m = this.camera.matrixWorld.elements;
+        const pan = d > 1e-6 ? (0.6 * ((e.x - c.x) * m[0] + (e.y - c.y) * m[1] + (e.z - c.z) * m[2])) / d : 0;
+        if (!this._playFollowed(() => this.cruiseImpactAudio.play((d / window.KM_TO_UNITS) * 1000, pan), this.cruiseImpactAudio, 'bus', p, 'abs')) this._playInterceptExplosionSound(p, true);
+      };
+      this._soundFollow = [];
+      for (const name of ['_playInterceptExplosionSound', '_playMlrsLaunchSound', '_playBallisticIgnitionSound', '_playTamirLaunchSound']) {
+        const play = this[name].bind(this);
+        this[name] = (pos, ...rest) => this._playFollowed(() => play(pos, ...rest), this, 'audioOut', pos, 'rel');
+      }
+      this._ballisticImpactListen = (e) => {
+        const p = this._uavImpactPos.set(e.x, e.y, e.z), c = this.camera.position, d = c.distanceTo(p);
+        if (!this.soundEnabled || this.timeScale === 0 || !this._ensureRocketAudio()) return;
+        const m = this.camera.matrixWorld.elements;
+        const pan = d > 1e-6 ? (0.6 * ((e.x - c.x) * m[0] + (e.y - c.y) * m[1] + (e.z - c.z) * m[2])) / d : 0;
+        if (!this._playFollowed(() => this.ballisticImpactAudio.play((d / window.KM_TO_UNITS) * 1000, pan), this.ballisticImpactAudio, 'bus', p, 'abs')) this._playInterceptExplosionSound(p, true);
+      };
+      this._soundDistM = (e) => (this.camera.position.distanceTo(this._uavImpactPos.set(e.x, e.y, e.z)) / window.KM_TO_UNITS) * 1000;
+      this._impactListen = (distM, at) => {
+        if (this.soundEnabled && this.timeScale !== 0 && this._ensureRocketAudio()) {
+          const air = this.interceptAudio, into = air && air.ctx === this.audioCtx && air.sampleIn;
+          this.groundImpact.play(this.audioCtx, into ? this.audioOut : this._followSound(this.audioOut, at, 'abs'), distM,
+            into ? { ctx: this.audioCtx, sampleIn: this._followSound(air.sampleIn, at, 'abs') } : null);
+        }
+      };
       this._buildClouds3D();
+      this.clouds2 = new window.Clouds2(this.scene, HAZE_UNIFORMS, HAZE_COLOR_GLSL);
       this._loadRealCountryBorders();
       this._buildRangeRings();
       this.altitudeLabels = [];
@@ -1203,8 +1352,10 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
         vec2 raySphere(vec3 ro, vec3 rd, vec3 center, float r) {
           vec3 oc = ro - center;
           float b = dot(oc, rd);
-          float c = dot(oc, oc) - r * r;
-          float h = b * b - c;
+          // Расстояние луча от центра Земли, а не разность квадратов: числа порядка 2,5 млн в float давали
+          // ошибку в километры, и у касательных лучей над горизонтом выходили ступеньки
+          float miss = length(oc - rd * b);
+          float h = (r - miss) * (r + miss);
           if (h < 0.0) return vec2(1e6, -1e6);
           h = sqrt(h);
           return vec2(-b - h, -b + h);
@@ -1221,16 +1372,21 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
           float tEnd = hitAtmo.y;
 
           vec2 hitEarth = raySphere(ro, rd, uSphereCenter, uEarthRadius);
-          bool hitsGround = false;
+          // Доля «луч упёрся в землю», 0…1. Раньше это был переключатель да/нет, и на его границе у горизонта
+          // с большой высоты стоял резкий шов: яркая тонкая линия над полосой темнее
+          float ground = 0.0;
           if (hitEarth.x > 0.0 && hitEarth.x < tEnd) {
-            tEnd = hitEarth.x;
-            hitsGround = true;
+            // насколько глубоко под поверхность уходит луч, км: у самого края Земли переход мягкий
+            float miss = length((ro - uSphereCenter) - rd * dot(ro - uSphereCenter, rd));
+            ground = smoothstep(0.0, 14.0, (uEarthRadius - miss) / uKmToUnits);
+            tEnd = mix(tEnd, hitEarth.x, ground);
           }
-          if (rd.y < -0.0005 && ro.y > 0.0) {
+          if (rd.y < 0.0 && ro.y > 0.0) {
             float tPlane = -ro.y / rd.y;
             if (tPlane > 0.0 && tPlane < tEnd) {
-              tEnd = tPlane;
-              hitsGround = true;
+              float k = smoothstep(0.0, 0.05, -rd.y) * smoothstep(0.0, 0.5, 1.0 - tPlane / tEnd); // и плоскость карты вступает плавно
+              tEnd = mix(tEnd, tPlane, k);
+              ground = max(ground, k);
             }
           }
 
@@ -1238,7 +1394,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
           if (segLen <= 0.001) discard;
 
           // 0–15 км тропосфера → 15–50 км стратосфера → 50–100 км мезосфера до линии Кармана → >100 км чистый космос
-          const int STEPS = 6;
+          const int STEPS = 18; // при шести выборках слой у горизонта ложился неровными полосами
           float dt = segLen / float(STEPS);
           vec3 accumColor = vec3(0.0);
           float accumAlpha = 0.0;
@@ -1266,33 +1422,34 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
           }
 
           float horizonFactor = pow(1.0 - abs(rd.y), 2.8);
-          float sunAlign = 0.76 + 0.34 * clamp(dot(rd, uSunDir) * 0.5 + 0.5, 0.0, 1.0);
+          float sunAlign = 0.90 + 0.14 * clamp(dot(rd, uSunDir) * 0.5 + 0.5, 0.0, 1.0);
           float rayleighPhase = 0.85 + 0.25 * pow(max(0.0, dot(rd, uSunDir)), 2.0);
           float camAltKm = max(0.0, ro.y / uKmToUnits);
 
           // Внутри тропосферы (вблизи земли) небо над головой — яркое светлое дневное голубое небо без тёмной полосы на горизонте!
           float inGroundSky = (1.0 - smoothstep(10.0, 68.0, camAltKm)) * smoothstep(-0.22, 0.02, rd.y);
-          vec3 dayZenith = vec3(0.24, 0.56, 0.96);
-          vec3 dayHorizon = vec3(0.68, 0.87, 1.00);
-          vec3 daySkyCol = mix(dayHorizon, dayZenith, pow(clamp(rd.y, 0.0, 1.0), 0.52)) * sunAlign;
+          float up = clamp(rd.y, 0.0, 1.0);
+          vec3 daySkyCol = mix(vec3(0.54, 0.73, 0.94), vec3(0.24, 0.50, 0.86), smoothstep(0.01, 0.20, up)); // горизонт → голубой
+          daySkyCol = mix(daySkyCol, vec3(0.04, 0.17, 0.47), smoothstep(0.10, 0.85, up)) * sunAlign;           // → синий зенит
           // С высотой небо темнеет через густо-синий, а не через серый; у горизонта оно светлее
           float deep = smoothstep(9.0, 45.0, camAltKm);
           float eSky = max(rd.y + hazeHorizon(camAltKm), 0.0);
           vec3 deepCol = mix(vec3(0.015, 0.06, 0.20), vec3(0.16, 0.42, 0.88), exp(-eSky / mix(0.30, 0.07, deep)));
           daySkyCol = mix(daySkyCol, deepCol, deep);
-          float groundAtten = hitsGround ? mix(0.08, 0.24, horizonFactor) : (0.85 + 0.55 * horizonFactor);
+          float groundAtten = mix(0.85 + 0.55 * horizonFactor, mix(0.08, 0.24, horizonFactor), ground);
           vec3 limbCol = accumColor * sunAlign * rayleighPhase * groundAtten;
           limbCol = 1.0 - exp(-limbCol * 1.45);
 
-          vec3 finalCol = hitsGround ? limbCol : max(limbCol, daySkyCol * inGroundSky * 0.92);
+          // У земли слой рассеяния не должен выбеливать небо поверх градиента
+          vec3 finalCol = mix(mix(max(limbCol, daySkyCol * inGroundSky * 0.92), daySkyCol, inGroundSky), limbCol, ground);
           float limbAlpha = clamp(accumAlpha * groundAtten * 1.25, 0.0, 0.88);
-          float alpha = hitsGround ? limbAlpha : max(limbAlpha, inGroundSky * 0.92);
+          float alpha = mix(max(limbAlpha, inGroundSky * 0.92), limbAlpha, ground);
 
           // Слой дымки у земли: полоса у горизонта ровно того же цвета, в который уходят дальние горы.
           // Чем выше камера, тем тоньше полоса; из космоса остаётся обычный край атмосферы
           float hazeUp = smoothstep(3.0, 14.0, camAltKm);
-          float hazeTop = mix(mix(0.32, 0.12, smoothstep(2.0, 12.0, camAltKm)), 0.035, smoothstep(8.0, 28.0, camAltKm));
-          float hazeBand = (1.0 - smoothstep(mix(0.07, 0.0, hazeUp), hazeTop, rd.y + hazeHorizon(camAltKm))) * uHazeOn * (1.0 - smoothstep(22.0, 55.0, camAltKm));
+          float hazeTop = mix(mix(0.15, 0.08, smoothstep(2.0, 12.0, camAltKm)), 0.03, smoothstep(8.0, 28.0, camAltKm));
+          float hazeBand = (1.0 - smoothstep(mix(0.008, 0.0, hazeUp), hazeTop, rd.y + hazeHorizon(camAltKm))) * uHazeOn * (1.0 - smoothstep(22.0, 55.0, camAltKm));
           // край полосы на большой высоте синеет, а не сереет на фоне чёрного неба
           finalCol = mix(finalCol, mix(vec3(0.14, 0.38, 0.85), hazeAirColor(rd, uHazeSunDir), mix(1.0, hazeBand, smoothstep(10.0, 25.0, camAltKm))), hazeBand);
           alpha = mix(alpha, 1.0, hazeBand);
@@ -1301,7 +1458,9 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
           alpha = mix(alpha, 1.0, uHazeInCloud);
 
           if (alpha < 0.002) discard;
-          gl_FragColor = vec4(finalCol, alpha);
+          // мелкий шум в полтона разбивает ступени цвета на плавном переходе к космосу
+          float grain = (fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) - 0.5) / 255.0;
+          gl_FragColor = vec4(finalCol + grain / max(alpha, 0.25), alpha);
         }
       `;
 
@@ -1360,7 +1519,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
             float space = smoothstep(20.0, 90.0, uCamAltKm);
             float disc = 1.0 - smoothstep(${glslNum(c.discDeg)} * 0.8, ${glslNum(c.discDeg)} * 1.25, a);
             // В воздухе ореол широкий и мягкий, в космосе почти только сам диск
-            float halo = 0.75 * exp(-max(a - 0.5, 0.0) / 0.9) + mix(0.42, 0.14, space) * exp(-a / 3.6) + mix(0.20, 0.0, space) * exp(-a / 13.0);
+            float halo = 0.60 * exp(-max(a - 0.5, 0.0) / 0.55) + mix(0.22, 0.10, space) * exp(-a / 2.0) + mix(0.06, 0.0, space) * exp(-a / 9.0);
             halo *= ${glslNum(c.haloIntensity)} * (1.0 - smoothstep(18.0, 30.0, a));
             // Планета закрывает солнце
             float horizon = rd.y + hazeHorizon(uCamAltKm);
@@ -1441,7 +1600,8 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
             float sunSide = smoothstep(-0.9, 0.95, dot(az, uSunDirection.xz) / max(length(uSunDirection.xz), 1e-4));
             vec3 sunTint = mix(vec3(0.34, 0.50, 0.82), vec3(1.22, 1.14, 1.04), sunSide);
             col *= mix(vec3(1.0), sunTint, ${glslNum(VISUAL_ATMOSPHERE_CONFIG.limb.limbSunInfluence)});
-            gl_FragColor = vec4(col * k, 1.0);
+            // тусклый плавный переход к космосу в 8 битах ложился ступеньками: разбиваем их мелким шумом
+            gl_FragColor = vec4(max(col * k + (fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) - 0.5) / 255.0 * 1.6, 0.0), 1.0);
           }`,
         side: THREE.BackSide,
         transparent: true,
@@ -1453,6 +1613,34 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       limb.frustumCulled = false;
       limb.renderOrder = -9.6; // до неба, карты, облаков, ракет и шлейфов: ничего не перекрывает
       limb.visible = this.showAtmosphere;
+      // Мягкий шов «земля — космос»: тонкая вуаль по горизонту рисуется поверх карты и облаков и растворяет
+      // резкую кромку. Дочерняя лимбу, поэтому выключается вместе с атмосферой
+      const seam = new THREE.Mesh(limb.geometry, new THREE.ShaderMaterial({
+        uniforms: { uSunDirection: uniforms.uSunDirection, uCamAltKm: uniforms.uCamAltKm, uDay: uniforms.uDay, uInCloud: HAZE_UNIFORMS.uHazeInCloud },
+        vertexShader: mat.vertexShader,
+        fragmentShader: `
+          precision highp float;
+          uniform float uCamAltKm, uInCloud;
+          uniform vec3 uSunDirection, uDay;
+          varying vec3 vRd;
+          ${HAZE_COLOR_GLSL}
+          void main() {
+            vec3 rd = normalize(vRd);
+            float e = rd.y + hazeHorizon(uCamAltKm);
+            float x = e / (e < 0.0 ? 0.016 : 0.024);
+            float k = 0.92 * exp(-x * x) * smoothstep(12.0, 40.0, uCamAltKm) * (1.0 - uInCloud);
+            if (k < 0.004) discard;
+            vec3 col = mix(hazeAirColor(rd, uSunDirection), uDay * 0.9, smoothstep(-0.006, 0.030, e));
+            gl_FragColor = vec4(col + (fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) - 0.5) / 255.0 / max(k, 0.25), k);
+          }`,
+        side: THREE.BackSide,
+        transparent: true,
+        depthWrite: false,
+        depthTest: false
+      }));
+      seam.frustumCulled = false;
+      seam.renderOrder = 15.5; // после облаков, до установок, ракет и меток
+      limb.add(seam);
       this.scene.add(limb);
       this.limbMesh = limb;
       this.setLimbConfig();
@@ -1499,6 +1687,10 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       }
       this.cloudChunks = [];
       this._cloudJob = this._spawnClouds(this._cloudRect);
+    }
+
+    setShowClouds2(val) {
+      this.showClouds2 = !!val;
     }
 
     setShowClouds(val) {
@@ -2074,19 +2266,24 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       A.needsUpdate = Bt.needsUpdate = true;
     }
 
-    _updateClouds3D(dt) {
+    _updateClouds3D(dt, simDt) {
       if (!this.cloudsGroup) return;
+      // «Облака 2» и прежние облака переключаются отдельно. Ролики Power идут с прежними, как снимались
+      const film = !!this.powerRunning || !!this.trailerRunning;
+      const oldOn = film ? this.showClouds || this.showClouds2 : this.showClouds;
+      this.cloudsGroup.visible = oldOn;
+      this.clouds2.update(simDt, dt, this.cloudAmount, this.showClouds2 && !film);
+      if (!oldOn) {
+        HAZE_UNIFORMS.uHazeInCloud.value = 0;
+        return; // выключенные прежние облака не строятся и не обновляются
+      }
       if (this._cloudJob) {
         const t0 = performance.now();
         let done = false;
         while (!done && performance.now() - t0 < 7) done = this._cloudJob.next().done;
         if (done) this._cloudJob = null;
       }
-      if (!this.showClouds) {
-        HAZE_UNIFORMS.uHazeInCloud.value = 0;
-        return;
-      }
-      this.cloudWindTime += dt * Math.min(4, Math.max(0.25, this.timeScale || 1));
+      this.cloudWindTime += Math.min(simDt, dt * 4); // на паузе облака стоят
       const wind = this.cloudWindTime * 0.02;
       this.cloudsGroup.position.x = wind;
       this.cloudShadow.material.uniforms.uWind.value = wind;
@@ -3244,7 +3441,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
         uniform sampler2D uNoise;
         uniform vec3 uSunDir;
         uniform float uOpacity, uT, uSeed, uMist, uNight, uBrightness, uSunGlow, uDay, uVeil, uEarthR;
-        uniform float uCap, uOverLitMul, uLimbMul, uLimbH, uUnderMul, uRag;
+        uniform float uCap, uOverLitMul, uLimbMul, uLimbH, uUnderMul, uRag, uRing;
         uniform vec3 uSphereCenter;
         varying vec3 vN, vV, vL;
         #include <common>
@@ -3275,6 +3472,12 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
           }
           // «Хец-2»: облако рваное — клочья и провалы вместо гладкого полукруга
           prof *= mix(1.0, 0.45 + 1.1 * softFbm, uRag);
+          if (uRing > 0.5) {
+            // Газовый ореол: прозрачная середина, мягкое уплотнение по фронту и растворение в ноль у силуэта
+            float front = exp(-pow((ndv - 0.45) / 0.26, 2.0));
+            prof = uVeil > 0.5 ? pow(ndv, 2.6) : smoothstep(0.0, 0.42, ndv) * (0.34 + 0.22 * ndv + 0.42 * front * (1.0 - 0.45 * uT));
+            cloudMod = mix(0.86, 1.0, softFbm);
+          }
           // Чуть плотнее в сторону суммарного импульса (локальная ось Y группы), туда же летят обломки
           prof *= 1.0 + 0.25 * vL.y;
           // Чистый серебристо-голубой / молочно-белый; со стороны Солнца лишь деликатный опаловый отлив (≤ 0.15)
@@ -3300,6 +3503,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
             float hT = length(tp) - uEarthR;
             limb = (1.0 - smoothstep(0.0, uLimbH, max(hT, 0.0))) * smoothstep(-0.2, 0.3, dot(normalize(tp), uSunDir)) * (1.0 - overLit);
           }
+          if (uRing > 0.5) limb *= smoothstep(0.0, 0.035, -bq / uEarthR); // без ступеньки на уровне глаз
           // Сцена плоская: видимая дневная Земля и полоса лимба лежат там, где луч из камеры уходит ниже горизонтали
           // (с орбиты горизонт на 4–8° ниже) — там аддитивный газ тоже приглушаем, на тёмном космосе выше — полная сила
           float slope = rd.y / max(length(rd.xz), 1e-3);
@@ -3348,6 +3552,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
         uSeed: { value: 0 },
         uMist: { value: 0.2 },
         uRag: { value: 0 },
+        uRing: { value: 0 },
         uNight: shared.uNight,
         uBrightness: { value: cfg.brightnessScale },
         uSunGlow: { value: cfg.sunGlowStrength },
@@ -3374,20 +3579,40 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       dg.getAttribute('position').setUsage(THREE.DynamicDrawUsage);
       dg.setAttribute('aVel', aVel);
       dg.setAttribute('aLife', aLife);
-      this.exoDebrisU = { uClock: { value: 0 }, uPx: { value: 1000 }, uSize: { value: D.sizeKm * window.KM_TO_UNITS }, uDrag: { value: D.dragSec }, uMinPx: { value: D.minPx }, uNight: shared.uNight, uBrightness: { value: cfg.brightnessScale }, uA2V: { value: 1 }, uTrail: { value: 0.3 } };
+      this.exoDebrisU = { uClock: { value: 0 }, uPx: { value: 1000 }, uSize: { value: D.sizeKm * window.KM_TO_UNITS }, uDrag: { value: D.dragSec }, uMinPx: { value: D.minPx }, uG: { value: 0.00981 * window.KM_TO_UNITS }, uNight: shared.uNight, uBrightness: { value: cfg.brightnessScale }, uA2V: { value: 1 }, uTrail: { value: 0.3 } };
       const debris = new THREE.Points(
         dg,
         new THREE.ShaderMaterial({
           uniforms: this.exoDebrisU,
           vertexShader: `
             attribute vec4 aVel; attribute vec4 aLife;
-            uniform float uClock, uPx, uSize, uDrag, uMinPx, uA2V;
-            varying vec3 vC; varying float vA;
+            uniform float uClock, uPx, uSize, uDrag, uMinPx, uA2V, uG;
+            varying vec3 vC; varying float vA, vBig;
             #include <common>
             #include <logdepthbuf_pars_vertex>
             void main() {
               float age = uClock - aVel.w, t = age / max(aLife.x, 1e-3);
+              vBig = 0.0;
               if (t < 0.0 || t >= 1.0 || aLife.x <= 0.0) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); gl_PointSize = 0.0; return; }
+              float cls = floor(aLife.y);
+              if (cls >= 4.0) { // обычная игра: 4 искра и 5 крупный фрагмент в разреженном воздухе, 6 и 7 — в вакууме
+                float vac = step(6.0, cls), big = mod(cls, 2.0);
+                float tau = mix(mix(0.8, 2.4, big), 40.0, vac);
+                float k = 1.0 - exp(-age / tau);
+                vec3 gp = position + aVel.xyz * tau * k; // линейное сопротивление воздуха
+                gp.y -= uG * tau * (age - tau * k); // и тяготение: дуга вниз
+                vec4 gv = viewMatrix * vec4(gp, 1.0);
+                gl_Position = projectionMatrix * gv;
+                float gpx = uSize * aLife.z * uPx / max(-gv.z, 1e-5);
+                gl_PointSize = big > 0.5 ? clamp(gpx, 2.2, 3.0) : clamp(gpx, 1.5, 2.2); // точки, как далёкие звёзды: сцена в десятки километров
+                vec3 white = vec3(1.0, 0.98, 0.92), gold = vec3(1.0, 0.80, 0.34), orange = vec3(1.0, 0.45, 0.10), red = vec3(0.78, 0.11, 0.03);
+                if (big > 0.5) vC = 0.84 * mix(mix(mix(white, gold, smoothstep(0.08, 0.28, t)), orange, smoothstep(0.3, 0.55, t)), red, smoothstep(0.55, 0.85, t)); // остывание
+                else vC = mix(mix(vec3(0.95, 0.96, 1.0), vec3(1.0, 0.74, 0.4), smoothstep(0.05, 0.4, t)), vec3(0.7, 0.3, 0.12), smoothstep(0.55, 1.0, t));
+                vA = (1.0 - smoothstep(big > 0.5 ? 0.68 : 0.25, 1.0, t)) * smoothstep(0.0, 0.03, age) * abs(aLife.w) * mix(0.65, 1.0, big);
+                vBig = big;
+                #include <logdepthbuf_vertex>
+                return;
+              }
               vec3 wp = position + aVel.xyz * uDrag * (1.0 - exp(-age / uDrag)); // разлёт с торможением, медленнее газа
               vec4 mv = viewMatrix * vec4(wp, 1.0);
               gl_Position = projectionMatrix * mv;
@@ -3413,13 +3638,14 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
             }`,
           fragmentShader: `
             uniform float uBrightness;
-            varying vec3 vC; varying float vA;
+            varying vec3 vC; varying float vA, vBig;
             #include <common>
             #include <logdepthbuf_pars_fragment>
             void main() {
               #include <logdepthbuf_fragment>
               vec2 p = gl_PointCoord * 2.0 - 1.0;
-              float a = vA * uBrightness * exp(-dot(p, p) * 2.5);
+              float r2 = dot(p, p);
+              float a = vA * uBrightness * exp(-r2 * 2.5);
               if (a < 0.004) discard;
               gl_FragColor = vec4(vC * a, a);
             }`,
@@ -3508,6 +3734,38 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
         this.exoGroup.add(group);
         this.exoPool.push({ i, group, veil, shell, core, veilU, shellU, coreU, origin: new THREE.Vector3(), dir: new THREE.Vector3(0, 1, 0), age: 0, p: {} });
       }
+      // Обычная игра: полый газовый фронт, чистое сложение света — космос и осколки видны насквозь
+      const ringFrag = `
+        uniform sampler2D uNoise;
+        uniform float uOpacity, uT, uSeed;
+        varying vec3 vN, vV, vL;
+        #include <common>
+        #include <logdepthbuf_pars_fragment>
+        vec3 tri(vec3 p) { return (texture2D(uNoise, p.xy).rgb + texture2D(uNoise, p.yz + 0.31).rgb + texture2D(uNoise, p.zx + 0.67).rgb) / 3.0; }
+        void main() {
+          #include <logdepthbuf_fragment>
+          float ndv = clamp(dot(normalize(vN), normalize(vV)), 0.0, 1.0);
+          float rho = sqrt(1.0 - ndv * ndv); // 0 — центр, 1 — силуэт
+          vec3 q = vL * 0.55 + vec3(uSeed, uSeed * 0.37, uSeed * 0.71);
+          float n1 = clamp((tri(q + uT * 0.05).r - 0.5) * 2.6 + 0.5, 0.0, 1.0);
+          float n2 = clamp((tri(q * 2.7 - uT * 0.08).r - 0.5) * 2.6 + 0.5, 0.0, 1.0);
+          float fbm = 0.65 * n1 + 0.35 * n2;
+          float x = rho + (fbm - 0.5) * 0.34; // фронт неровный, как рассеивающийся газ
+          float w = (x < 0.68 ? 0.21 : 0.15) * (1.0 + 0.5 * uT); // изнутри нарастает мягко, наружу растворяется
+          float front = exp(-pow((x - 0.68) / w, 2.0)) * (0.4 + 0.75 * fbm);
+          float a = mix(${cfg.game.centerAlpha.toFixed(3)}, ${cfg.game.peakAlpha.toFixed(3)}, min(front, 1.0));
+          a *= (1.0 - smoothstep(0.72, 0.985, rho)) * uOpacity; // ноль до силуэта: границы нет
+          if (a < 0.001) discard;
+          gl_FragColor = vec4(vec3(0.722, 0.863, 1.0), a); // #b8dcff
+        }`;
+      for (const h of this.exoPool) {
+        const u = h.ringU = { uNoise: { value: noise }, uOpacity: { value: 0 }, uT: { value: 0 }, uSeed: { value: 0 }, uRag: { value: 0.35 } };
+        const m = h.ring = new THREE.Mesh(sphere, new THREE.ShaderMaterial({ uniforms: u, vertexShader: vert, fragmentShader: ringFrag, side: THREE.FrontSide, transparent: true, depthWrite: false, depthTest: true, blending: THREE.AdditiveBlending }));
+        m.renderOrder = cfg.renderOrder + 0.5;
+        m.frustumCulled = false;
+        m.visible = false;
+        h.group.add(m);
+      }
       this._exoQ = new THREE.Quaternion();
       this._exoY = new THREE.Vector3(0, 1, 0);
     }
@@ -3526,11 +3784,17 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
     }
 
     // Гало перехвата в точке встречи: мировая точка фиксирована; impulse — направление суммарного импульса (или null)
-    _spawnExoInterceptHalo(pos, impulse, sysId) {
+    // Обычная игра: перехват «Хец» на большой высоте — один стиль (ореол и осколки)
+    _useGameHalo(sysId, altKm) {
+      return this._simFxOn() && !!this.exoPool && (sysId === 'arrow-2' || sysId === 'arrow-3') && altKm >= EXO_INTERCEPT_HALO_CONFIG.game.minAltKm;
+    }
+
+    _spawnExoInterceptHalo(pos, impulse, sysId, ic = null, threat = null) {
       const cfg = EXO_INTERCEPT_HALO_CONFIG;
       const altKm = pos.y / window.KM_TO_UNITS;
-      if (!this.exoPool || altKm < cfg.minAltKm) return;
-      const strength = this._exoAt(cfg.strength, altKm);
+      const gameFx = this._useGameHalo(sysId, altKm);
+      if (!this.exoPool || (altKm < cfg.minAltKm && !gameFx)) return;
+      const strength = gameFx ? Math.max(0.85, this._exoAt(cfg.strength, altKm)) : this._exoAt(cfg.strength, altKm);
       if (strength < 0.01) return;
       let h = this.exoPool.pop();
       if (!h) {
@@ -3580,7 +3844,23 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
         P.driftTau = A2.driftTauSec;
         P.debrisVmax = A2.debrisKmS[1];
       }
-      h.shellU.uRag.value = h.veilU.uRag.value = A2 ? A2.rag : 0;
+      h.shellU.uRag.value = h.veilU.uRag.value = A2 && !gameFx ? A2.rag : 0;
+      h.shellU.uRing.value = h.veilU.uRing.value = 0;
+      h.ring.visible = gameFx;
+      h.ringU.uSeed.value = Math.random() * 17;
+      P.game = gameFx;
+      if (gameFx) {
+        const G = cfg.game;
+        const T = sysId === 'arrow-2' ? G.arrow2 : G.arrow3;
+        P.shellMax = sysId === 'arrow-2' ? T.radiusKm : this._exoAt(cfg.shellMaxKm, altKm) * T.radiusMul;
+        P.veilMax = P.shellMax;
+        P.shellLife = P.veilLife = T.lifeSec;
+        P.brake = T.brake;
+        P.coreR = sysId === 'arrow-2' ? 0.16 : 0.3;
+        P.vac = false;
+        P.frameMul = 1;
+        P.drift = 0;
+      }
       h.origin.copy(pos);
       if (impulse && impulse.lengthSq() > 1e-12) h.dir.copy(impulse).normalize();
       else h.dir.set(0, 1, 0);
@@ -3594,6 +3874,10 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       h.group.visible = true;
       this.activeExo.push(h);
       this._startExoDolly(h, pos);
+      if (gameFx) {
+        this._gameDebris(h, pos, impulse, altKm, ic, threat);
+        return;
+      }
 
       // Обломки: часть конусом по импульсу, остальные почти сферически; без торможения
       const D = cfg.debris;
@@ -3663,6 +3947,57 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       this.exoDebris.visible = n > 0 || this.exoDebris.visible;
     }
 
+    // Осколки с учётом импульса столкновения: большая часть уходит широким конусом по общей скорости, остальные — в стороны
+    _gameDebris(h, pos, impulse, altKm, ic, threat) {
+      const cfg = EXO_INTERCEPT_HALO_CONFIG;
+      const G = cfg.game;
+      const D = cfg.debris;
+      const U = window.KM_TO_UNITS;
+      const g = this.exoDebris.geometry;
+      const pa = g.getAttribute('position');
+      const va = g.getAttribute('aVel');
+      const la = g.getAttribute('aLife');
+      const cm = this._exoVcm || (this._exoVcm = new THREE.Vector3()); // скорость центра масс, км/с
+      cm.set(0, 0, 0);
+      if (threat && threat.currentPos) {
+        cm.copy(this._threatPosAt(threat, Math.min(1, threat.t + 0.002))).sub(threat.currentPos);
+        if (cm.lengthSq() > 1e-16) cm.normalize().multiplyScalar((threat.currentSpeedKmS || 2) * G.targetMass);
+      }
+      if (ic && ic.velDir) cm.addScaledVector(ic.velDir, ic.currentSpeedKmS || 2);
+      cm.divideScalar(G.targetMass + 1);
+      if (cm.lengthSq() < 1e-6 && impulse) cm.copy(impulse).normalize();
+      const along = Math.min(1.6, cm.length()); // км/с в кадре: дальше обломки всё равно не видны
+      cm.normalize();
+      const vac = altKm >= 70;
+      const d = this._haloTmp.v;
+      const base = h.i * D.count;
+      const nBig = G.fragments[0] + Math.floor(Math.random() * (G.fragments[1] - G.fragments[0] + 1));
+      const nAll = nBig + G.sparks[0] + Math.floor(Math.random() * (G.sparks[1] - G.sparks[0] + 1));
+      for (let j = 0; j < D.count; j++) {
+        const idx = base + j;
+        const big = j < nBig;
+        if (j >= nAll) {
+          la.setXYZW(idx, 0, 0, 1, 1);
+          continue;
+        }
+        d.set(Math.random() * 2 - 1, Math.random() * 2 - 1, Math.random() * 2 - 1);
+        if (d.lengthSq() < 1e-4) d.set(0, 1, 0);
+        d.normalize();
+        const cone = big || Math.random() < 0.65;
+        const spread = (vac ? 2.2 : 0.9) * (big ? 0.35 : 0.25 + 0.75 * Math.random() ** 1.5); // км/с вокруг общей скорости
+        d.multiplyScalar(cone ? spread * 0.8 : spread * 1.4);
+        if (cone) d.addScaledVector(cm, along * (big ? 0.6 + 0.5 * Math.random() : 0.25 + 0.85 * Math.random()));
+        d.multiplyScalar(U);
+        pa.setXYZ(idx, pos.x, pos.y, pos.z);
+        va.setXYZW(idx, d.x, d.y, d.z, this.exoClock);
+        const life = big ? 2 + 1.5 * Math.random() : 1 + Math.random();
+        la.setXYZW(idx, life, (vac ? 6 : 4) + (big ? 1 : 0) + Math.random() * 0.999, big ? 1.1 + 0.7 * Math.random() : 0.55 + 0.55 * Math.random(), big ? 1 : 0.45 + 0.45 * Math.random());
+      }
+      pa.needsUpdate = va.needsUpdate = la.needsUpdate = true;
+      this.exoDebrisDeath = Math.max(this.exoDebrisDeath || 0, this.exoClock + 7);
+      this.exoDebris.visible = true;
+    }
+
     _updateExoHalos(simDt) {
       if (!this.exoPool) return;
       if (simDt > 0) this.exoClock += simDt;
@@ -3717,20 +4052,43 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
         u.uBrightness.value = cfg.brightnessScale;
         mesh.visible = tn < 1;
       };
+      const G = cfg.game;
+      const gameLayer = (mesh, u, maxKm, P, age) => {
+        const tn = Math.min(1, age / P.shellLife);
+        const pop = 1 - Math.pow(1 - Math.min(1, age / G.popSec), 3); // резкий начальный толчок
+        const e = G.popShare * pop + (1 - G.popShare) * (1 - Math.pow(1 - tn, P.brake)); // дальше фронт тормозит
+        const r = Math.max(1e-6, maxKm * e * U);
+        mesh.scale.set(r, r * (1 + (P.stretch - 1) * 0.8), r);
+        u.uOpacity.value = Math.min(1, P.strength * Math.min(1, age / 0.05)) * (1 - (tn < 0.15 ? 0 : ((tn - 0.15) / 0.85) ** 2 * (3 - 2 * ((tn - 0.15) / 0.85))));
+        u.uT.value = tn;
+        mesh.visible = tn < 1;
+      };
       for (const h of this.activeExo) {
         const P = h.p;
+        if (P.game) {
+          gameLayer(h.ring, h.ringU, P.shellMax, P, h.age);
+          h.shell.scale.copy(h.ring.scale);
+          h.shell.visible = h.veil.visible = false;
+        } else {
         layer(h.shell, h.shellU, cfg.shell, P.shellMax, P.shellLife, h.age, 1 + (P.stretch - 1) * 0.85, P, P.shellInit, P.shellPow);
         layer(h.veil, h.veilU, cfg.veil, P.veilMax, P.veilLife, h.age, P.stretch, P, P.veilInit, P.veilPow);
+        }
         if (P.drift) h.group.position.copy(h.origin).addScaledVector(h.dir, P.drift * U * (1 - Math.exp(-h.age / P.driftTau)));
         const C = cfg.coreFlash;
-        const rise = Math.min(1, h.age / C.peakSec);
-        const fall = h.age <= C.peakSec ? 1 : Math.exp(-((h.age - C.peakSec) / (P.coreFade / 3)));
+        const game = this._simFxOn();
+        const peak = game ? 0.015 : C.peakSec, fade = game ? 0.095 : P.coreFade; // обычная игра: вся вспышка ~0,1 с
+        const km = this.camera.position.distanceTo(h.group.position) / U;
+        const k = Math.min(1, Math.max(0, (km - 40) / 260));
+        const att = game ? 1 - k * k * (3 - 2 * k) : 1; // с высоты и из космоса вспышка меньше и гаснет
+        const rise = Math.min(1, h.age / peak);
+        const fall = h.age <= peak ? 1 : Math.exp(-((h.age - peak) / (fade / 3)));
         if (P.vac) {
           const V = cfg.vacuum;
           h.coreU.uCoreSize.value = Math.min(V.coreMaxKm, V.coreMinKm + V.coreShellFrac * (h.shell.scale.x / U)) * U;
         } else h.coreU.uCoreSize.value = P.coreR * U * (0.5 + 0.5 * rise); // мировой масштаб
-        h.coreU.uOpacity.value = (P.vac ? Math.max(0.85, rise) : rise) * fall * Math.min(1, P.strength * 1.3) * cfg.brightnessScale;
-        h.core.visible = h.age < C.peakSec + P.coreFade;
+        h.coreU.uCoreSize.value *= game ? 0.25 + 0.75 * att : 1;
+        h.coreU.uOpacity.value = att * (P.vac ? Math.max(0.85, rise) : rise) * fall * Math.min(1, P.strength * 1.3) * cfg.brightnessScale;
+        h.core.visible = h.age < peak + fade && att > 0.01;
       }
     }
 
@@ -3829,28 +4187,40 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
         uniform vec3 uCam, uCamRel;
         uniform vec4 uBlob[10];
         uniform vec4 uSootB[4];
-        uniform float uSigma, uErode, uEvo, uSeed, uGlow, uSoot, uFade, uSteps, uSoft, uWarm, uJag;
+        uniform float uSigma, uErode, uEvo, uSeed, uGlow, uSoot, uFade, uSteps, uSoft, uWarm, uJag, uPuff, uCoreSm, uDet;
         varying vec3 vP; varying float vHaze;
         float nz(vec3 p) {
           ${vol ? 'return texture(uVol, p).r;' : 'return (texture2D(uNoise, p.xy).r + texture2D(uNoise, p.yz + 0.31).r + texture2D(uNoise, p.zx + 0.67).r) / 3.0;'}
         }
         // > 0 внутри объединения шаров (гладкий минимум расстояний)
         float shape(vec3 p) {
+          vec3 pw = p;
+          if (uPuff > 0.5) { // обычная игра: шары сминаются в один асимметричный рваный ком со своим поворотом
+            float c = cos(uSeed * 2.3), k = sin(uSeed * 2.3);
+            pw.xz = mat2(c, k, -k, c) * pw.xz;
+            pw *= vec3(0.90, 1.14, 1.04);
+            vec3 q = pw * 0.55 + uSeed * 0.37;
+            pw += (vec3(nz(q), nz(q + 0.31), nz(q + 0.67)) - 0.5) * 0.55;
+          }
           float d = 10.0;
           for (int i = 0; i < 10; i++) {
             if (uBlob[i].w <= 0.0) break;
-            float s = length(p - uBlob[i].xyz) - uBlob[i].w;
+            float s = length(pw - uBlob[i].xyz) - uBlob[i].w;
             float h = max(0.09 - abs(d - s), 0.0) / 0.09;
             d = min(d, s) - h * h * 0.0225;
           }
+          if (uPuff > 0.5) d = min(d, length(pw * vec3(1.0, 1.1, 0.95)) - 0.46); // общее плотное ядро: не «три шарика»
           return -d;
         }
         float cut(float s, float n, vec3 p) {
-          return smoothstep(0.0, 0.07 + uErode * 0.5 + uSoft, s + (n - 0.6) * (0.6 + uErode * 0.4) - uErode * 0.12) * (1.0 - smoothstep(0.84, 0.98, length(p)));
+          return smoothstep(0.0, mix(0.07, 0.05, uPuff) + uErode * 0.5 + uSoft, s + (n - 0.6) * (0.6 + uErode * 0.4) - uErode * 0.12) * (1.0 - smoothstep(0.84, 0.98, length(p)));
         }
         float bump(vec3 p) {
           vec3 q = p * 0.8 + vec3(uSeed, uSeed * 1.7, uSeed * 0.6) + vec3(0.0, -uEvo, uEvo * 0.4);
-          return nz(q) * 0.6 + nz(q * 2.9 + 0.37) * 0.4;
+          float n = nz(q) * 0.6 + nz(q * 2.9 + 0.37) * 0.4;
+          // мелкие «кочаны» по краю
+          if (uPuff > 0.5) n += ((abs(nz(q * 5.3 + 0.11) * 2.0 - 1.0) - 0.3) * 0.17 * smoothstep(0.0, 0.5, uDet) + (abs(nz(q * 11.0 + 0.53) * 2.0 - 1.0) - 0.3) * 0.04 * smoothstep(0.5, 1.0, uDet));
+          return n;
         }
         void main() {
           #include <logdepthbuf_fragment>
@@ -3861,10 +4231,11 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
           float t0 = max(-b - q, 0.0), t1 = -b + q;
           if (t1 <= t0) discard;
           float dt = 2.0 / uSteps;
-          float t = t0 + dt * fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+          float jit = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+          float t = t0 + dt * mix(jit, 0.5 + (jit - 0.5) * 0.35, uPuff); // у клуба обычной игры случайный сдвиг меньше: не видно сетки точек
           vec3 L = normalize(uHazeSunDir), sc = sunCol(), ac = skyCol(), C = vec3(0.0);
           float T = 1.0, ts = -1.0;
-          for (int i = 0; i < 48; i++) {
+          for (int i = 0; i < 72; i++) {
             if (t > t1 || T < 0.02) break;
             vec3 p = uCam + rd * t;
             float s = shape(p);
@@ -3873,14 +4244,27 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
             float d = cut(s, n, p) * smoothstep(0.0, 0.3, t); // у самой камеры дым не встаёт стеной
             if (d > 0.01) {
               vec3 p1 = p + L * 0.08, p2 = p + L * 0.24, p3 = p + L * 0.5;
-              float od = cut(shape(p1), bump(p1), p1) * 0.13 + smoothstep(-0.02, 0.12, shape(p2)) * 0.2 + smoothstep(-0.02, 0.12, shape(p3)) * 0.3;
+              float n1 = bump(p1); // тот же отсчёт к Солнцу даёт и рельеф: буфет светлее, впадина темнее
+              float od = cut(shape(p1), n1, p1) * 0.13 + smoothstep(-0.02, 0.12, shape(p2)) * 0.2 + smoothstep(-0.02, 0.12, shape(p3)) * 0.3;
               float lit = 0.72 * exp(-od * uSigma * 0.5) + 0.28 * exp(-od * uSigma * 0.1);
               float sk = 0.0;
               for (int j = 0; j < 4; j++) if (uSootB[j].w > 0.0) sk = max(sk, 1.0 - smoothstep(0.35, 1.25, length(p - uSootB[j].xyz) / uSootB[j].w + (n - 0.55) * 0.9));
               vec3 alb = mix(vec3(1.0, 0.972, 0.925), vec3(0.17, 0.155, 0.145), sk * uSoot);
               float cav = 0.6 + 0.4 * smoothstep(0.38, 0.78, n); // впадины между буграми темнее
-              vec3 col = alb * (ac * cav * (0.88 + 0.16 * p.y) + sc * lit * 0.6);
+              // серовато-дымное ядро внутри, светлый край; сторона к Солнцу заметно светлее теневой
+              alb = mix(alb, vec3(0.74, 0.755, 0.79), (1.0 - smoothstep(0.04, 0.5, dot(p, p))) * 0.55 * uJag);
+              vec3 col = alb * (ac * mix(cav, 1.0, 0.45 * uJag) * (0.92 + 0.16 * p.y) + sc * lit * (0.6 + 0.22 * uJag));
               col = min(col, vec3(0.965, 0.95, 0.925)); // без глухого белого
+              if (uPuff > 0.5) { // светло-серый дым боевой части: освещённый бок дымчато-белый, низ и складки серые; ночью как было
+                  float emb = clamp((n - n1) * 1.9 + 0.5, 0.0, 1.0); // сторона клуба, обращённая к Солнцу
+                  float lobe = smoothstep(0.34, 0.68, nz(p * 0.95 + vec3(uSeed * 0.53, -uEvo, uSeed * 0.29))); // крупные клубы и провалы между ними
+                  float sun1 = clamp(smoothstep(0.05, 0.62, lit * cav + 0.22 * p.y + 0.08) + (emb - 0.5) * 0.45 + (lobe - 0.5) * 0.6 - 0.12, 0.0, 1.0);
+                  // тень не плоская: от глубокой сизой в складках до светлой с голубым отсветом неба на выпуклостях
+                  vec3 shade = mix(vec3(0.31, 0.36, 0.47), vec3(0.66, 0.71, 0.81), clamp(lobe * 0.75 + emb * 0.6 - 0.2, 0.0, 1.0));
+                  vec3 dayCol = mix(shade, mix(vec3(0.86, 0.72, 0.62), vec3(0.925, 0.905, 0.875), smoothstep(0.0, 0.35, L.y)), sun1);
+                dayCol *= 1.0 - 0.24 * uCoreSm * (1.0 - smoothstep(0.2, 0.8, length(p))); // свежее ядро темнее, дымнее
+                col = mix(col, dayCol, dayK() * (1.0 - sk * uSoot));
+              }
               // Отсвет вспышки изнутри: у центра светло-жёлтый, дальше янтарный
               float r2 = dot(p, p);
               if (uJag > 0.5) { // Перехват «Купола»: тот же свет изнутри, но неровными языками, а не шаром
@@ -3890,7 +4274,9 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
               col += (vec3(1.0, 0.52, 0.2) * exp(-r2 * 4.5) + vec3(0.5, 0.42, 0.26) * exp(-r2 * 22.0) * (1.0 - uJag)) * uGlow * (0.55 + 0.45 * n);
               // Днём свет изнутри: дым у центра золотисто-оранжевый и плавно переходит в обычный белый
               col = mix(col, vec3(1.0, 0.72, 0.34), uWarm * exp(-r2 * 3.2));
-              float a = 1.0 - exp(-d * uSigma * dt);
+              // Мягкая кромка: у самой поверхности дым реже (пушистый спад), ядро той же плотности
+              float skin = mix(1.0, mix(0.07, 1.0, smoothstep(0.0, 0.2, s + (n - 0.62) * 0.55)), uPuff);
+              float a = 1.0 - exp(-d * skin * uSigma * dt);
               C += col * a * T;
               T *= 1.0 - a;
               if (ts < 0.0 || T > 0.85) ts = t;
@@ -3905,6 +4291,10 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
             gl_FragDepthEXT = log2(1.0 + max(wd, 0.0)) * logDepthBufFC * 0.5;
           #endif
           vec3 c = C / max(A, 1e-4);
+          if (uPuff > 0.5) { // тонкие края просвечивают: тёплый дымчатый свет, сильнее в сторону Солнца (silver lining)
+            float fwd = pow(max(dot(rd, L), 0.0), 3.0);
+            c = mix(c, vec3(0.95, 0.93, 0.90), (1.0 - smoothstep(0.25, 0.95, A)) * (0.2 + 0.6 * fwd) * dayK());
+          }
           c = mix(c, hazeAirColor(-uCamRel, L), vHaze * dayK());
           gl_FragColor = vec4(c, A * uFade * (1.0 - vHaze * (1.0 - dayK())));
         }`;
@@ -4042,10 +4432,21 @@ ${LOG_V}${air}${traj}
           #include <logdepthbuf_vertex>
         }`;
       const flashFrag = `${LOG_F}
-        uniform float uK, uHalo, uWarm, uFk, uJag, uRay; varying vec2 vQ;
+        uniform float uK, uHalo, uWarm, uFk, uJag, uRay, uSoftPop; varying vec2 vQ;
         void main() {
           #include <logdepthbuf_fragment>
           float r2 = dot(vQ, vQ);
+          if (uSoftPop > 0.5) { // обычная игра: мягкое тёплое свечение размером с клуб, без острых краёв и белого пятна
+            float g = atan(vQ.y, vQ.x);
+            float s = 0.90 + 0.08 * sin(g * 2.0 + uRay) + 0.06 * sin(g * 3.0 - uRay * 2.3);
+            float q2 = r2 / (s * s);
+            float core = exp(-q2 * 11.0);
+            float al = clamp((exp(-q2 * 4.2) * 0.62 + core * 0.3) * uK, 0.0, 0.85) * (1.0 - smoothstep(0.6, 1.0, r2));
+            if (al < 0.004) discard;
+            vec3 col = mix(mix(vec3(1.0, 0.95, 0.86), vec3(1.0, 0.70, 0.42), uHalo), vec3(1.0, 0.97, 0.91), core);
+            gl_FragColor = vec4(col * al * 1.08, al);
+            return;
+          }
           if (uJag > 0.5) { // Перехват «Купола»: та же вспышка, но не круг — контур вытянутый и неровный
             float g = atan(vQ.y, vQ.x);
             float s = 0.72 + 0.14 * sin(g * 2.0 + uRay) + 0.09 * sin(g * 3.0 - uRay * 2.3) + 0.05 * sin(g * 5.0 + uRay * 1.7);
@@ -4122,11 +4523,14 @@ ${LOG_V}${air}${traj}
           uSoft: { value: 0 },
           uWarm: { value: 0 },
           uJag: { value: 0 },
+          uPuff: { value: 0 },
+          uCoreSm: { value: 0 },
+          uDet: { value: 1 },
           uBlob: { value: Array.from({ length: 10 }, () => new THREE.Vector4()) },
           uSootB: { value: Array.from({ length: 4 }, () => new THREE.Vector4()) },
           uSigma: { value: 1 }, uErode: { value: 0 }, uEvo: { value: 0 }, uSeed: { value: 0 }, uSoot: { value: 0 }, uFade: { value: 0 }, uSteps: { value: 24 }
         };
-        const fu = { uSize: { value: 0.001 }, uK: { value: 0 }, uHalo: { value: 1 }, uWarm: { value: 0 }, uFk: { value: 0 }, uJag: { value: 0 }, uRay: { value: 0 } };
+        const fu = { uSize: { value: 0.001 }, uK: { value: 0 }, uHalo: { value: 1 }, uWarm: { value: 0 }, uFk: { value: 0 }, uJag: { value: 0 }, uRay: { value: 0 }, uSoftPop: { value: 0 } };
         const su = { uSize: { value: 0.001 }, uK: { value: 0 }, uW: { value: 0.022 }, uHazeSunDir: shared.uHazeSunDir };
         const cloud = new THREE.Mesh(ball, new THREE.ShaderMaterial({ uniforms: cu, vertexShader: cloudVert, fragmentShader: cloudFrag, ...base, blending: THREE.NormalBlending }));
         const sg = new THREE.InstancedBufferGeometry();
@@ -4150,7 +4554,7 @@ ${LOG_V}${air}${traj}
         }
         this.atmoGroup.add(group);
         // origin, dir, p — в том же виде, что у гало Типа C: их читает авто-отъезд камеры
-        this.atmoPool.push({ group, cloud, streaks, points, shock, flash, u, cu, fu, su, origin: new THREE.Vector3(), dir: new THREE.Vector3(0, 1, 0), age: 0, fresh: false, life: 1, q: {}, p: {} });
+        this.atmoPool.push({ retire: 0, group, cloud, streaks, points, shock, flash, u, cu, fu, su, origin: new THREE.Vector3(), dir: new THREE.Vector3(0, 1, 0), age: 0, fresh: false, life: 1, q: {}, p: {} });
       }
       this._atmoWarm = 3; // первые кадры собирают шейдеры заранее, а не в миг перехвата
     }
@@ -4189,6 +4593,99 @@ ${LOG_V}${air}${traj}
       return t;
     }
 
+    // Обычный симулятор: не трейлер и не сцена Power
+    _simFxOn() {
+      return !this.powerRunning && !this.trailerRunning && !(this.power4 && this.power4.active);
+    }
+
+    // Смотровая точка замедления, один раз при входе. Угол пользователя сохраняется (наклон тот же, курс тот же);
+    // курс доворачивается только если ракеты летят почти вдоль взгляда и не разошлись бы по сторонам кадра (< 50°).
+    // Дистанция — такая, чтобы обе ракеты оказались у краёв кадра, а точка встречи — в центре
+    _enterSlowMoView(mid, a, b) {
+      this.slowMoUserAim = false;
+      this.slowMoFromFollow = this.focusedThreatId !== null;
+      const midAltKm = (mid.y || 0) / window.KM_TO_UNITS;
+      const lineYaw = Math.atan2(b.x - a.x, b.z - a.z);
+      if (this.powerRunning || this.trailerRunning) {
+        // Сценарии «Power» и трейлер — прежний боковой ракурс
+        this.slowMoYaw = lineYaw + Math.PI * 0.5;
+        this.slowMoPitch = midAltKm > 25 ? -0.035 : -0.075;
+        this.slowMoDist = 0.024;
+        return;
+      }
+      // Один и тот же ракурс для всех перехватов: строго сбоку от линии сближения (боковой вектор = линия × вертикаль),
+      // чуть ниже точки встречи и со взглядом вверх. Ракеты входят с левого и правого краёв и сходятся в центре.
+      // Почти отвесное сближение боковой стороны не задаёт: тогда берём направление скоростей, иначе текущий взгляд
+      const C = SIM_SLOWMO_FX_CONFIG;
+      const cur = this.camState.yaw;
+      const dx = b.x - a.x, dy = b.y - a.y, dz = b.z - a.z;
+      const len = Math.hypot(dx, dy, dz) || 1e-6;
+      let line = lineYaw;
+      if (Math.hypot(dx, dz) < len * 0.15) {
+        const ic = this.interceptors.find((i) => i.alive && i.pos === a);
+        const v = ic && ic.velDir;
+        line = v && Math.hypot(v.x, v.z) > 0.15 ? Math.atan2(v.x, v.z) : cur + Math.PI * 0.5;
+      }
+      // из двух боковых сторон — та, что ближе к нынешнему взгляду: камера поворачивается меньше
+      let turn = (line + Math.PI * 0.5 - cur) % (Math.PI * 2);
+      if (turn > Math.PI) turn -= Math.PI * 2;
+      if (turn < -Math.PI) turn += Math.PI * 2;
+      if (Math.abs(turn) > Math.PI * 0.5) turn -= Math.sign(turn) * Math.PI;
+      this.slowMoYaw = cur + turn;
+      this.slowMoPitch = C.viewPitch;
+      // дистанция: в момент входа обе ракеты стоят у краёв кадра
+      const tanV = Math.tan((this.camera.fov * Math.PI) / 360);
+      const tanH = tanV * this.camera.aspect;
+      const rx = Math.cos(this.slowMoYaw), rz = -Math.sin(this.slowMoYaw);
+      const ha = Math.abs((a.x - mid.x) * rx + (a.z - mid.z) * rz);
+      const hb = Math.abs((b.x - mid.x) * rx + (b.z - mid.z) * rz);
+      const va = Math.abs(a.y - mid.y), vb = Math.abs(b.y - mid.y);
+      const need = Math.max(Math.max(ha, hb) / tanH, Math.max(va, vb) / tanV) * C.viewMargin;
+      this.slowMoDist = Math.max(C.viewDist[0], Math.min(C.viewDist[1], need));
+    }
+
+    // Плавный перелёт камеры от того, что сейчас на экране, к новому положению camState
+    _startCamBlend(sec) {
+      if (!this._simFxOn() || !this._camShownOk) return;
+      Object.assign(this._camBlend, this._camShown);
+      this._camBlendDur = sec;
+      this._camBlendT = 0;
+    }
+
+    _blendedCam(dt) {
+      const out = this._camShown;
+      const to = this.camState;
+      if (this._camBlendT < this._camBlendDur && this._simFxOn() && !this.dragMode) {
+        this._camBlendT += dt;
+        const k = Math.min(1, this._camBlendT / this._camBlendDur);
+        const q = k * k * k * (k * (k * 6 - 15) + 10);
+        const f = this._camBlend;
+        const d = f.distance * Math.pow(to.distance / f.distance, q);
+        // Точка взгляда переезжает вместе с изменением дистанции: вблизи объект не выскакивает из кадра
+        const span = to.distance - f.distance;
+        const w = Math.abs(span) > 0.05 * f.distance ? Math.min(1, Math.max(0, (d - f.distance) / span)) : q;
+        let dy = (to.yaw - f.yaw) % (Math.PI * 2);
+        if (dy > Math.PI) dy -= Math.PI * 2;
+        if (dy < -Math.PI) dy += Math.PI * 2;
+        out.yaw = f.yaw + dy * q;
+        out.pitch = f.pitch + (to.pitch - f.pitch) * q;
+        out.distance = d;
+        out.targetX = f.targetX + (to.targetX - f.targetX) * w;
+        out.targetY = f.targetY + (to.targetY - f.targetY) * w;
+        out.targetZ = f.targetZ + (to.targetZ - f.targetZ) * w;
+      } else {
+        this._camBlendT = this._camBlendDur;
+        out.yaw = to.yaw;
+        out.pitch = to.pitch;
+        out.distance = to.distance;
+        out.targetX = to.targetX;
+        out.targetY = to.targetY;
+        out.targetZ = to.targetZ;
+      }
+      this._camShownOk = true;
+      return out;
+    }
+
     // Какой эффект рисует перехват: класс ПВО для атмосферного или null — гало Типа C
     _atmoInterceptClass(sysId, altKm) {
       const cfg = ATMOSPHERIC_INTERCEPT_VFX_CONFIG;
@@ -4222,8 +4719,14 @@ ${LOG_V}${air}${traj}
     // Промах: перехватчик самоликвидируется — небольшой, но заметный клуб (меньше и короче, чем при попадании)
     _spawnMissBurst(pos, ic) {
       if (this.plumeAudio) this.plumeAudio.kill(ic, pos.x, pos.y, pos.z);
+      ic.burst = pos;
       const sys = ic.system.typeId || ic.system.id;
       const altKm = pos.y / window.KM_TO_UNITS;
+      if (this._useGameHalo(sys, altKm)) { // самоликвидация «Хец» на высоте — тот же стиль
+        this._spawnExoInterceptHalo(pos, ic.velDir || null, sys, ic, null);
+        if (this.soundEnabled && this._ensureRocketAudio()) this.interceptAudio.emit(pos.x, pos.y, pos.z, altKm, sys === 'arrow-3' ? 'arrow-3' : 'arrow-2', 0.55);
+        return;
+      }
       const cls = this._atmoInterceptClass(sys, altKm);
       if (!cls || !this.atmoPool) { this._spawnParticle(pos, new THREE.Vector3(), 0xffb703, 0.002, 0.012, 0.45, true, 0.85); return; }
       this._spawnAtmoIntercept(pos, cls, 'other', ic.velDir || null, null, ic);
@@ -4245,22 +4748,26 @@ ${LOG_V}${air}${traj}
       const cnt = (r) => Math.round(rnd(r));
       let e = this.atmoPool.pop();
       if (!e) {
-        // Пул исчерпан: самое поблёкшее событие (наибольшая доля прожитой жизни)
+        // Пул исчерпан (запас не успел растаять): самое поблёкшее событие
         let bi = 0;
+        const worn = (x) => x.retire + x.age / x.life;
         for (let i = 1; i < this.atmoActive.length; i++) {
-          if (this.atmoActive[i].age / this.atmoActive[i].life > this.atmoActive[bi].age / this.atmoActive[bi].life) bi = i;
+          if (worn(this.atmoActive[i]) > worn(this.atmoActive[bi])) bi = i;
         }
         e = this.atmoActive[bi];
+        // ещё виден — не стираем его ради нового: новый перехват обходится вспышкой
+        if (e.retire < 0.95 && e.age < 0.95 * e.life) { this._spawnParticle(pos, new THREE.Vector3(), 0xffb703, 0.002, 0.012, 0.45, true, 0.85); return; }
         this.atmoActive.splice(bi, 1);
       }
       const T = this._atmoTmp;
+      e.retire = 0;
       const q = e.q;
       const vary = P.vary || 0;
       const jit = vary ? 1 - vary + 2 * vary * Math.random() : 0.9 + 0.2 * Math.random();
       const agl = Math.max(0.03, (pos.y - this.getTerrainY(pos.x, pos.z)) / U);
       q.P = P;
       q.altKm = altKm;
-      e.jag = cls === 'iron-dome'; // перехват РСЗО «Куполом»: везде один вид (неровная вспышка, свет внутри клуба, без кольца ряби)
+      e.jag = true; // все перехваты в воздухе выглядят как в Power 5: неровная вспышка, свет внутри клуба, без кольца ряби
       q.r0 = Math.min(this._atmoAt(P.altKm, P.rStartKm, altKm) * jit, agl * 0.8);
       q.r1 = Math.max(q.r0, Math.min(this._atmoAt(P.altKm, P.rEndKm, altKm) * jit, agl)); // низко над землёй клуб не уходит под рельеф
       // В замедленном кинокадре камера стоит в 96 м: клуб раскрывается до rStartKm, чтобы её не накрыло сразу
@@ -4275,6 +4782,8 @@ ${LOG_V}${air}${traj}
       const imp = T.imp.set(0, 0, 0);
       if (impulse && impulse.lengthSq() > 1e-12) imp.copy(impulse).normalize();
       e.origin.copy(pos);
+      e.calm = cls === 'iron-dome' ? 1 : 0;
+      e.long = cls === 'davids-sling' ? 1 : 0;
       if (imp.lengthSq() > 0) e.dir.copy(imp);
       else e.dir.set(0, 1, 0);
       e.age = 0;
@@ -4320,6 +4829,9 @@ ${LOG_V}${air}${traj}
       const A = e.streaks.geometry.attributes;
       const Q = e.points.geometry.attributes;
       const nStreak = Math.min(cfg.maxStreaks - 2, cnt(P.streaks));
+      const FX = SIM_SLOWMO_FX_CONFIG;
+      const simFx = this._simFxOn();
+      const lenCap = simFx && this.savedCamBeforeSlowMo && altKm < EXO_INTERCEPT_HALO_CONFIG.minAltKm ? FX.streakMaxKm * U : Infinity;
       e.u.uSag.value = P.sag !== undefined ? P.sag : cfg.streak.sag;
       e.u.uWob.value = P.wobble !== undefined ? P.wobble : 1;
       e.u.uCone.value = P.cone || 0;
@@ -4339,14 +4851,14 @@ ${LOG_V}${air}${traj}
           dirRnd().multiplyScalar(0.55).add(T.v).addScaledVector(imp, cfg.streak.impulseBias).normalize();
           if (P.upScale !== undefined && d.y > 0) { d.y *= P.upScale; d.normalize(); }
           const k = Math.random();
-          const L = (P.streakKm[0] + (P.streakKm[1] - P.streakKm[0]) * k) * U * (P.upScale !== undefined ? 1 - 0.4 * Math.max(0, d.y) : 1);
+          const L = Math.min(lenCap * (0.6 + 0.4 * k), (P.streakKm[0] + (P.streakKm[1] - P.streakKm[0]) * k) * U * (P.upScale !== undefined ? 1 - 0.4 * Math.max(0, d.y) : 1));
           const fly = P.streakFlySec[0] + (P.streakFlySec[1] - P.streakFlySec[0]) * (0.6 * k + 0.4 * Math.random());
           const life = rnd(P.streakLifeSec);
           const sm = Math.max(0.8, life - fly); // дым каждой точки живёт sm, весь след — life
           const w = rnd(P.streakWidthKm) * U;
           A.iA.setXYZW(i, d.x, d.y, d.z, L);
           A.iB.setXYZW(i, fly, beta, w, Math.random());
-          A.iC.setXYZW(i, 0, sm, P.streakAlpha * (0.55 + 0.45 * Math.random()), 0);
+          A.iC.setXYZW(i, 0, sm, P.streakAlpha * (0.55 + 0.45 * Math.random()) * (simFx ? FX.streakAlphaMul : 1), 0);
           sMax = Math.max(sMax, fly + sm);
           Q.aA.setXYZW(np, d.x, d.y, d.z, L);
           Q.aB.setXYZW(np, fly, beta, w * 0.4, Math.random());
@@ -4364,7 +4876,7 @@ ${LOG_V}${air}${traj}
           if (ok) sMax = Math.max(sMax, life);
         } else A.iC.setXYZW(i, 0, 0, 0, 0);
       }
-      const nCold = Math.min(cnt(P.debris), cfg.maxPoints - np - tgt.sparks);
+      const nCold = simFx ? 0 : Math.min(cnt(P.debris), cfg.maxPoints - np - tgt.sparks); // тёмные «горошины» вокруг клуба убраны
       for (let i = 0; i < nCold; i++) {
         dirRnd().addScaledVector(imp, cfg.streak.impulseBias).normalize();
         Q.aA.setXYZW(np, d.x, d.y, d.z, rnd(P.debrisKm) * U);
@@ -4381,7 +4893,12 @@ ${LOG_V}${air}${traj}
       A.iA.needsUpdate = A.iB.needsUpdate = A.iC.needsUpdate = true;
       Q.aA.needsUpdate = Q.aB.needsUpdate = Q.aC.needsUpdate = true;
       q.streakEnd = sMax;
-      e.life = Math.max(q.life, sMax);
+      // Обычная игра: клуб живёт на ~12% дольше самого долгого дымного следа, который в него приходит
+      const tailSec = Math.max(ic && ic._solid ? ic._solid.life : 0, threat && threat._solid ? threat._solid.life : 0);
+      e.hold = Math.max(58, tailSec * 1.12);
+      e.tail = tailSec;
+      const game = this._simFxOn();
+      e.life = Math.max(game ? e.hold : q.life, sMax);
       e.group.visible = true;
       this.atmoActive.push(e);
 
@@ -4403,13 +4920,30 @@ ${LOG_V}${air}${traj}
         }
       }
       if (!(simDt > 0)) return;
+      const cfg = ATMOSPHERIC_INTERCEPT_VFX_CONFIG;
+      // Держим запас свободных мест: лишние старые клубы начинают таять заранее
+      const reserve = this.touchUi ? 10 : 40;
+      let free = this.atmoPool.length;
+      for (let i = 0; i < this.atmoActive.length; i++) if (this.atmoActive[i].retire > 0) free++;
+      while (free < reserve) {
+        let old = null;
+        for (let i = 0; i < this.atmoActive.length; i++) {
+          const e = this.atmoActive[i];
+          if (!(e.retire > 0) && (!old || e.age / e.life > old.age / old.life)) old = e;
+        }
+        if (!old) break;
+        old.retire = 1e-6;
+        free++;
+      }
       for (let i = this.atmoActive.length - 1; i >= 0; i--) {
         const e = this.atmoActive[i];
+        if (e.retire > 0) e.retire += simDt / cfg.retireSec;
         // Удар случился внутри этого кадра: на Time-Warp первый кадр показывает пик вспышки, а не перескакивает её
         e.age += e.fresh ? Math.min(simDt, ATMOSPHERIC_INTERCEPT_VFX_CONFIG.coreFlash.peakSec) : simDt;
         e.fresh = false;
-        if (e.age >= e.life) {
+        if (e.age >= e.life || e.retire >= 1) {
           e.group.visible = false;
+          e.retire = 0;
           this.atmoActive.splice(i, 1);
           this.atmoPool.push(e);
         }
@@ -4422,6 +4956,7 @@ ${LOG_V}${air}${traj}
         const e = this.atmoActive.pop();
         e.group.visible = false;
         e.age = 0;
+        e.retire = 0;
         this.atmoPool.push(e);
       }
     }
@@ -4441,6 +4976,7 @@ ${LOG_V}${air}${traj}
       const steps = cfg.steps[this.touchUi ? 1 : 0];
       const C = cfg.cloud;
       const F = cfg.coreFlash;
+      const simFx = this._simFxOn();
       for (let i = 0; i < this.atmoActive.length; i++) {
         const e = this.atmoActive[i];
         const q = e.q;
@@ -4450,37 +4986,78 @@ ${LOG_V}${air}${traj}
         // Радиус: мгновенный рывок взрыва до rb, затем медленное расширение до rEndKm
         const burst = q.rb * (C.startFrac + (1 - C.startFrac) * (1 - Math.exp(-t / C.burstTauSec)));
         const rKm = burst + (q.r1 - q.rb) * Math.pow(x, 0.7);
-        const R = rKm * U;
+        // Обычная игра: первые 2 с клуб компактный, затем за полминуты расползается втрое-вчетверо и растворяется
+        const sim = !this.powerRunning;
+        const rKmF = sim ? Math.min(Math.max(rKm, burst * (1 + 2.2 * ss(2, 26, t))), burst * 3.8) : rKm;
+        const game = sim && !this.trailerRunning && !(this.power4 && this.power4.active);
+        // Обычная игра: взрывное раскрытие за 0,2 с (1-(1-t)^4, дым тормозит о воздух), потом медленное расплывание (gameGrow)
+        const pop4 = 1 - Math.pow(1 - Math.min(1, t / 0.2), 4);
+        let R = game ? 0.8 * q.rb * (0.15 + 0.85 * pop4) * (1 + C.gameGrow * (1 - Math.exp(-Math.max(0, t - 0.2) / C.gameGrowSec))) * U : rKmF * U;
         // Тот же ветер, что у дыма следов (solid-plume.js), и лёгкий подъём тёплого клуба
         const W = window.SMOKE_WIND_CONFIG;
         const wind = ((W.baseMs + Math.min(q.altKm, 14) * W.perKmMs) / 1000) * U * (t - W.rampSec * (1 - Math.exp(-t / W.rampSec)));
-        e.group.position.set(e.origin.x + wind, e.origin.y + 0.012 * U * (1 - Math.exp(-t / 6)), e.origin.z + wind * 0.25);
+        const rise = 0.012 * U * (1 - Math.exp(-t / 6));
+        if (this.powerRunning || !this.solidPlume) e.group.position.set(e.origin.x + wind, e.origin.y + rise, e.origin.z + wind * 0.25);
+        else { // обычная игра: тот же снос ветром, что у конца следа
+          const d = this.solidPlume.driftAt(e.origin.x, e.origin.y, e.origin.z, t, e.calm, e.long, e.group.position);
+          d.x += e.origin.x; d.y += e.origin.y + rise; d.z += e.origin.z;
+        }
         e.u.uAge.value = t;
         e.u.uCloudR.value = R;
         const rel = e.u.uCamRel.value.copy(cam.position).sub(e.group.position);
         const dist = Math.max(1e-6, rel.length());
+        const slowFx = simFx && q.altKm < EXO_INTERCEPT_HALO_CONFIG.minAltKm && (this.savedCamBeforeSlowMo || this._camBlendT < this._camBlendDur);
+        if (slowFx) {
+          R = Math.min(R, dist * SIM_SLOWMO_FX_CONFIG.cloudRadiusPerDist);
+          e.u.uCloudR.value = R;
+        }
 
         const cu = e.cu;
-        e.cloud.visible = x < 1;
-        e.cloud.scale.setScalar(R);
+        e.cloud.visible = game ? t < e.hold : x < 1 && !(sim && t >= 60);
+        // Растяжение по ветру сдвига (по осям мира, чтобы не сбить освещение клуба)
+        let stx = 1, stz = 1;
+        if (sim) {
+          const wx = e.group.position.x - e.origin.x, wz = e.group.position.z - e.origin.z;
+          const wl = Math.hypot(wx, wz);
+          if (wl > 1e-6) { const k = (game ? C.gameShear : 0.45) * ss(3, 25, t); stx += k * Math.abs(wx) / wl; stz += k * Math.abs(wz) / wl; }
+        }
+        e.cloud.scale.set(R * stx, R, R * stz);
         // Камера внутри клуба — рисуем дальнюю стенку сферы, снаружи — ближнюю
         e.cloud.material.side = dist < R * 1.1 ? THREE.BackSide : THREE.FrontSide;
         cu.uCam.value.copy(rel).divideScalar(R);
+        cu.uCam.value.x /= stx;
+        cu.uCam.value.z /= stz;
         cu.uCamRel.value.copy(rel);
-        const thin = Math.pow(q.rb / Math.max(q.rb, rKm), 0.9); // дым разрежается с расширением
+        const thin = Math.pow(q.rb / Math.max(q.rb, rKmF), 0.9); // дым разрежается с расширением
         cu.uSigma.value = C.sigma * q.dens * thin * (q.soft ? 1 - 0.6 * ss(0.03, 0.8, x) : 1); // мягкий клуб, расходясь, начинает просвечивать
         cu.uSoft.value = q.soft * (0.05 + 0.3 * ss(0, 0.5, x));
-        cu.uErode.value = 0.75 * x * x + 0.25 * x;
+        cu.uErode.value = 0.75 * x * x + 0.25 * x + (sim ? 0.3 * ss(3, 30, t) : 0);
+        if (sim) cu.uSoft.value = Math.max(cu.uSoft.value, 0.35 * ss(2, 25, t));
+        cu.uPuff.value = game ? 1 : 0;
+        cu.uCoreSm.value = 1 - ss(3, 10, t);
+        cu.uDet.value = ss(12, 110, (R / dist) * px); // на маленьком клубе мелкие «кочаны» превращались в крупу
+        if (game) { // первые ~7 с плотный, дальше края рыхлеют
+          const aged = ss(7, Math.max(30, 0.75 * e.hold), t); // рыхлеет в темпе своего следа
+          // плотный клуб — только в плотном воздухе; выше (плотность из таблицы падает) дым жидкий и рыхлый
+          const thick = ss(0.3, 0.85, q.dens);
+          const loose = Math.max(cu.uSigma.value, C.sigma * Math.max(0.6, q.dens) * (1.5 - 0.6 * aged)); // наверху клуб жидкий, но виден
+          cu.uSigma.value = loose + (C.sigma * Math.max(1, q.dens) * (2.4 - 1.5 * aged) - loose) * thick;
+          cu.uSoft.value = 0.18 * aged + 0.3 * (1 - thick);
+          cu.uErode.value = 0.1 * Math.min(1, t / e.hold) + 0.45 * aged + 0.15 * (1 - thick);
+        }
         cu.uEvo.value = 0.05 * (1 - Math.exp(-t / 1.5)) + t * 0.006;
         cu.uSoot.value = q.soot * Math.exp(-t / C.sootLifeSec);
         const ff = P.fadeFrom || C.fadeFrom;
         const f = Math.max(0, (x - ff) / (1 - ff));
         const slow = this.power4 && this.power4.active && this.power4.slowScale ? this.power4.slowScale() : 1; // замедление внутри сцены
         const born = P.bornSec && e.jag ? P.bornSec * slow : P.bornSec; // в замедлении клуб появляется без паузы
-        cu.uFade.value = (born ? ss(born * 0.5, born * 2, t) : ss(0, 0.02, t + 0.006)) * Math.pow(1 - f * f, 1.5) * (0.55 + 0.45 * Math.min(1, q.dens * 1.6));
-        cu.uSteps.value = Math.max(q.soft ? 26 : 10, Math.min(steps, (R / dist) * px * 0.5));
+        cu.uFade.value = (born ? ss(born * 0.5, born * 2, t) : ss(0, 0.02, t + 0.006)) * Math.pow(1 - f * f, 1.5) * (0.55 + 0.45 * Math.min(1, q.dens * 1.6)) * (sim ? (1 - 0.45 * ss(6, 35, t)) * (1 - ss(30, 60, t)) : 1);
+        if (game) cu.uFade.value = (born ? ss(born * 0.5, born * 2, t) : ss(0, 0.02, t + 0.006)) * (0.75 + 0.22 * ss(0.3, 0.85, q.dens)) * (1 - 0.3 * ss(10, 0.6 * e.hold, t)) * (1 - ss(0.82 * e.hold, e.hold, t));
+        if (e.retire > 0) cu.uFade.value *= 1 - Math.min(1, e.retire) * Math.min(1, e.retire) * (3 - 2 * Math.min(1, e.retire));
+        cu.uSteps.value = Math.max(q.soft || game ? 30 : 10, Math.min(game ? 70 : steps, (R / dist) * px * 0.5));
         const glow = Math.exp(-t / (P.glowSec || C.glowSec)) * (0.75 + 1.05 * dark) + 0.05 * Math.exp(-t / 0.5);
-        cu.uWarm.value = P.warm ? P.warm * (1 - ss(0.08, 0.35, t)) * (e.jag ? 0.4 : 1) : 0;
+        const warm = P.warm || 0.8; // тёплый цвет вспышки «Купола» у всех комплексов
+        cu.uWarm.value = warm * (1 - ss(0.08, 0.35, t)) * (e.jag ? 0.4 : 1);
         cu.uGlow.value = e.u.uGlow.value = e.jag ? glow * 0.7 : glow;
         cu.uJag.value = e.jag ? 1 : 0;
 
@@ -4503,9 +5080,22 @@ ${LOG_V}${air}${traj}
         const fs = P.flashKm * U * (0.7 + 0.3 * fk) * (1 + 0.12 * dark);
         const H = this.renderer.domElement.height;
         e.fu.uSize.value = P.flashPx ? Math.min(Math.max(fs, (P.flashPx[0] * (1 - 0.75 * away) * H * dist) / px), (P.flashPx[1] * H * dist) / px) : Math.max(fs, (F.minPx * (1 - 0.5 * away) * dist) / px);
-        if (e.jag) e.fu.uSize.value *= 2.6; // неровный контур в среднем уже круга, и крупный клуб не должен его терять
-        e.fu.uWarm.value = P.warm || 0;
+        if (e.jag) e.fu.uSize.value *= P.warm ? 2.6 : 1.4; // неровный контур в среднем уже круга; у крупных перехватов вспышка и так большая
+        if (slowFx) e.fu.uSize.value = Math.min(e.fu.uSize.value, dist * SIM_SLOWMO_FX_CONFIG.flashSizePerDist);
+        e.fu.uWarm.value = warm;
         e.fu.uFk.value = fk;
+        e.fu.uSoftPop.value = game ? 1 : 0;
+        if (game) { // вспышка: пик сразу, за 0,1 с погасла; дальше от камеры меньше и слабее, с 40 км не видна
+          const att = 1 - ss(5, 40, dist / U);
+          const pop = t < 0.018 ? 1 : Math.pow(Math.max(0, 1 - (t - 0.018) / 0.082), 3);
+          e.flash.visible = t < 0.1 && att > 0.01;
+          e.fu.uRay.value = (q.rb * 977 + e.origin.x * 53) % 6.283;
+          e.fu.uK.value = pop * att;
+          e.fu.uHalo.value = 1 - day; // ночью теплее
+          e.fu.uSize.value = q.rb * U * 0.9 * (0.5 + 0.5 * att);
+          cu.uGlow.value = e.u.uGlow.value = 0.35 * att * Math.max(0, 1 - t / 0.12); // короткий отсвет внутри дыма
+          cu.uWarm.value = warm * att * (1 - ss(0.03, 0.14, t));
+        }
 
         // Рябь сжатия
         const sx = t / P.shockSec;
@@ -4518,18 +5108,20 @@ ${LOG_V}${air}${traj}
         e.points.visible = t < 9;
 
         // Низкий дым с высоты рисуется до слоя облаков, высокий при взгляде с земли — тоже: облака его закрывают
-        const under = (q.altKm < 6.5 && camKm > 8) || (q.altKm > 7.5 && camKm < 2.2);
+        const under = ((q.altKm < 6.5 && camKm > 8) || (q.altKm > 7.5 && camKm < 2.2)) && (!game || (this.showClouds && !e.tail)); // клуб со следом рисуется после следа
         // След ближе к камере, чем перехват: клуб рисуется до следов, и ближний дым его закрывает.
         // Клуб при этом пишет глубину, поэтому следы ЗА ним поверх не ложатся. Проверка раз в несколько кадров
-        if (!((this._atmoTick = (this._atmoTick || 0) + 1) % 7) || e.age < 0.1) e.behind = !!(this.solidPlume && this.solidPlume.covers(e.group.position, R));
-        const behind = !under && e.behind;
+        // Только в фильмах: обычной игре ответ не нужен, а перебор всех отрезков следа на 100 целях стоил до 25 мс на кадр
+        if (!game && (!((this._atmoTick = (this._atmoTick || 0) + 1) % 7) || e.age < 0.1)) e.behind = !!(this.solidPlume && this.solidPlume.covers(e.group.position, R));
+        const behind = !game && !under && e.behind && !slowFx; // в обычной игре клуб всегда после следов: иначе кончик ложился поверх // в кинокадре дым лежит поверх следа: ракета входит в клуб мягко
         const ro = under ? 13.92 : behind ? 22.8 : cfg.renderOrder;
         // Модели ракет — группы с порядком 20: клуб рисуется после них и закрывает их дымом.
         // Под слоем облаков он рисуется раньше моделей, поэтому там пишет глубину, пока плотный (вспышке в центре глубина не мешает)
         e.group.renderOrder = under || behind ? 0 : 20.5;
-        e.cloud.material.depthWrite = (under || behind) && t > P.flashSec && cu.uFade.value > 0.35;
+        // Клуб обычной игры глубину не пишет: даже его прозрачная кайма вырезала из следов куски
+        e.cloud.material.depthWrite = !game && (under || behind) && t > P.flashSec && cu.uFade.value > 0.35;
         e.cloud.renderOrder = ro;
-        e.streaks.renderOrder = ro + 0.01;
+        e.streaks.renderOrder = game ? ro - 0.01 : ro + 0.01; // в игре «усы» под клубом, иначе чертят по нему
         e.points.renderOrder = ro + 0.02;
         e.shock.renderOrder = ro + 0.03;
         e.flash.renderOrder = ro + 0.04;
@@ -4969,10 +5561,32 @@ ${LOG_V}${air}${traj}
       threat.line.material.opacity = op;
     }
 
-    _spawnParticle(pos, vel, colorHex, startScale, endScale, life, additive = true, startOpacity = 0.9) {
+    // Рваный клуб дыма для столбов от удара о землю (картинка строится один раз)
+    _smokeTex() {
+      if (this._smokeMap) return this._smokeMap;
+      const S = 128, c = document.createElement('canvas');
+      c.width = c.height = S;
+      const g = c.getContext('2d');
+      let seed = 977;
+      const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+      for (let i = 0; i < 90; i++) {
+        const a = rnd() * Math.PI * 2, d = Math.sqrt(rnd()) * S * 0.34, r = S * (0.05 + 0.11 * rnd()) * (1 - d / S);
+        const x = S / 2 + Math.cos(a) * d, y = S / 2 + Math.sin(a) * d, light = 150 + Math.round(105 * Math.min(1, Math.max(0, 0.5 - (y - S / 2) / S + 0.4 * (rnd() - 0.5))));
+        const k = g.createRadialGradient(x, y, 0, x, y, r);
+        k.addColorStop(0, `rgba(${light},${light},${light},0.75)`);
+        k.addColorStop(0.65, `rgba(${light},${light},${light},0.45)`);
+        k.addColorStop(1, `rgba(${light},${light},${light},0)`);
+        g.fillStyle = k;
+        g.fillRect(x - r, y - r, r * 2, r * 2);
+      }
+      return (this._smokeMap = new THREE.CanvasTexture(c));
+    }
+
+    _spawnParticle(pos, vel, colorHex, startScale, endScale, life, additive = true, startOpacity = 0.9, map = null) {
       const mat = new THREE.SpriteMaterial({
-        map: this.glowTex,
+        map: map || this.glowTex,
         color: colorHex,
+        rotation: map ? Math.random() * 6.283 : 0,
         transparent: true,
         opacity: startOpacity,
         blending: additive ? THREE.AdditiveBlending : THREE.NormalBlending,
@@ -5064,17 +5678,53 @@ ${LOG_V}${air}${traj}
         if (threat) this.plumeAudio.kill(threat, pos.x, pos.y, pos.z);
         if (ic) this.plumeAudio.kill(ic, pos.x, pos.y, pos.z);
       }
+      // «Град» в обычной игре: свой эффект у самой земли и свой звук
+      if (isMiss && modelType === 'rocket' && this._simFxOn() && this.groundImpact) {
+        const gy = (this.showTerrain3D ? this.getTerrainY(pos.x, pos.z) : 0) + 0.0017; // плитки карты лежат на 6–7 м выше рельефа
+        if (this.soundEnabled && this._ensureRocketAudio()) this.groundImpact.prepare(this.audioCtx);
+        const distM = (this.camera.position.distanceTo(pos) / window.KM_TO_UNITS) * 1000;
+        const step = 0.0022; // ~9 м: уклон земли под следом гари
+        const h = (x, z) => (this.showTerrain3D ? this.getTerrainY(x, z) : 0);
+        this.groundImpact.spawn(pos.x, gy, pos.z, distM,
+          threat ? threat.target.x - threat.origin.x : 0, threat ? threat.target.z - threat.origin.z : 0,
+          (h(pos.x + step, pos.z) - h(pos.x - step, pos.z)) / (2 * step), (h(pos.x, pos.z + step) - h(pos.x, pos.z - step)) / (2 * step), this.camera);
+        if (this.gradExplosion) this.gradExplosion.spawn(pos.x, gy, pos.z,
+          threat ? threat.target.x - threat.origin.x : 0, threat ? threat.target.z - threat.origin.z : 0,
+          (h(pos.x + step, pos.z) - h(pos.x - step, pos.z)) / (2 * step), (h(pos.x, pos.z + step) - h(pos.x, pos.z - step)) / (2 * step), h);
+        return;
+      }
       // удар о землю слышен, только когда звук долетит до камеры (как и перехват), а не в момент падения
       if (isMiss) {
-        if (this.soundEnabled) (this.pendingBooms || (this.pendingBooms = [])).push({ pos: pos.clone(), left: this.camera.position.distanceTo(pos) / window.KM_TO_UNITS / 0.34 });
+        const uavSound = modelType === 'uav' && this._simFxOn() && this.uavImpactAudio;
+        if (uavSound) {
+          if (!window.UAV_IMPACT_AUDIO_CONFIG.engineHold) this._uavEngineCut = Math.max(this._uavEngineCut, this._uavBuzz(this.camera.position.distanceTo(pos)));
+          if (this.soundEnabled) uavSound.emit(pos.x, pos.y, pos.z, (this.camera.position.distanceTo(pos) / window.KM_TO_UNITS) * 1000);
+        } else if ((modelType === 'ghadr' || modelType === 'ballistic') && this._simFxOn() && this.ballisticImpactAudio) {
+          if (this.soundEnabled) this.ballisticImpactAudio.emit(pos.x, pos.y, pos.z, (this.camera.position.distanceTo(pos) / window.KM_TO_UNITS) * 1000);
+        } else if (modelType === 'cruise' && this._simFxOn() && this.cruiseImpactAudio) {
+          if (this.soundEnabled) this.cruiseImpactAudio.emit(pos.x, pos.y, pos.z, (this.camera.position.distanceTo(pos) / window.KM_TO_UNITS) * 1000);
+        } else if (this.soundEnabled) (this.pendingBooms || (this.pendingBooms = [])).push({ pos: pos.clone(), age: 0 });
+        // БПЛА и крылатая ракета в обычной игре: объёмный взрыв вместо общей вспышки
+        const blast = modelType === 'uav' ? this.uavExplosion : modelType === 'cruise' ? this.cruiseExplosion : modelType === 'ghadr' ? this.ghadrExplosion : modelType === 'ballistic' ? this.ballisticExplosion : null;
+        if (blast && this._simFxOn()) {
+          const h = (x, z) => (this.showTerrain3D ? this.getTerrainY(x, z) : 0), step = 0.0022;
+          blast.spawn(pos.x, h(pos.x, pos.z) + 0.0017, pos.z,
+            threat ? threat.target.x - threat.origin.x : 0, threat ? threat.target.z - threat.origin.z : 0,
+            (h(pos.x + step, pos.z) - h(pos.x - step, pos.z)) / (2 * step), (h(pos.x, pos.z + step) - h(pos.x, pos.z - step)) / (2 * step), h);
+          return;
+        }
       }
       else if (this.soundEnabled && this._ensureRocketAudio()) {
         const sys = ic && ic.system ? ic.system.typeId || ic.system.id : '';
         const cls = sys === 'davids-sling' || sys === 'arrow-2' || sys === 'arrow-3' ? sys : 'iron-dome';
-        this.interceptAudio.emit(pos.x, pos.y, pos.z, pos.y / window.KM_TO_UNITS, cls, this.trailerRunning ? 0.38 : 1);
+        // крупная цель взрывается мощнее
+        const big = this.powerRunning || !threat ? 1 : threat.modelType === 'ballistic' || threat.modelType === 'ghadr' ? 2.5 : threat.modelType === 'cruise' ? 1.4 : 1;
+        this.interceptAudio.emit(pos.x, pos.y, pos.z, pos.y / window.KM_TO_UNITS, cls, this.trailerRunning ? 0.38 : big);
       }
       // Перехват рисует ровно один эффект: атмосферный (ниже exoAltKm) или гало Типа C. Дальше — Тип C и удары о землю
-      if (!isMiss) {
+      const sysId = ic && ic.system ? ic.system.typeId || ic.system.id : '';
+      const gameHalo = !isMiss && this._useGameHalo(sysId, pos.y / window.KM_TO_UNITS);
+      if (!isMiss && !gameHalo) {
         const cls = this._atmoInterceptClass(ic ? ic.system.typeId || ic.system.id : '', pos.y / window.KM_TO_UNITS);
         if (cls) {
           this._spawnAtmoIntercept(pos, cls, modelType, impulse, threat, ic);
@@ -5086,7 +5736,7 @@ ${LOG_V}${air}${traj}
       const altKm = pos.y / window.KM_TO_UNITS;
       const fx = Math.min(1, Math.max(0, (altKm - exo.oldFxFadeKm[0]) / (exo.oldFxFadeKm[1] - exo.oldFxFadeKm[0])));
       const keep = 1 - fx * fx * (3 - 2 * fx); // 1 ниже 28 км — эффект как раньше
-      if (!isMiss) this._spawnExoInterceptHalo(pos, impulse, ic && ic.system ? ic.system.typeId || ic.system.id : '');
+      if (!isMiss) this._spawnExoInterceptHalo(pos, impulse, sysId, ic, threat);
       const camDist = this.camera ? this.camera.position.distanceTo(pos) : 10;
       const caliber =
         modelType === 'ballistic' || modelType === 'ghadr'
@@ -5096,16 +5746,32 @@ ${LOG_V}${air}${traj}
             : 0.78;
       // Вблизи (смотровая точка / слежение) — компактный реальный масштаб (~0.018..0.04),
       // при удалении в космос — плавно сохраняет видимость вспышки!
-      const distScale = Math.min(1.6, 0.018 + Math.max(0, camDist - 0.06) * 0.012);
+      const inGame = this._simFxOn();
+      const distScale = Math.min(inGame ? 0.3 : 1.6, 0.018 + Math.max(0, camDist - 0.06) * 0.012);
       const s = distScale * caliber * (isMiss ? 0.85 : 1.0);
       const spreadVel = Math.max(0.012, s * 0.55);
 
       // У «Хец-3» вспышку рисует само гало (coreFlash): старый спрайт-вспышка не дублирует его
       const vacHit = !isMiss && keep < 0.02 && ic && ic.system && (ic.system.typeId || ic.system.id) === 'arrow-3';
-      if (!vacHit) this._spawnParticle(pos, new THREE.Vector3(), 0xffffff, 0.06 * s, 0.36 * s, 0.3, true, 1.0);
+      const farK = Math.min(1, Math.max(0, (camDist / window.KM_TO_UNITS - 40) / 260));
+      const flashA = inGame && !isMiss ? 1 - farK * farK * (3 - 2 * farK) : 1;
+      if (!vacHit && !gameHalo && flashA > 0.02) this._spawnParticle(pos, new THREE.Vector3(), 0xffffff, 0.06 * s, 0.36 * s, inGame && !isMiss ? 0.1 : 0.3, true, flashA);
       if (!isMiss || keep < 0.02) return; // экзоатмосфера: только белая вспышка и гало перехвата, без старого дыма под ним
-      this._spawnParticle(pos, new THREE.Vector3(), isMiss ? 0xff4444 : 0xff9f1c, 0.1 * s, 0.68 * s, 0.55, true, 0.9 * keep);
-      this._spawnParticle(pos, new THREE.Vector3(), colorHex, 0.08 * s, 0.85 * s, 0.7, true, 0.6 * keep);
+      // Обычная игра: огонь удара о землю — оранжевый, а не цвета значка угрозы
+      const fire = inGame ? 0xffb257 : colorHex;
+      this._spawnParticle(pos, new THREE.Vector3(), isMiss && !inGame ? 0xff4444 : 0xff9f1c, 0.1 * s, 0.68 * s, 0.55, true, 0.9 * keep);
+      this._spawnParticle(pos, new THREE.Vector3(), fire, 0.08 * s, 0.85 * s, 0.7, true, 0.6 * keep);
+      if (inGame && isMiss) { // столб дыма и пыли высотой 200–400 м, висит около полуминуты и тает
+        const big = modelType === 'ballistic' || modelType === 'ghadr' ? 2 : modelType === 'cruise' ? 1.4 : 1;
+        const puffMap = this._smokeTex();
+        for (let i = 0; i < 26; i++) {
+          const up = (i % 13) / 12; // два слоя, чтобы столб был плотным
+          const side = 0.04 + 0.16 * up; // кверху столб расползается
+          const vel = new THREE.Vector3((Math.random() - 0.5) * side * big, (0.02 + 0.22 * up) * big, (Math.random() - 0.5) * side * big);
+          this._spawnParticle(pos, vel, up < 0.45 ? 0x45423f : 0x8d8883, 0.018 * big, (0.05 + 0.045 * up + 0.02 * Math.random()) * big,
+            20 + 14 * up + 6 * Math.random(), false, 0.95, puffMap);
+        }
+      }
 
       for (let i = 0; i < Math.round(12 * keep); i++) {
         const vel = new THREE.Vector3(
@@ -5113,7 +5779,7 @@ ${LOG_V}${air}${traj}
           (Math.random() - 0.5) * spreadVel,
           (Math.random() - 0.5) * spreadVel
         );
-        this._spawnParticle(pos, vel, i % 2 === 0 ? 0xffd166 : colorHex, 0.03 * s, 0.11 * s, 0.55 + Math.random() * 0.4, true, 0.85);
+        this._spawnParticle(pos, vel, i % 2 === 0 ? 0xffd166 : fire, 0.03 * s, 0.11 * s, 0.55 + Math.random() * 0.4, true, 0.85);
       }
       for (let i = 0; i < 6; i++) {
         const vel = new THREE.Vector3(
@@ -5135,7 +5801,7 @@ ${LOG_V}${air}${traj}
         depthWrite: false,
         depthTest: false
       });
-      setupTileShader(oceanMat, null, 0, null);
+      setupTileShader(oceanMat, null, 0, null, true);
       const ocean = new THREE.Mesh(oceanGeo, oceanMat);
       ocean.position.y = 0;
       ocean.renderOrder = -9.55; // после лимба, до неба и тайлов
@@ -5207,6 +5873,15 @@ ${LOG_V}${air}${traj}
         depthWrite: true,
         depthTest: true
       });
+      // Огромные треугольники у горизонта отсекаются плоскостью камеры с погрешностью и писали в буфер «нулевую» глубину
+      // по одной строке пикселей: дым за ней не рисовался, и его резала светлая линия. Настоящий рельеф маски ближе 40 м не бывает
+      mat.onBeforeCompile = (sh) => {
+        sh.uniforms.uHazeAgl = HAZE_UNIFORMS.uHazeAgl;
+        sh.fragmentShader = 'uniform float uHazeAgl;\n' + sh.fragmentShader;
+        sh.fragmentShader = sh.fragmentShader.replace('#include <logdepthbuf_fragment>',
+          'if (1.0 / gl_FragCoord.w < max(0.01, 0.15 * uHazeAgl)) discard;\n#include <logdepthbuf_fragment>');
+      };
+      mat.customProgramCacheKey = () => 'terrainDepthNearCut';
       this.terrainDepthMesh = new THREE.Mesh(geo, mat);
       this.terrainDepthMesh.position.set(cx, 0, cz);
       this.terrainDepthMesh.renderOrder = -6.5;
@@ -5444,7 +6119,7 @@ ${LOG_V}${air}${traj}
       if (!transparent) {
         const pullRank = !is3DRelief ? 0 : isDetailLayer ? 0 : isPinnedLayer ? -1 : isDynamicLayer ? -2 : -3;
         const seaMode = !url.includes('eox') ? null : z >= 11 ? 'cut' : 'tint';
-        setupTileShader(mat, seaMode, pullRank, seaMode ? { z, x: tx, y: ty } : null);
+        setupTileShader(mat, seaMode, pullRank, seaMode ? { z, x: tx, y: ty } : null, !use3D);
       }
 
       const mesh = new THREE.Mesh(is3DRelief ? new THREE.BufferGeometry() : buildGeo(), mat);
@@ -7261,30 +7936,32 @@ ${LOG_V}${air}${traj}
     _createBatteryMarker(sys) {
       const lp = sys.launcherPos || new THREE.Vector3(sys.centerXZ.x, 0, sys.centerXZ.z);
       const group = new THREE.Group();
-      group.position.set(lp.x, 0.12, lp.z);
+      group.position.set(lp.x, Math.max(0, lp.y - 0.004), lp.z);
 
       const ptGeo = new THREE.BufferGeometry();
       ptGeo.setAttribute('position', new THREE.Float32BufferAttribute([0, 0, 0], 3));
-      const outerMat = new THREE.PointsMaterial({
+      const outerMat = new THREE.PointsMaterial({ map: dotMap(), alphaTest: 0.35, transparent: true,
         color: sys.colorHex,
         size: 11,
         sizeAttenuation: false,
         transparent: true,
         opacity: 0.95,
-        depthWrite: false
+        depthWrite: false,
+        depthTest: false
       });
       const outerPt = new THREE.Points(ptGeo, outerMat);
       outerPt.renderOrder = 25;
 
       const coreGeo = new THREE.BufferGeometry();
       coreGeo.setAttribute('position', new THREE.Float32BufferAttribute([0, 0, 0], 3));
-      const coreMat = new THREE.PointsMaterial({
+      const coreMat = new THREE.PointsMaterial({ map: dotMap(), alphaTest: 0.35, transparent: true,
         color: 0xffffff,
         size: 4.5,
         sizeAttenuation: false,
         transparent: true,
         opacity: 0.95,
-        depthWrite: false
+        depthWrite: false,
+        depthTest: false
       });
       const corePt = new THREE.Points(coreGeo, coreMat);
       corePt.renderOrder = 26;
@@ -7502,7 +8179,7 @@ ${LOG_V}${air}${traj}
           const p1 = launcher.podGroup.localToWorld(new THREE.Vector3(0, 0, 1));
           launcher.launchDir = p1.sub(p0).normalize();
         } else if (launcher.kind === 'ballisticSpace' || launcher.kind === 'ballisticMid') {
-          launcher.launchPos = launcher.rig.localToWorld(new THREE.Vector3(0, 2.45, -4.45));
+          launcher.launchPos = launcher.rig.localToWorld(new THREE.Vector3(0, window.Shahab3Model.launchY, -4.45));
           launcher.basePadPos = launcher.rig.localToWorld(new THREE.Vector3(0, 0, -4.45));
         } else if (launcher.launchLocal) {
           launcher.launchPos = launcher.rig.localToWorld(launcher.launchLocal.clone());
@@ -7531,7 +8208,7 @@ ${LOG_V}${air}${traj}
         outerGeo.setAttribute('position', new THREE.Float32BufferAttribute([0, 0, 0], 3));
         const outerPt = new THREE.Points(
           outerGeo,
-          new THREE.PointsMaterial({
+          new THREE.PointsMaterial({ map: dotMap(), alphaTest: 0.35, transparent: true,
             color: 0xef4444,
             size: 10,
             sizeAttenuation: false,
@@ -7546,7 +8223,7 @@ ${LOG_V}${air}${traj}
         innerGeo.setAttribute('position', new THREE.Float32BufferAttribute([0, 0, 0], 3));
         const innerPt = new THREE.Points(
           innerGeo,
-          new THREE.PointsMaterial({
+          new THREE.PointsMaterial({ map: dotMap(), alphaTest: 0.35, transparent: true,
             color: colorHex,
             size: 5,
             sizeAttenuation: false,
@@ -8332,92 +9009,11 @@ ${LOG_V}${air}${traj}
         pad.renderOrder = 16;
         root.add(pad);
 
-        const tanMat = new THREE.MeshStandardMaterial({ color: 0xb0a178, roughness: 0.72, metalness: 0.16, transparent: true, opacity: 1 });
-        const darkTanMat = new THREE.MeshStandardMaterial({ color: 0x8a7d5a, roughness: 0.78, metalness: 0.16, transparent: true, opacity: 1 });
-        const chassisMat = new THREE.MeshStandardMaterial({ color: 0x1e242b, roughness: 0.82, metalness: 0.3, transparent: true, opacity: 1 });
-        const tireMat = new THREE.MeshStandardMaterial({ color: 0x15181d, roughness: 0.92, metalness: 0.08, transparent: true, opacity: 1 });
-        const glassMat = new THREE.MeshStandardMaterial({ color: 0x7fa3b8, roughness: 0.18, metalness: 0.6, transparent: true, opacity: 0.82 });
-
+        // Тягач, полуприцеп, стрела и пусковой стол — в shahab3-model.js
         const tel = new THREE.Group();
         tel.rotation.y = yawToTarget;
         tel.scale.setScalar(scale);
-
-        const wheelGeo = new THREE.CylinderGeometry(0.56, 0.56, 0.44, 18);
-        wheelGeo.rotateZ(Math.PI / 2);
-        const hubGeo = new THREE.CylinderGeometry(0.24, 0.24, 0.48, 12);
-        hubGeo.rotateZ(Math.PI / 2);
-
-        const addAxle = (az) => {
-          [-1.08, 1.08].forEach((ax) => {
-            const w = new THREE.Mesh(wheelGeo, tireMat);
-            w.position.set(ax, 0.56, az);
-            const h = new THREE.Mesh(hubGeo, darkTanMat);
-            h.position.set(ax, 0.56, az);
-            tel.add(w, h);
-          });
-        };
-
-        // 1. Седельный тягач (впереди, z = +4.2..+7.0)
-        const tractorFrame = new THREE.Mesh(new THREE.BoxGeometry(1.4, 0.3, 3.6), chassisMat);
-        tractorFrame.position.set(0, 0.72, 5.2);
-        const cab = new THREE.Mesh(new THREE.BoxGeometry(2.2, 1.55, 1.85), tanMat);
-        cab.position.set(0, 1.65, 6.05);
-        const ws = new THREE.Mesh(new THREE.BoxGeometry(1.92, 0.58, 0.06), glassMat);
-        ws.position.set(0, 1.92, 6.99);
-        const bumper = new THREE.Mesh(new THREE.BoxGeometry(2.35, 0.28, 0.25), chassisMat);
-        bumper.position.set(0, 0.78, 7.05);
-        // Запасное колесо за кабиной тягача (как на фото!)
-        const spare = new THREE.Mesh(wheelGeo, tireMat);
-        spare.rotation.y = Math.PI / 2;
-        spare.position.set(0.65, 1.48, 4.78);
-        tel.add(tractorFrame, cab, ws, bumper, spare);
-        [6.15, 4.35].forEach(addAxle);
-
-        // 2. Длинный 4-осный полуприцеп с приборными отсеками (как на фото Shahab-3 TEL!)
-        const trailerBody = new THREE.Mesh(new THREE.BoxGeometry(2.35, 1.32, 6.8), tanMat);
-        trailerBody.position.set(0, 1.62, 0.9);
-        const trailerFrame = new THREE.Mesh(new THREE.BoxGeometry(2.15, 0.32, 8.2), chassisMat);
-        trailerFrame.position.set(0, 0.84, 0.2);
-        tel.add(trailerBody, trailerFrame);
-
-        // Вертикальные рёбра-дверцы отсеков на бортах полуприцепа
-        for (let i = -2; i <= 3; i++) {
-          const rib = new THREE.Mesh(new THREE.BoxGeometry(2.4, 1.24, 0.06), darkTanMat);
-          rib.position.set(0, 1.62, i * 1.1 + 0.35);
-          tel.add(rib);
-        }
-
-        // 4 сближенные задние оси полуприцепа (точно по фото!)
-        [-0.2, -1.25, -2.3, -3.35].forEach(addAxle);
-
-        // Выдвижные гидравлические опоры (домкраты)
-        [2.5, -3.9].forEach((oz) => {
-          [-1.32, 1.32].forEach((ox) => {
-            const jack = new THREE.Mesh(new THREE.BoxGeometry(0.24, 1.2, 0.24), chassisMat);
-            jack.position.set(ox, 0.6, oz);
-            tel.add(jack);
-          });
-        });
-
-        // 3. Задний стартовый стол + высокая вертикальная стрела-ферма подъёма ракеты (z = -4.2)
-        const launchTable = new THREE.Mesh(new THREE.CylinderGeometry(1.15, 1.32, 0.55, 18), chassisMat);
-        launchTable.position.set(0, 0.35, -4.45);
-        tel.add(launchTable);
-
-        // Вертикальная подъёмная стрела-мачта с лестницей-фермой (стоит рядом с ракетой на z = -3.55)
-        const boomMain = new THREE.Mesh(new THREE.BoxGeometry(0.46, 7.6, 0.52), darkTanMat);
-        boomMain.position.set(0, 4.1, -3.42);
-        const boomRailL = new THREE.Mesh(new THREE.BoxGeometry(0.12, 7.8, 0.22), chassisMat);
-        boomRailL.position.set(-0.28, 4.15, -3.22);
-        const boomRailR = new THREE.Mesh(new THREE.BoxGeometry(0.12, 7.8, 0.22), chassisMat);
-        boomRailR.position.set(0.28, 4.15, -3.22);
-        // Верхний чёрный захват-хомут стрелы (как на фото у головной части Шахаб-3!)
-        const topClamp = new THREE.Mesh(new THREE.BoxGeometry(1.15, 0.55, 1.25), chassisMat);
-        topClamp.position.set(0, 6.55, -3.95);
-        // Средний захват
-        const midClamp = new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.35, 1.05), chassisMat);
-        midClamp.position.set(0, 2.85, -3.95);
-        tel.add(boomMain, boomRailL, boomRailR, topClamp, midClamp);
+        window.Shahab3Model.addLauncher(this, tel);
 
         tel.traverse((c) => {
           c.renderOrder = 18;
@@ -8426,7 +9022,7 @@ ${LOG_V}${air}${traj}
         this.scene.add(root);
 
         root.updateMatrixWorld(true);
-        const launchPos = tel.localToWorld(new THREE.Vector3(0, 2.45, -4.45));
+        const launchPos = tel.localToWorld(new THREE.Vector3(0, window.Shahab3Model.launchY, -4.45));
         const basePadPos = tel.localToWorld(new THREE.Vector3(0, 0, -4.45));
 
         const launcher = {
@@ -8633,7 +9229,7 @@ ${LOG_V}${air}${traj}
       ptGeo.setAttribute('position', new THREE.Float32BufferAttribute([0, 0, 0], 3));
       const outerPt = new THREE.Points(
         ptGeo,
-        new THREE.PointsMaterial({
+        new THREE.PointsMaterial({ map: dotMap(), alphaTest: 0.35, transparent: true,
           color: preset.colorHex,
           size: 10,
           sizeAttenuation: false,
@@ -8648,7 +9244,7 @@ ${LOG_V}${air}${traj}
       coreGeo.setAttribute('position', new THREE.Float32BufferAttribute([0, 0, 0], 3));
       const corePt = new THREE.Points(
         coreGeo,
-        new THREE.PointsMaterial({
+        new THREE.PointsMaterial({ map: dotMap(), alphaTest: 0.35, transparent: true,
           color: 0xffffff,
           size: 4,
           sizeAttenuation: false,
@@ -8808,6 +9404,8 @@ ${LOG_V}${air}${traj}
         this.slowMoHoldTimer = 0;
         this.slowMoFocusPos = null;
         this.savedCamBeforeSlowMo = null;
+        this.slowMoUserAim = this.slowMoFromFollow = false;
+        this.slowMoYaw = null;
       }
     }
 
@@ -8824,6 +9422,9 @@ ${LOG_V}${air}${traj}
         this.audioOut.gain.setTargetAtTime(this.soundEnabled ? 1 : 0, t, 0.02);
         if (this.soundEnabled) {
           if (this.interceptAudio) this.interceptAudio.clear(); // взрывы, случившиеся без звука, не догоняют
+          if (this.uavImpactAudio) this.uavImpactAudio.clear();
+          if (this.cruiseImpactAudio) this.cruiseImpactAudio.clear();
+          if (this.ballisticImpactAudio) this.ballisticImpactAudio.clear();
           this._wakeAudio();
         }
       }
@@ -9301,7 +9902,7 @@ ${LOG_V}${air}${traj}
           this.targetCam.yaw += dt * (this.stageSlowMoTimer > 0 ? 0.34 : 0.28);
           this.targetCam.pitch = 0.14;
         }
-        const activeIc = this.interceptors.find((i) => i.alive && i.threat === th);
+        const activeIc = this.interceptors.find((i) => i.alive && !(i.coast > 0) && i.threat === th);
         const sepReady = !isHeavyBallistic || !th || (th.stageSeparated && this.stageSlowMoTimer <= 0);
         if (activeIc && sepReady) {
           this._trailerIc = activeIc;
@@ -9438,8 +10039,88 @@ ${LOG_V}${air}${traj}
       pre.gain.value = 1 / range;
       const limit = ctx.createWaveShaper();
       limit.curve = curve;
-      out.connect(pre).connect(limit).connect(ctx.destination);
+      const mix = ctx.createGain(); // сюда играет атмосфера: в обход точки, по которой она себя приглушает
+      // мягкий лимитер: десятки близких ракет и взрывов складываются без хрипа
+      const comp = ctx.createDynamicsCompressor();
+      comp.threshold.value = -4; comp.knee.value = 6; comp.ratio.value = 12;
+      comp.attack.value = 0.003; comp.release.value = 0.2;
+      const trim = ctx.createGain();
+      trim.gain.value = 0.88; // снимает добавку громкости, которую компрессор браузера вносит сам
+      out.connect(mix).connect(comp).connect(trim).connect(pre).connect(limit).connect(ctx.destination);
+      out.mix = mix;
       return out;
+    }
+
+    // Живая громкость: пока звук взрыва играет, он тише с удалением камеры и громче с приближением. Возвращает вход,
+    // к которому подключается голос вместо dest. 'abs' — удар о землю: сначала свой компрессор (иначе громкая запись
+    // упирается в общий лимитер и удаления не слышно), потом громкость по расстоянию. 'rel' — относительно точки старта
+    _followSound(dest, pos, mode, curve, outK) {
+      const ctx = this.audioCtx;
+      if (!ctx || !dest || !pos || this.trailerRunning) return dest;
+      const input = mode === 'abs' ? ctx.createDynamicsCompressor() : curve ? ctx.createWaveShaper() : ctx.createGain();
+      const gain = ctx.createGain(), lp = ctx.createBiquadFilter();
+      lp.type = 'lowpass'; lp.Q.value = 0.5;
+      let tail = input;
+      if (mode === 'abs') { input.threshold.value = -4; input.knee.value = 6; input.ratio.value = 12; input.attack.value = 0.003; input.release.value = 0.2; }
+      else if (curve) { input.curve = curve; const k = ctx.createGain(); k.gain.value = outK; input.connect(k); tail = k; }
+      tail.connect(gain); gain.connect(lp); lp.connect(dest);
+      const v = { input, tail, gain, lp, x: pos.x, y: pos.y, z: pos.z, abs: mode === 'abs', d0: 0, until: ctx.currentTime + (mode === 'abs' ? 30 : 12) };
+      v.d0 = this._soundKm(v);
+      this._followGain(v, 0);
+      this._soundFollow.push(v);
+      return input;
+    }
+
+    _soundKm(v) {
+      const c = this.camera.position;
+      return Math.hypot(v.x - c.x, v.y - c.y, v.z - c.z) / window.KM_TO_UNITS;
+    }
+
+    _followGain(v, ease) {
+      const d = this._soundKm(v), law = (km) => Math.min(1, 1.1 / (0.5 + km)); // до 0,6 км — полная, 3 км — −10 дБ, 10 км — −20 дБ
+      const cut = (km) => 1 / (1 + Math.pow(km / 3, 1.3));
+      const g = v.abs ? law(d) : Math.min(1.8, law(d) / law(v.d0));
+      const hz = Math.max(300, 19000 * Math.min(1, v.abs ? cut(Math.max(0, d - 0.6)) : cut(d) / cut(v.d0)));
+      const now = this.audioCtx.currentTime;
+      if (ease) { v.gain.gain.setTargetAtTime(g, now, ease); v.lp.frequency.setTargetAtTime(hz, now, ease); }
+      else { v.gain.gain.value = g; v.lp.frequency.value = hz; }
+    }
+
+    _followSounds() {
+      const L = this._soundFollow;
+      if (!L.length || !this.audioCtx) return;
+      let n = 0;
+      for (let i = 0; i < L.length; i++) {
+        const v = L[i];
+        if (this.audioCtx.currentTime > v.until) { v.input.disconnect(); v.tail.disconnect(); v.lp.disconnect(); continue; }
+        this._followGain(v, 0.08);
+        L[n++] = v;
+      }
+      L.length = n;
+    }
+
+    // Прежний вызов проигрывает звук в живой узел вместо общего выхода
+    _playFollowed(play, obj, key, pos, mode, curve, outK) {
+      if (!this.audioCtx) return play();
+      const dest = obj[key];
+      obj[key] = this._followSound(dest, pos, mode, curve, outK);
+      try { return play(); } finally { obj[key] = dest; }
+    }
+
+    // перехват: то же самое, относительно громкости в миг прихода хлопка
+    _followIntercept() {
+      const air = this.interceptAudio;
+      if (air && !air._followed) { 
+        air._followed = true;
+        const arrive = air._arrive.bind(air);
+        air._arrive = (e, ...rest) => {
+          const comp = air.comp, sampleIn = air.sampleIn;
+          if (air.ctx !== this.audioCtx || e.cls === 'arrow-3') return arrive(e, ...rest);
+          air.comp = this._followSound(comp, e, 'rel');
+          if (sampleIn) air.sampleIn = this._followSound(air.bus, e, 'rel', sampleIn.curve, window.INTERCEPT_AUDIO_CONFIG.sampleOut);
+          try { return arrive(e, ...rest); } finally { air.comp = comp; air.sampleIn = sampleIn; }
+        };
+      }
     }
 
     _ensureRocketAudio() {
@@ -9449,6 +10130,10 @@ ${LOG_V}${air}${traj}
       if (!this.audioCtx) {
         this.audioCtx = new AudioCtx();
         this.audioOut = this._makeAudioOut(this.audioCtx);
+        if (this.groundImpact) this.groundImpact.prepare(this.audioCtx); // звук удара запекается заранее
+        if (this.uavImpactAudio) this.uavImpactAudio.attach(this.audioCtx, this.audioOut);
+        if (this.cruiseImpactAudio) this.cruiseImpactAudio.attach(this.audioCtx, this.audioOut);
+        if (this.ballisticImpactAudio) this.ballisticImpactAudio.attach(this.audioCtx, this.audioOut);
       }
       this._wakeAudio();
       if (this.rocketAudio) return this.rocketAudio;
@@ -9498,7 +10183,9 @@ ${LOG_V}${air}${traj}
       this.reentryAudio = new window.ReentrySound(ctx, this.audioOut);
       this.plumeAudio = new window.PlumeAudio(ctx, this.audioOut); // рёв двигателей с запаздыванием и Доплером
       this.interceptAudio = new window.InterceptAudio(ctx, this.audioOut);
+        this._followIntercept();
       this.interceptAudio.onStatus = (s) => this.onInterceptSoundStatus && this.onInterceptSoundStatus(s);
+      if (window.AmbientAudio) this.ambient = new window.AmbientAudio(ctx, this.audioOut.mix || this.audioOut, this.audioOut); // ветер и высота
 
       const masterGain = ctx.createGain();
       masterGain.gain.value = 0;
@@ -9829,12 +10516,18 @@ ${LOG_V}${air}${traj}
       if (!A) return;
       if (!this.soundEnabled || this.trailerRunning) { A.mute(); return; }
       A.begin(simDt);
+      A.film = !!this.powerRunning || !this._simFxOn(); // кино-сцены звучат по-прежнему
+      if (this.interceptAudio) this.interceptAudio.game = this._simFxOn();
       if (simDt > 0) {
         for (let i = 0; i < this.threats.length; i++) {
           const t = this.threats[i];
           const m = t.modelType;
           if (!t.alive || t.stageSeparated || t.noSmoke || !t.currentPos || (m !== 'ballistic' && m !== 'ghadr' && m !== 'rocket')) continue;
           const p = t.currentPos;
+          // «Град» на нисходящей ветви идёт без двигателя: синтезированный рёв с колебаниями не накладывается на запись взрыва
+          const falling = m === 'rocket' && p.y < t._sndY;
+          t._sndY = p.y;
+          if (falling && this._simFxOn()) { A.drop(t); continue; }
           const power = m === 'rocket' && t.elapsedSim >= 3.5 ? Math.max(0.2, 1 - (t.elapsedSim - 3.5) / 1.5) : 1;
           A.feed(t, p.x, p.y, p.z, m === 'rocket' ? 'rocket' : m === 'ghadr' ? 'ballisticMid' : 'ballisticSpace', power, t.id === this.focusedThreatId, this.camera.position, window.KM_TO_UNITS);
         }
@@ -9852,7 +10545,15 @@ ${LOG_V}${air}${traj}
       A.end(simDt, this.camera, window.KM_TO_UNITS, slow, this._airSoundFn);
     }
 
+    // Громкость мотора БПЛА на расстоянии d (единицы сцены)
+    _uavBuzz(d) {
+      return d < UAV_BUZZ_DIST ? Math.pow(1 - d / UAV_BUZZ_DIST, 2) * 0.24 : 0;
+    }
+
     _updateBallisticAudio() {
+      if (this.uavImpactAudio) this.uavImpactAudio.setPaused(this.timeScale === 0);
+      if (this.cruiseImpactAudio) this.cruiseImpactAudio.setPaused(this.timeScale === 0);
+      if (this.ballisticImpactAudio) this.ballisticImpactAudio.setPaused(this.timeScale === 0);
       if (!this.soundEnabled || this.timeScale === 0) {
         if (this.audioCtx) {
           if (this.rocketAudio) this.rocketAudio.masterGain.gain.setTargetAtTime(0, this.audioCtx.currentTime, 0.08);
@@ -9893,7 +10594,7 @@ ${LOG_V}${air}${traj}
       let bestCoast = 0; // 0 — горит двигатель, 1 — РСЗО летит по инерции (только свист воздуха)
 
       // 2. Характерное жужжание БПЛА Shahed-136 («мопед»)
-      const maxUavDist = 1.4;
+      const maxUavDist = UAV_BUZZ_DIST;
       let bestUavVol = 0;
       let bestUavProx = 0;
 
@@ -9905,7 +10606,7 @@ ${LOG_V}${air}${traj}
         if (t.modelType === 'uav') {
           if (d < maxUavDist) {
             const prox = Math.max(0, 1 - d / maxUavDist);
-            const vol = Math.pow(prox, 2.0) * 0.24;
+            const vol = this._uavBuzz(d);
             if (vol > bestUavVol) {
               bestUavVol = vol;
               bestUavProx = prox;
@@ -9917,8 +10618,11 @@ ${LOG_V}${air}${traj}
         if (t.stageSeparated) continue;
         if (t.modelType !== 'ballistic' && t.modelType !== 'ghadr' && t.modelType !== 'rocket' && t.modelType !== 'cruise') continue;
         if (plume && t.modelType !== 'cruise') continue;
-        if (d < maxHearDist) {
-          const prox = Math.max(0, 1 - d / maxHearDist);
+        // крылатая ракета (средний класс) слышна дальше: ~24 км
+        const wide = t.modelType === 'cruise' && !this.powerRunning && !this.trailerRunning;
+        const hear = wide ? 6 : maxHearDist;
+        if (d < hear) {
+          const prox = Math.max(0, 1 - d / hear);
           const isMlrs = t.modelType === 'rocket';
           const isMlrsCoast = isMlrs && t.elapsedSim >= 3.5;
           const isCruise = t.modelType === 'cruise';
@@ -9926,7 +10630,7 @@ ${LOG_V}${air}${traj}
           // выгорание: рокот плавно уходит за 3,5–5 с, дальше только тихий свист
           const coastK = isMlrsCoast ? Math.min(1, (t.elapsedSim - 3.5) / 1.5) : 0;
           const baseMult = isCruise
-            ? 0.14
+            ? wide ? 0.3 : 0.14
             : isMlrsCoast
               ? 0.44 + (0.09 - 0.44) * coastK
               : isMlrs
@@ -9975,6 +10679,16 @@ ${LOG_V}${air}${traj}
         }
       }
 
+      // БПЛА уже упал, но звук удара ещё в пути: мотор слышен, пока удар не дойдёт до камеры
+      if (this.uavImpactAudio && window.UAV_IMPACT_AUDIO_CONFIG.engineHold) {
+        const P = this.uavImpactAudio.pool;
+        for (let i = 0; i < P.length; i++) {
+          if (!P[i].on) continue;
+          const d = this.camera.position.distanceTo(this._uavImpactPos.set(P[i].x, P[i].y, P[i].z)), vol = this._uavBuzz(d);
+          if (vol > bestUavVol) { bestUavVol = vol; bestUavProx = 1 - d / maxUavDist; }
+        }
+      }
+
       if (this.trailerRunning) {
         bestVol *= 0.38;
         bestUavVol *= 0.38;
@@ -10006,7 +10720,15 @@ ${LOG_V}${air}${traj}
         }
       }
 
-      if (this.uavAudio) {
+      const cut = this._uavEngineCut;
+      this._uavEngineCut = 0;
+      if (this.uavAudio && cut > bestUavVol) { // удар дошёл: мотор обрывается за 15 мс, остаются только другие БПЛА
+        const g = this.uavAudio.masterGain.gain, end = now + window.UAV_IMPACT_AUDIO_CONFIG.engineCutSec, v = g.value;
+        g.cancelScheduledValues(now);
+        g.setValueAtTime(v, now);
+        g.linearRampToValueAtTime(bestUavVol > 0.002 ? Math.min(v, bestUavVol) : 0, end);
+        this._uavCutUntil = end;
+      } else if (this.uavAudio && now >= this._uavCutUntil) {
         if (bestUavVol <= 0.002) {
           this.uavAudio.masterGain.gain.setTargetAtTime(0, now, 0.1);
         } else {
@@ -10152,6 +10874,9 @@ ${LOG_V}${air}${traj}
       this.targetCam.yaw = this.camState.yaw = yaw;
       this.targetCam.pitch = this.camState.pitch = pitch;
       this.targetCam.distance = this.camState.distance = D;
+      this._lookSmYaw = yaw;
+      this._lookSmPitch = pitch;
+      this._lookSmFor = this.targetCam; // двойной фильтр только для осмотра мышью: сцены Power включают осмотр сами
       this._applyLookAnchor(this.targetCam);
       this._applyLookAnchor(this.camState);
     }
@@ -10438,7 +11163,7 @@ ${LOG_V}${air}${traj}
       }
       const peakKm = (th.peakY || 0) / U;
       const sepAlt = Math.min(80, Math.max(15, peakKm * 0.92)); // та же высота отделения, что в физике (только чтение)
-      const ic = this.interceptors.find((i) => i.alive && i.threat === th) || null;
+      const ic = this.interceptors.find((i) => i.alive && !(i.coast > 0) && i.threat === th) || null;
       // Остаток времени симуляции до ближайшего события, которое нельзя пролететь
       let remain = Infinity;
       let remainIc = Infinity; // отдельно до встречи с перехватчиком
@@ -10691,11 +11416,12 @@ ${LOG_V}${air}${traj}
       if (Number.isFinite(+s.damping)) c.damping = Math.max(0, Math.min(1, +s.damping));
       if (typeof s.invertLookX === 'boolean') c.invertLookX = s.invertLookX;
       if (typeof s.invertLookY === 'boolean') c.invertLookY = s.invertLookY;
+      if (typeof s.orbitDrag === 'boolean') c.orbitDrag = s.orbitDrag;
     }
 
     getCameraControls() {
       const c = this.camCtl;
-      return { lookSensitivity: c.lookSensitivity, moveSensitivity: c.moveSensitivity, zoomSensitivity: c.zoomSensitivity, damping: c.damping, invertLookX: c.invertLookX, invertLookY: c.invertLookY };
+      return { lookSensitivity: c.lookSensitivity, moveSensitivity: c.moveSensitivity, zoomSensitivity: c.zoomSensitivity, damping: c.damping, invertLookX: c.invertLookX, invertLookY: c.invertLookY, orbitDrag: c.orbitDrag };
     }
 
     setCameraControls(patch) {
@@ -10817,15 +11543,21 @@ ${LOG_V}${air}${traj}
           return;
         }
         if (!this.dragMode || this.dragMode === 'pinch') return;
+        // Кнопку отпустили за окном и событие потерялось: без этого камера крутилась бы сама за курсором
+        if (e.pointerType === 'mouse' && e.buttons === 0) {
+          handlePointerEnd(e);
+          return;
+        }
         const dx = e.clientX - this.lastMouse.x;
         const dy = e.clientY - this.lastMouse.y;
         this.lastMouse = { x: e.clientX, y: e.clientY };
 
         // ЛКМ во время «Power» (кроме авто-отъезда Типа C, где она только снимает автонаведение) — рука главнее сценария
         if (this.powerRunning && this.dragMode === 'orbit' && !(this._dolly && this._dolly.on)) this.stopPower('user');
-        if (this.dragMode === 'orbit' && this._canLookInPlace()) {
+        if (this.dragMode === 'orbit' && this._canLookInPlace() && !this.camCtl.orbitDrag) {
           this._lookDrag(dx, dy);
         } else if (this.dragMode === 'orbit') {
+          this._lookOn = false;
           this.targetCam.yaw -= dx * 0.0065;
           // Свободный наклон камеры: от -1.42 рад (взгляд почти вертикально вверх в небо!) до +1.54 рад (сверху вниз)
           this.targetCam.pitch = Math.max(
@@ -10941,6 +11673,7 @@ ${LOG_V}${air}${traj}
           if (this.menuLocked) return;
           e.preventDefault();
           this._endExoDolly(true);
+          if (this.savedCamBeforeSlowMo && !this.powerRunning && !this.trailerRunning) this.slowMoUserAim = true; // колесо в замедлении — дистанцией ведает пользователь
           // deltaMode: 0 — пиксели, 1 — строки (~16 px), 2 — страницы; тачпад даёт мелкие шаги, мышь — ~100 px
           const C = this.camCtl;
           const px = e.deltaY * (e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? this.canvas.clientHeight : 1);
@@ -10948,7 +11681,11 @@ ${LOG_V}${air}${traj}
           const factor = Math.exp(Math.max(-300, Math.min(300, px)) * C.wheelZoomPerPx * C.zoomSensitivity * mod);
           // Во время полёта клавишами или осмотра ЛКМ колесо не выключает их: камера сама летит вдоль взгляда
           // к точке, на которую смотрит (или от неё), а движение и поворот продолжаются
-          if (this._lookOn && this._canLookInPlace() && ((this._keyDes && this._keyDes.on) || this.dragMode === 'orbit')) {
+          // Взгляд выше горизонта: точка взгляда висит в небе, и обычный зум к ней ронял бы камеру к земле.
+          // Поэтому камера с этого же места летит вдоль взгляда (или от него)
+          const skyward = this.camState.pitch < -0.02 && this._canLookInPlace() && !this.autoRotate && !this.menuIdleOrbit;
+          if (skyward && !this._lookOn) this._startLook();
+          if (this._lookOn && this._canLookInPlace() && (skyward || (this._keyDes && this._keyDes.on) || this.dragMode === 'orbit')) {
             const d0 = this.targetCam.distance;
             const d1 = Math.max(0.0012, Math.min(620, d0 * factor));
             this._wheelPend = (this._wheelPend || 0) + (d0 - d1);
@@ -11007,7 +11744,11 @@ ${LOG_V}${air}${traj}
           if (this.audioCtx && this.audioCtx.state === 'running') this.audioCtx.suspend().catch(() => {});
         } else this._wakeAudio();
       });
-      const wake = () => this._wakeAudio();
+      const wake = () => {
+        this._wakeAudio();
+        // атмосфера играет сама, поэтому звук создаётся при первом же действии пользователя
+        if (!this.ambient && window.AmbientSettings && window.AmbientSettings.on) this._ensureRocketAudio();
+      };
       ['pointerdown', 'touchstart', 'keydown'].forEach((type) => window.addEventListener(type, wake, { capture: true, passive: true }));
     }
 
@@ -11577,7 +12318,7 @@ ${LOG_V}${air}${traj}
       this._emittedCount = this.threats.length + this.interceptors.length;
       if (this.callbacks.onThreatsChange) {
         const threatItems = this.threats.map((t) => {
-          const activeIc = this.interceptors.find((ic) => ic.threat === t && ic.alive);
+          const activeIc = this.interceptors.find((ic) => ic.threat === t && ic.alive && !(ic.coast > 0));
           const tPos = t.currentPos || this._threatPosAt(t, Math.min(1, t.t));
           let ttiSec = null;
           let pairDistLabel = '—';
@@ -12576,29 +13317,12 @@ ${LOG_V}${air}${traj}
         group.userData.plumeGroup = plumeGroup;
         group.userData.reentryFX = ghadrReentry;
       } else if (modelType === 'ballistic') {
-        // Иранская баллистическая ракета «Шахаб-3» (Shahab-3) — с реальной текстурой песочно-жёлтого металла (расшивка панелей, заклёпки, нагар у сопла)
-        const sandYellowM = new THREE.MeshStandardMaterial({
-          color: 0xffffff,
-          emissive: 0x262b30,
-          map: this._makeMilitarySurfaceTexture(0xc7b058, 'missile'),
-          metalness: 0.24,
-          roughness: 0.48,
-          transparent: true,
-          opacity: 1
-        });
-        const darkRingM = new THREE.MeshStandardMaterial({ color: 0x3a424c, emissive: 0x1a232e, metalness: 0.45, roughness: 0.45, transparent: true, opacity: 1 });
-
+        // Иранская баллистическая ракета «Шахаб-3»: корпус, стабилизаторы и боевая часть — в shahab3-model.js
         const boosterGroup = new THREE.Group();
         const warheadGroup = new THREE.Group();
         const plumeGroup = new THREE.Group();
 
-        const mainBody = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.275, 3.1, 18), sandYellowM);
-        mainBody.rotation.x = Math.PI / 2;
-        mainBody.position.z = -0.2;
-        boosterGroup.add(mainBody);
-
-        addCruciformFins(0.95, 0.32, 0.38, 0.54, 0.045, -0.82, 0.265, sandYellowM, boosterGroup);
-        addNozzle(0.18, 0.27, 0.28, -1.88, darkRingM, boosterGroup);
+        window.Shahab3Model.addMissile(this, boosterGroup, warheadGroup);
         addShockDiamonds(-2.28, 0.88, 0.18, 3, plumeGroup);
 
         const outerP = new THREE.Mesh(
@@ -12616,22 +13340,11 @@ ${LOG_V}${air}${traj}
         plumeGroup.add(outerP, innerP);
         boosterGroup.add(plumeGroup);
 
-        // Отделяемая боевая часть с тёмным стыковочным поясом
-        const collar = new THREE.Mesh(new THREE.CylinderGeometry(0.244, 0.244, 0.16, 18), darkRingM);
-        collar.rotation.x = Math.PI / 2;
-        collar.position.z = 1.38;
-        warheadGroup.add(collar);
-
-        const warhead = new THREE.Mesh(new THREE.ConeGeometry(0.242, 1.12, 18), sandYellowM);
-        warhead.rotation.x = Math.PI / 2;
-        warhead.position.z = 2.02;
-        warheadGroup.add(warhead);
-
         // Реалистичный плазменный кокон и хвост трения при входе БЧ «Шахаб-3» в атмосферу (<= 30 км)
         const shahabReentry = this._createReentryFXGroup({
           noseZ: 2.62,
           baseZ: 1.30,
-          bowRadius: 0.32,
+          bowRadius: 0.235, // чуть шире корпуса
           innerLen: 7.4,
           outerLen: 17.5,
           coreColor: 0xfff0cc,
@@ -13285,15 +13998,15 @@ ${LOG_V}${air}${traj}
           // встречи (~2 км для ближних, до 5 км для дальних). Пуск — в момент, когда расчётная высота встречи опустилась
           // до этой отметки; у низких траекторий отметка ниже апогея. Физика и решатель встречи не меняются
           const peakKm = (threat.peakY || 0) / window.KM_TO_UNITS;
-          let wantAltKm = 2.3 + 2.4 * Math.max(0, Math.min(1, (totalDistKm - 15) / 55)); // встреча 2,3–4,7 км (запас на разброс скорости ±0,1 км)
-          // у каждого РСЗО своя отметка (обстановка: загрузка расчёта, уточнение трека): разброс ±0,9 км внутри 2–5 км
+          let wantAltKm = 3.8 + 2.4 * Math.max(0, Math.min(1, (totalDistKm - 15) / 55)); // встреча 3,8–6,2 км
+          // у каждого РСЗО своя отметка (обстановка: загрузка расчёта, уточнение трека): разброс ±0,9 км внутри 3,5–6,8 км
           if (threat.interceptAltJitterKm === undefined) threat.interceptAltJitterKm = (Math.random() - 0.5) * 1.8;
-          wantAltKm = Math.max(2.1, Math.min(4.8, wantAltKm + threat.interceptAltJitterKm));
-          wantAltKm = Math.min(wantAltKm, Math.max(0.6, peakKm * 0.75));
+          wantAltKm = Math.max(3.5, Math.min(6.8, wantAltKm + threat.interceptAltJitterKm));
+          wantAltKm = Math.min(wantAltKm, Math.max(0.6, peakKm * 0.85));
           if (threat.interceptAltKm) wantAltKm = Math.min(threat.interceptAltKm, peakKm * 0.8); // высоту встречи задал сценарий
           const pastApogee = solved.hitT >= 0.5;
           const descendedToBand = hitAltKm <= wantAltKm;
-          const mustFireNow = hitAltKm <= 5 && (solved.hitT >= 0.97 || threat.t >= 0.9); // крайний срок, если отметку проскочили
+          const mustFireNow = hitAltKm <= 7 && (solved.hitT >= 0.97 || threat.t >= 0.9); // крайний срок, если отметку проскочили
           optimalFireWindow = (pastApogee && descendedToBand) || mustFireNow;
         } else if (sid === 'davids-sling') {
           optimalFireWindow = solved.hitT >= 0.58;
@@ -13362,6 +14075,8 @@ ${LOG_V}${air}${traj}
 
     // Выбор лучшей активной батареи ПВО системой BMC с реальным секторным распределением и балансировкой нагрузки!
     _selectBmcAssignment(threat, curPos = null) {
+      // «Железный купол» — последний эшелон: после его промаха цель никому не передаётся и летит до земли
+      if (threat.ironDomeMissed) return null;
       // 1. Фильтрация «пустых» пусков (открытая местность / море): «Железный купол» НЕ тратит ракеты на них!
       if (threat.openArea) {
         if (!threat.openAreaLogged && threat.t >= 0.12) {
@@ -13462,6 +14177,12 @@ ${LOG_V}${air}${traj}
       this._log(`НЕТ ЦЕЛИ [${preset ? preset.label : presetKey}]`, 'ПУ не стреляет, пока ей не указана цель', '#fbbf24');
     }
 
+    // Конечный боекомплект — условие сценария. Пользователь стреляет сам или сценарий окончен — батареи снова полные,
+    // иначе они молчали бы до сброса симуляции
+    _refillAmmo() {
+      for (let i = 0; i < this.systems.length; i++) this.systems[i].ammoRemaining = Infinity;
+    }
+
     // Точечный пуск ракеты строго из конкретной пусковой установки по её ID (вкладка «ПУ угроз»)
     launchFromThreatLauncher(id) {
       const found = this._findThreatLauncherById(id);
@@ -13474,6 +14195,7 @@ ${LOG_V}${air}${traj}
     launchThreat(presetKey, jitterDeg = 0, focusOnLauncher = false, customRoute = null, forcedLauncher = null) {
       const preset = window.THREAT_PRESETS[presetKey];
       if (!preset) return;
+      if (!customRoute && this._simFxOn()) this._refillAmmo(); // счёт ракет — только для пусков самого сценария
 
       // Если передана конкретная ПУ (кнопка «Пуск» в «ПУ угроз») — стреляем строго из неё; иначе выбираем случайную!
       const useFixed = !customRoute;
@@ -13553,7 +14275,7 @@ ${LOG_V}${air}${traj}
 
       if (shahabTel && shahabTel.root && shahabTel.rig) {
         shahabTel.root.updateMatrixWorld(true);
-        shahabTel.launchPos = shahabTel.rig.localToWorld(new THREE.Vector3(0, 2.45, -4.45));
+        shahabTel.launchPos = shahabTel.rig.localToWorld(new THREE.Vector3(0, window.Shahab3Model.launchY, -4.45));
         shahabTel.basePadPos = shahabTel.rig.localToWorld(new THREE.Vector3(0, 0, -4.45));
       }
       if (padLauncher && padLauncher.root && padLauncher.rig && padLauncher.launchLocal) {
@@ -13663,7 +14385,7 @@ ${LOG_V}${air}${traj}
 
       const dotGeo = new THREE.BufferGeometry();
       dotGeo.setAttribute('position', new THREE.Float32BufferAttribute([0, 0, 0], 3));
-      const dotMat = new THREE.PointsMaterial({
+      const dotMat = new THREE.PointsMaterial({ map: dotMap(), alphaTest: 0.35, transparent: true,
         color: 0xe2e8f0,
         size: 4.5,
         sizeAttenuation: false,
@@ -13745,6 +14467,7 @@ ${LOG_V}${air}${traj}
         lastBmcCheckSim: -1,
         interceptT: 1.05,
         interceptorLaunched: false,
+        ironDomeMissed: false, // «Железный купол» уже отработал и промахнулся: цель летит до земли, повторного пуска нет
         alive: true,
         pts: mlrsLauncher
           ? [new THREE.Vector3(mlrsLauncher.basePos.x, mlrsLauncher.basePos.y, mlrsLauncher.basePos.z), mlrsSpawn.clone()]
@@ -14349,6 +15072,118 @@ ${LOG_V}${air}${traj}
       };
     }
 
+    // Траектория «Тамира» задаётся целиком при пуске: плавная кривая Безье от ствола до точки встречи,
+    // а путь по ней идёт вместе с самой целью. Поэтому нет петель, изломов, «полки» и погони вдоль следа цели:
+    // в момент, когда цель доходит до расчётной точки, перехватчик приходит туда же
+    _createTamirPlan(origin, dir, threat, hitT, duration) {
+      const C = TAMIR_ARC_CONFIG;
+      const a = {
+        p0: origin.clone(), n0: dir.clone().normalize(), straight: 0, pts: new Float64Array(129 * 3), len: new Float64Array(129),
+        end: this._threatPosAt(threat, hitT), t0: threat.t, t1: Math.max(threat.t + 1e-6, hitT), T: Math.max(0.5, duration)
+      };
+      const E = a.end, n = a.n0;
+      const c0 = a.p0.distanceTo(E);
+      a.straight = Math.min(0.06 * c0, 0.03);
+      const A = a.p0.clone().addScaledVector(n, a.straight);
+      const chord = E.clone().sub(A);
+      const c = chord.length() || 1e-6;
+      chord.divideScalar(c);
+      // к точке встречи чуть разворачиваемся навстречу цели, но только если это не петля назад и не заход сверху
+      const back = this._threatPosAt(threat, Math.max(0, hitT - 0.004)).sub(this._threatPosAt(threat, Math.min(1, hitT + 0.004))).normalize();
+      const d2 = chord.clone();
+      if (back.dot(chord) > 0) d2.lerp(back, 0.35);
+      if (E.y > A.y) d2.y = Math.max(d2.y, 0.05);
+      d2.normalize();
+      const rise = E.y - A.y;
+      const h1 = Math.min(C.handle * c, 2, Math.max(0.15 * c, (0.8 * rise) / Math.max(0.3, n.y)));
+      const x1 = A.x + n.x * h1, y1 = A.y + n.y * h1, z1 = A.z + n.z * h1;
+      const x2 = E.x - d2.x * 0.35 * c, y2 = E.y - d2.y * 0.35 * c, z2 = E.z - d2.z * 0.35 * c;
+      const P = a.pts;
+      for (let i = 0; i <= 128; i++) {
+        const u = (i / 128) ** 1.6, v = 1 - u;
+        const b0 = v * v * v, b1 = 3 * v * v * u, b2 = 3 * v * u * u, b3 = u * u * u;
+        const j = i * 3;
+        P[j] = b0 * A.x + b1 * x1 + b2 * x2 + b3 * E.x;
+        P[j + 1] = b0 * A.y + b1 * y1 + b2 * y2 + b3 * E.y;
+        P[j + 2] = b0 * A.z + b1 * z1 + b2 * z2 + b3 * E.z;
+        a.len[i] = i ? a.len[i - 1] + Math.hypot(P[j] - P[j - 3], P[j + 1] - P[j - 2], P[j + 2] - P[j - 1]) : 0;
+      }
+      return a;
+    }
+
+    // Исход пуска решается на подлёте: при промахе перехватчик целится не в цель, а рядом, и пролетает мимо
+    _decideOutcome(ic) {
+      ic.decided = true;
+      const sysKey = ic.system.typeId || ic.system.id;
+      const pkPct = this.systemPk && Number.isFinite(this.systemPk[sysKey]) ? this.systemPk[sysKey] : 95;
+      // В Трейлере и «Power» всегда 100% чистое попадание с 1-го раза (никаких двойных перехватов в одном кадре!)
+      if (this.trailerRunning || (this.power4 && this.power4.active) || (this.powerRunning && ic.threat === this._power.th) || ic.threat.interceptAltKm || pkPct >= 100 || Math.random() * 100 < pkPct) return;
+      ic.miss = true;
+      ic.pkPct = pkPct;
+      ic.minSep = Infinity;
+      if (ic.plan) ic.missFrom = Math.max(0.3, Math.min(0.9, (ic.threat.t - ic.plan.t0) / (ic.plan.t1 - ic.plan.t0)));
+      const d = ic.velDir;
+      let sx = -d.z, sz = d.x; // вбок от курса
+      const sl = Math.hypot(sx, sz);
+      if (sl > 1e-6) { sx /= sl; sz /= sl; } else { sx = 1; sz = 0; }
+      const mag = ((60 + 90 * Math.random()) / 1000) * window.KM_TO_UNITS; // мимо на 60–150 м
+      const side = (Math.random() < 0.5 ? -1 : 1) * 0.8 * mag;
+      const up = 0.6 * mag;
+      // «вверх» поперёк курса = бок × курс
+      ic.missVec.set(sx * side - sz * d.y * up, (sz * d.x - sx * d.z) * up, sz * side + sx * d.y * up);
+    }
+
+    _missPassed(ic) {
+      this._startCoast(ic, 1 + Math.random());
+      ic.threat.interceptorLaunched = false;
+      ic.threat.missCount = (ic.threat.missCount || 0) + 1;
+      if ((ic.system.typeId || ic.system.id) === 'iron-dome' && this._simFxOn()) ic.threat.ironDomeMissed = true;
+      this._log(`ПРОМАХ · ${ic.system.name}`, `КПД ${ic.pkPct}% — цель «${ic.threat.label}» ушла от перехватчика`, '#f59e0b');
+      this._emitThreats();
+    }
+
+    // Наведение кончилось: перехватчик ещё sec секунд идёт по инерции вверх-в сторону и самоликвидируется
+    _startCoast(ic, sec) {
+      ic.coast = sec;
+      if (ic.pipMarker) { this.simGroup.remove(ic.pipMarker); ic.pipMarker.geometry.dispose(); ic.pipMarker.material.dispose(); ic.pipMarker = null; }
+    }
+
+    _coastInterceptor(ic, stepDt, dtStep) {
+      ic.elapsed += dtStep;
+      ic.elapsedSim += stepDt;
+      // у земли круче уходит вверх, чтобы подрыв был в небе, а не на грунте
+      ic.velDir.y += (ic.pos.y < 2 * window.KM_TO_UNITS ? 4 : 0.22) * stepDt;
+      ic.velDir.normalize();
+      ic.pos.addScaledVector(ic.velDir, Math.max(0.1, ic.currentSpeedKmS) * window.KM_TO_UNITS * stepDt);
+      ic.coast -= stepDt;
+      if (ic.coast > 0 && (ic.velDir.y > 0 || ic.pos.y > this.getTerrainY(ic.pos.x, ic.pos.z) + 0.005)) return;
+      ic.alive = false;
+      const at = ic.pos.clone();
+      this._closeTrail(ic, at);
+      this.simGroup.remove(ic.mesh, ic.dot);
+      if (ic.flare) this.simGroup.remove(ic.flare);
+      if (this.focusedThreatId === ic.id) this.focusedThreatId = null;
+      this._spawnMissBurst(at, ic);
+      this._emitThreats();
+    }
+
+    _flyTamirPlan(ic, liveTarget) {
+      const a = ic.plan;
+      const u = Math.max(0, Math.min(1, (ic.threat.t - a.t0) / (a.t1 - a.t0)));
+      if (u >= 1) {
+        ic.pos.copy(liveTarget); // расчётный момент встречи: перехватчик и цель в одной точке
+      } else {
+        const s = tamirTravel(u * a.T, a.T) / tamirTravel(a.T, a.T);
+        this._sampleTamirArc(a, s * (a.straight + a.len[128]), ic.pos, ic.velDir);
+      }
+      if (ic.miss) {
+        const w = Math.max(0, Math.min(1, (u - ic.missFrom) / (1 - ic.missFrom)));
+        ic.pos.addScaledVector(ic.missVec, w * w * (3 - 2 * w)); // дуга уводится мимо цели плавно
+      }
+      const y = Math.max(0, Math.min(1, (u - 0.5) * 2));
+      ic.flameMul = 1 - TAMIR_ARC_CONFIG.flameDim * y * y * (3 - 2 * y);
+    }
+
     _restoreTamirArcs() {
       for (const ic of this.interceptors) {
         const a = ic.arc;
@@ -14389,7 +15224,7 @@ ${LOG_V}${air}${traj}
         const w = Math.sin(Math.PI * u) ** 2;
         const q = Math.max(0, Math.min(1, (u - C.waveFrom) / (C.waveTo - C.waveFrom)));
         const wv = wave * Math.sin(Math.PI * q) ** 2 * Math.sin(2 * Math.PI * q);
-        const up = lift * w + 0.6 * wv, sd = bend * w * Math.sin(2 * Math.PI * u) + a.sign * wv; // наискось: изгиб виден с любой стороны
+        const up = lift * w, sd = bend * w * Math.sin(2 * Math.PI * u) + a.sign * wv; // наискось: изгиб виден с любой стороны
         const j = i * 3;
         P[j] = b0 * ax + b1 * x1 + b2 * x2 + b3 * end.x + ux * up + rx * sd;
         P[j + 1] = b0 * ay + b1 * y1 + b2 * y2 + b3 * end.y + uy * up + ry * sd;
@@ -14478,8 +15313,15 @@ ${LOG_V}${air}${traj}
     }
 
     clearSimulation() {
+      if (this.ambient) this.ambient.reset();
+      if (this.clouds2) this.clouds2.reset();
+      this._camBlendT = this._camBlendDur; // перелёт камеры не переживает сброс
       if (this.plumeAudio) this.plumeAudio.clear();
       if (this.interceptAudio) this.interceptAudio.clear();
+      if (this.uavImpactAudio) this.uavImpactAudio.clear();
+      if (this.cruiseImpactAudio) this.cruiseImpactAudio.clear();
+      if (this.ballisticImpactAudio) this.ballisticImpactAudio.clear();
+      this._uavEngineCut = 0;
       if (this.powerRunning && !this._powerInternal) this.stopPower('clear');
       if (this._dolly) {
         this._dolly.on = false;
@@ -14529,6 +15371,12 @@ ${LOG_V}${air}${traj}
         p.sprite.material.dispose();
       });
       this.stopPower4();
+      if (this.groundImpact) this.groundImpact.reset();
+      if (this.uavExplosion) this.uavExplosion.reset();
+      if (this.cruiseExplosion) this.cruiseExplosion.reset();
+      if (this.ghadrExplosion) this.ghadrExplosion.reset();
+      if (this.ballisticExplosion) this.ballisticExplosion.reset();
+      if (this.gradExplosion) this.gradExplosion.reset();
       this.pendingBooms = null; // после сброса старые удары не догоняют
       this.spentStages.clear();
       this.solidPlume.clear();
@@ -14600,6 +15448,18 @@ ${LOG_V}${air}${traj}
       return new THREE.Vector3(x, Math.max(0, y), z);
     }
 
+    _threatTimeToImpact(threat) {
+      let t = threat.t, el = threat.elapsedSim, sec = 0;
+      const step = 0.25;
+      while (t < 1 && sec < 60) {
+        const p = this._threatPosAt(threat, t);
+        t += (step / threat.durationSec) * this._accelFactor(el, threat.boostSec) * this._ballisticSpeedMod(threat, t, p.y / window.KM_TO_UNITS);
+        el += step;
+        sec += step;
+      }
+      return sec;
+    }
+
     _spawnIntercept(threat) {
       const sys = threat.assignedSystem;
       if (!sys || !this.visibleLayers[sys.id]) return;
@@ -14649,7 +15509,7 @@ ${LOG_V}${air}${traj}
 
       const dotGeo = new THREE.BufferGeometry();
       dotGeo.setAttribute('position', new THREE.Float32BufferAttribute([0, 0, 0], 3));
-      const dotMat = new THREE.PointsMaterial({
+      const dotMat = new THREE.PointsMaterial({ map: dotMap(), alphaTest: 0.35, transparent: true,
         color: sys.colorHex,
         size: 4.5,
         sizeAttenuation: false,
@@ -14757,12 +15617,20 @@ ${LOG_V}${air}${traj}
         maxSpeedKmS: icSpeedKmS,
         currentSpeedKmS: icSpeedKmS * 0.18,
         duration: realIcDuration,
-        arc: sid === 'iron-dome' ? this._createTamirArc(launchOrigin, dir, interceptPos, realIcDuration, lowAltitudeMode) : null,
+        arc: null,
+        plan: sid === 'iron-dome' ? this._createTamirPlan(launchOrigin, dir, threat, solved.hitT, realIcDuration) : null,
         pts: [new THREE.Vector3(launchOrigin.x, 0, launchOrigin.z), launchOrigin.clone()],
         line,
         mesh,
         dot,
         flare: icFlare,
+        decided: false,
+        miss: false,
+        missVec: new THREE.Vector3(),
+        missFrom: 0.55,
+        aimAt: new THREE.Vector3(),
+        minSep: Infinity,
+        coast: 0,
         alive: true
       });
       this._emitThreats();
@@ -14795,7 +15663,17 @@ ${LOG_V}${air}${traj}
         return;
       }
       const prevCommitted = obj.pts[obj.pts.length - 2];
-      if (prevCommitted.distanceTo(pos) >= minStep) {
+      const step = prevCommitted.distanceTo(pos);
+      // На изгибе точки ставятся вчетверо плотнее: дуга не распадается на прямые отрезки
+      let bend = false;
+      if (step >= minStep * 0.25 && step < minStep && obj.pts.length > 2) {
+        const u = this._trA || (this._trA = new THREE.Vector3());
+        const v = this._trB || (this._trB = new THREE.Vector3());
+        u.subVectors(prevCommitted, obj.pts[obj.pts.length - 3]);
+        v.subVectors(pos, prevCommitted);
+        bend = u.angleTo(v) > 0.07;
+      }
+      if (bend || step >= minStep) {
         obj.pts[obj.pts.length - 1].copy(pos);
         obj.pts.push(pos.clone());
         obj.line.geometry.setFromPoints(obj.pts);
@@ -14809,6 +15687,23 @@ ${LOG_V}${air}${traj}
           obj.line.geometry.setFromPoints(obj.pts);
         }
       }
+    }
+
+    // Конец шлейфа в точке подрыва: подвижный кончик переносится туда (а не добавляется ещё одна точка — от неё
+    // оставался крюк назад), и линия показывается целиком, без спрятанного в факеле хвоста
+    _closeTrail(obj, end) {
+      const p = obj.pts;
+      const n = p.length;
+      if (n < 2) p.push(end.clone());
+      else {
+        p[n - 1].copy(end);
+        if (n > 2) {
+          const a = p[n - 2], b = p[n - 3];
+          if ((end.x - a.x) * (a.x - b.x) + (end.y - a.y) * (a.y - b.y) + (end.z - a.z) * (a.z - b.z) < 0) p.splice(n - 2, 1);
+        }
+      }
+      obj.line.geometry.setFromPoints(p);
+      obj.line.geometry.setDrawRange(0, Infinity);
     }
 
     // Пока горит ЖРД выше плотных слоёв, конец тонкой линии траектории спрятан внутри веера «медузы»:
@@ -14830,10 +15725,9 @@ ${LOG_V}${air}${traj}
 
     _killThreat(threat, pos, colorStr, colorHex, systemName, isMiss, impulse = null, ic = null) {
       threat.alive = false;
+      if (!isMiss) { threat.burst = pos; if (ic) ic.burst = pos; } // следы кончаются точно в точке подрыва
       // Фиксируем конечную точку шлейфа и оставляем шлейф видимым постоянно (до кнопки «Очистить небо»)!
-      threat.pts.push(pos.clone());
-      threat.line.geometry.setFromPoints(threat.pts);
-      threat.line.geometry.setDrawRange(0, Infinity);
+      this._closeTrail(threat, pos);
 
       this.simGroup.remove(threat.mesh, threat.dot, threat.tag);
       if (threat.flare) this.simGroup.remove(threat.flare);
@@ -14964,8 +15858,19 @@ ${LOG_V}${air}${traj}
         this.targetCam.yaw += dt * (this.menuIdleOrbit ? 0.055 : 0.12);
       }
 
-      this.camState.yaw += (this.targetCam.yaw - this.camState.yaw) * damp;
-      this.camState.pitch += (this.targetCam.pitch - this.camState.pitch) * damp;
+      if (this._lookOn && this.targetCam === this._lookTC && this.targetCam === this._lookSmFor) {
+        // Осмотр с места: два фильтра подряд — первый быстрый (убирает ступеньки мыши, старт без рывка), второй задаёт
+        // короткий занос. Суммарное отставание меньше, чем у одного фильтра орбиты: камера не «вязнет» за курсором
+        const a = 1 - Math.exp(-60 * dt);
+        const a2 = 1 - Math.exp(-this._camLambda() * 1.6 * dt);
+        this._lookSmYaw += (this.targetCam.yaw - this._lookSmYaw) * a;
+        this._lookSmPitch += (this.targetCam.pitch - this._lookSmPitch) * a;
+        this.camState.yaw += (this._lookSmYaw - this.camState.yaw) * a2;
+        this.camState.pitch += (this._lookSmPitch - this.camState.pitch) * a2;
+      } else {
+        this.camState.yaw += (this.targetCam.yaw - this.camState.yaw) * damp;
+        this.camState.pitch += (this.targetCam.pitch - this.camState.pitch) * damp;
+      }
       this.camState.distance += (this.targetCam.distance - this.camState.distance) * damp;
 
       this.time += dt;
@@ -14982,10 +15887,10 @@ ${LOG_V}${air}${traj}
         let bestIc = null;
         let bestSep = Infinity;
         for (const ic of this.interceptors) {
-          if (!ic.alive || !ic.threat || !ic.threat.alive) continue;
+          if (!ic.alive || ic.miss || ic.coast > 0 || !ic.threat || !ic.threat.alive) continue;
           const thPos = ic.threat.currentPos || this._threatPosAt(ic.threat, Math.min(1, ic.threat.t));
           const sepUnits = ic.pos.distanceTo(thPos);
-          if (sepUnits <= (this.powerRunning ? (this._power && this._power.cfg.cutSepUnits) || POWER_SEQUENCE_CONFIG.cutSepUnits : 0.036) && sepUnits < bestSep) {
+          if (sepUnits <= (this.powerRunning ? (this._power && this._power.cfg.cutSepUnits) || POWER_SEQUENCE_CONFIG.cutSepUnits : this.trailerRunning ? 0.036 : SIM_SLOWMO_FX_CONFIG.cutSepUnits) && sepUnits < bestSep) {
             bestSep = sepUnits;
             bestIc = ic;
           }
@@ -15004,21 +15909,21 @@ ${LOG_V}${air}${traj}
           if (bestIc.targetPos && bestIc.targetPos.distanceTo(cinematicMid) < 0.1) cinematicMid.copy(bestIc.targetPos);
           // Фиксируем угол смотровой точки ОДИН раз при входе (чтобы камера НИКОГДА не прыгала на 180° в момент сближения!)
           if (isNewSlowMo || this.slowMoYaw === undefined || this.slowMoYaw === null) {
-            const lineYaw = Math.atan2(thPos.x - bestIc.pos.x, thPos.z - bestIc.pos.z);
-            this.slowMoYaw = lineYaw + Math.PI * 0.5;
-            const midAltKm = (cinematicMid.y || 0) / window.KM_TO_UNITS;
-            this.slowMoPitch = midAltKm > 25 ? -0.035 : -0.075;
+            this._enterSlowMoView(cinematicMid, bestIc.pos, thPos);
           }
           cinematicYaw = this.slowMoYaw;
           cinematicPitch = this.slowMoPitch;
           // Смотровая точка приближена в 2× (0.024) — цели входят с краёв кадра и летят до точного физического касания!
-          cinematicDist = (this.powerRunning && this._power && this._power.cfg.finaleDistUnits) || 0.024;
+          cinematicDist = (this.powerRunning && this._power && this._power.cfg.finaleDistUnits) || this.slowMoDist || 0.024;
           cinematicScale = this._cinEntryScale(closingKmS);
           this.slowMoFocusPos = cinematicMid.clone();
         } else if (this.slowMoHoldTimer <= 0 && this.savedCamBeforeSlowMo && !this.trailerRunning && !this.powerRunning) {
           // кинокадр начался, а пара пропала без попадания: не оставляем режим «замедления» включённым навсегда
-          this.targetCam = { ...this.savedCamBeforeSlowMo };
-          this.camState = { ...this.savedCamBeforeSlowMo };
+          if (!this.slowMoUserAim && !this.slowMoFromFollow) {
+            this._startCamBlend(SIM_SLOWMO_FX_CONFIG.camOutSec);
+            this.targetCam = { ...this.savedCamBeforeSlowMo };
+            this.camState = { ...this.savedCamBeforeSlowMo };
+          }
           this.savedCamBeforeSlowMo = null;
           this.slowMoFocusPos = null;
         } else if (this.slowMoHoldTimer > 0) {
@@ -15042,7 +15947,8 @@ ${LOG_V}${air}${traj}
               this.particles = this.particles.filter((p) => p.life > 0);
             }
             // «Power»: камера остаётся там, где закончилась сцена (без прыжка назад к кадру полёта)
-            if (!this.trailerRunning && !this.powerRunning) {
+            if (!this.trailerRunning && !this.powerRunning && !this.slowMoUserAim && !this.slowMoFromFollow) {
+              this._startCamBlend(SIM_SLOWMO_FX_CONFIG.camOutSec);
               this.targetCam = { ...this.savedCamBeforeSlowMo };
               this.camState = { ...this.savedCamBeforeSlowMo };
             }
@@ -15051,7 +15957,7 @@ ${LOG_V}${air}${traj}
           } else {
             cinematicActive = true;
             cinematicMid = this.slowMoFocusPos;
-            cinematicDist = (this.powerRunning && this._power && this._power.cfg.finaleDistUnits) || 0.024;
+            cinematicDist = (this.powerRunning && this._power && this._power.cfg.finaleDistUnits) || this.slowMoDist || 0.024;
             cinematicYaw = this.slowMoYaw !== undefined ? this.slowMoYaw : null;
             cinematicPitch = this.slowMoPitch !== undefined ? this.slowMoPitch : -0.06;
             cinematicScale = 0.32;
@@ -15080,7 +15986,7 @@ ${LOG_V}${air}${traj}
         let want = Infinity;
         for (const ic of this.interceptors) {
           const th = ic.threat;
-          if (!ic.alive || !th || !th.alive || !th.currentPos) continue;
+          if (!ic.alive || ic.miss || ic.coast > 0 || !th || !th.alive || !th.currentPos) continue;
           if (th.currentPos.y / U < DB.preBrakeMinAltKm) continue;
           const closing = Math.max(0.25, (ic.currentSpeedKmS || 0.5) + (th.currentSpeedKmS || 0.5));
           const tti = Math.max(0, ic.pos.distanceTo(th.currentPos) / U - 0.144) / closing;
@@ -15146,7 +16052,7 @@ ${LOG_V}${air}${traj}
       // 100% исключает проскок Хец-3 сквозь Шахаб-3 и гарантирует точное физическое касание нос-в-нос на любой скорости (до 100×)!
       let minActivePairDist = Infinity;
       for (const ic of this.interceptors) {
-        if (!ic.alive || !ic.threat || !ic.threat.alive) continue;
+        if (!ic.alive || ic.coast > 0 || !ic.threat || !ic.threat.alive) continue;
         const thP = ic.threat.currentPos || this._threatPosAt(ic.threat, Math.min(1, ic.threat.t));
         const d = ic.pos.distanceTo(thP);
         if (d < minActivePairDist) minActivePairDist = d;
@@ -15226,7 +16132,37 @@ ${LOG_V}${air}${traj}
                   ? true
                   : distToBatKm <= rule.maxRangeKm * 1.12;
 
-              if (threat.t >= minTriggerT && distOk) {
+              // «Тамир» (первый и любой повторный пуск): цель и точка встречи выше 2 км, до падения больше 10 с
+              let tamirOk = true;
+              if (sid === 'iron-dome' && this._simFxOn() && !threat.noReengage && threat.t >= minTriggerT && distOk) {
+                const U = window.KM_TO_UNITS;
+                const pipY = bmcNow.solved ? bmcNow.solved.point.y : pos.y;
+                const pip = bmcNow.solved ? bmcNow.solved.point : pos;
+                const low = pos.y <= TAMIR_MIN_ALT_KM * U || pipY <= TAMIR_MIN_ALT_KM * U
+                  || pipY - this.getTerrainY(pip.x, pip.z) < TAMIR_MIN_PIP_AGL_KM * U;
+                const flyer = threat.isCruise || threat.modelType === 'uav' || threat.modelType === 'cruise';
+                tamirOk = flyer
+                  ? (1 - threat.t) * threat.durationSec > TAMIR_LOW_FLYER_TTI_SEC
+                  : !low && this._threatTimeToImpact(threat) > TAMIR_MIN_TTI_SEC;
+                // падающая цель (или БПЛА/крылатая у земли) выше уже не поднимется: больше не проверяем
+                if (!tamirOk && (threat.t > 0.5 || threat.isCruise)) {
+                  threat.noReengage = true;
+                  this._log(`ПУСК ЗАПРЕЩЁН · ${sys.name}`, `«${threat.label}»: высота ${(pos.y / U).toFixed(1)} км, встреча ${(pipY / U).toFixed(1)} км`, '#f59e0b');
+                }
+              }
+
+              // Остальные батареи после промаха не достреливают на последних секундах или у самой земли
+              if (sid !== 'iron-dome' && threat.missCount && !threat.noReengage && threat.t >= minTriggerT && distOk) {
+                const speedUp = this._accelFactor(threat.elapsedSim, threat.boostSec) * this._ballisticSpeedMod(threat, threat.t, altKmNow);
+                const ttiSec = ((1 - threat.t) * threat.durationSec) / Math.max(1, speedUp);
+                const pipKm = bmcNow.solved ? bmcNow.solved.point.y / window.KM_TO_UNITS : pos.y / window.KM_TO_UNITS;
+                if (ttiSec < REENGAGE_MIN_TTI_SEC || (!threat.isCruise && pipKm < REENGAGE_MIN_PIP_KM)) { // БПЛА и крылатые всегда летят низко: для них только по времени
+                  threat.noReengage = true;
+                  this._log(`ДОСТРЕЛ ОТМЕНЁН · ${sys.name}`, `«${threat.label}»: до падения ${Math.round(ttiSec)} с, встреча на ${pipKm.toFixed(1)} км`, '#f59e0b');
+                }
+              }
+
+              if (tamirOk && !threat.noReengage && threat.t >= minTriggerT && distOk) {
                 threat.interceptorLaunched = true;
                 this._spawnIntercept(threat);
                 // В Трейлере немедленно прерываем оставшиеся подшаги ускорения, чтобы камера поймала ПЕРЕХВАТЧИК РОВНО НА 0.00 С ВЫХОДА ИЗ ТРУБЫ!
@@ -15253,8 +16189,18 @@ ${LOG_V}${air}${traj}
         // Обновляем все перехватчики с честным физическим шагом и гарантированным перехватом
         for (const ic of this.interceptors) {
           if (!ic.alive) continue;
+          if (ic.coast > 0) {
+            this._coastInterceptor(ic, stepDt, (dt / subSteps) * Math.max(1, Math.min(3, this.timeScale)));
+            continue;
+          }
           if (!ic.threat || !ic.threat.alive) {
+            // Цель уже сбита или упала: лишний перехватчик уходит в небо и самоликвидируется
+            if (this._simFxOn()) {
+              this._startCoast(ic, 1.5 + Math.random());
+              continue;
+            }
             ic.alive = false;
+            if (ic.line) ic.line.geometry.setDrawRange(0, Infinity);
             this.simGroup.remove(ic.mesh, ic.dot);
             if (ic.flare) this.simGroup.remove(ic.flare);
             if (ic.pipMarker) { this.simGroup.remove(ic.pipMarker); ic.pipMarker.geometry.dispose(); ic.pipMarker.material.dispose(); ic.pipMarker = null; }
@@ -15277,25 +16223,43 @@ ${LOG_V}${air}${traj}
           // Гарантированный перехват кадра ровно в момент входа целей в края смотровой точки (<= 0.036, видимая ширина кадра ~0.038!):
           // цели уже в кадре с 1-й миллисекунды, без пустого ожидания в небе!
           // «Power»: склейка в смотровую точку чуть раньше (176 м) — обе ракеты ещё за краями кадра и входят в него сами
-          if (this.cinematicIntercept && !cinematicActive && distToLive <= (this.powerRunning ? (this._power && this._power.cfg.cutSepUnits) || POWER_SEQUENCE_CONFIG.cutSepUnits : 0.036)) {
+          if (this.cinematicIntercept && !cinematicActive && distToLive <= (this.powerRunning ? (this._power && this._power.cfg.cutSepUnits) || POWER_SEQUENCE_CONFIG.cutSepUnits : this.trailerRunning ? 0.036 : SIM_SLOWMO_FX_CONFIG.cutSepUnits)) {
             cinematicActive = true;
             cinematicPair = ic;
             cinematicMid = ic.pos.clone().add(liveTarget).multiplyScalar(0.5);
             if (ic.targetPos && ic.targetPos.distanceTo(cinematicMid) < 0.1) cinematicMid.copy(ic.targetPos);
-            const lineYaw = Math.atan2(liveTarget.x - ic.pos.x, liveTarget.z - ic.pos.z);
-            cinematicYaw = lineYaw + Math.PI * 0.5;
-            const midAltKm = (cinematicMid.y || 0) / window.KM_TO_UNITS;
-            cinematicPitch = midAltKm > 25 ? -0.035 : -0.075;
-            cinematicDist = (this.powerRunning && this._power && this._power.cfg.finaleDistUnits) || 0.024;
             if (!this.savedCamBeforeSlowMo) {
               this.savedCamBeforeSlowMo = { ...this.targetCam };
+              this._enterSlowMoView(cinematicMid, ic.pos, liveTarget);
             }
+            cinematicYaw = this.slowMoYaw;
+            cinematicPitch = this.slowMoPitch;
+            cinematicDist = (this.powerRunning && this._power && this._power.cfg.finaleDistUnits) || this.slowMoDist || 0.024;
             this.slowMoFocusPos = cinematicMid.clone();
-            this.slowMoYaw = cinematicYaw;
-            this.slowMoPitch = cinematicPitch;
             stopSubStepsForCinematic = true;
             break;
           }
+
+          if (!ic.decided && (distToLive < 1.0 || (ic.plan && ic.threat.t >= ic.plan.t0 + 0.4 * (ic.plan.t1 - ic.plan.t0)))) this._decideOutcome(ic);
+          // Промах: цель уже сбоку или позади — дальше не наводимся. Разворот назад к ней рисовал излом на следе
+          if (ic.miss && distToLive < 2.5 && ic.elapsedSim > ic.verticalSec &&
+              (liveTarget.x - ic.pos.x) * ic.velDir.x + (liveTarget.y - ic.pos.y) * ic.velDir.y + (liveTarget.z - ic.pos.z) * ic.velDir.z < 0.35 * distToLive) {
+            this._missPassed(ic);
+            continue;
+          }
+          // Тамир: цель провалилась к самой земле — захват брошен, перехватчик уходит вверх и подрывается в небе
+          if (this._simFxOn() && (ic.system.typeId || ic.system.id) === 'iron-dome' &&
+              liveTarget.y < TAMIR_ABORT_ALT_KM * window.KM_TO_UNITS && ic.threat.t > 0.5 &&
+              !ic.threat.isCruise && ic.threat.modelType !== 'uav' && ic.threat.modelType !== 'cruise') {
+            this._startCoast(ic, 1 + 0.5 * Math.random());
+            ic.threat.interceptorLaunched = false;
+            ic.threat.noReengage = true;
+            ic.threat.ironDomeMissed = true;
+            this._log(`ЗАХВАТ СБРОШЕН · ${ic.system.name}`, `«${ic.threat.label}» ниже ${TAMIR_ABORT_ALT_KM} км — перехватчик уведён в небо`, '#f59e0b');
+            this._emitThreats();
+            continue;
+          }
+          const aimAt = ic.miss ? ic.aimAt.copy(liveTarget).add(ic.missVec) : liveTarget;
 
           // Строго физическое касание 3D-корпусов «текстура к текстуре» (без раннего взрыва в пустом воздухе!)
           const touchRadius =
@@ -15305,7 +16269,13 @@ ${LOG_V}${air}${traj}
                 ? 0.0008
                 : 0.00055;
 
-          let aimPoint = liveTarget;
+          if (ic.plan) {
+            ic.targetPos.copy(ic.plan.end);
+            this._flyTamirPlan(ic, liveTarget);
+            if (ic.miss && ic.threat.t < ic.plan.t1 && ic.pos.distanceToSquared(prevPos) > 1e-12) ic.velDir.copy(ic.pos).sub(prevPos).normalize();
+            if (stepDt > 1e-6) ic.currentSpeedKmS = Math.min(ic.maxSpeedKmS, ic.pos.distanceTo(prevPos) / (window.KM_TO_UNITS * stepDt));
+          } else {
+          let aimPoint = aimAt;
           if (distToLive > 2.5) {
             const solvedNow = this._solveExactIntercept(
               ic.pos,
@@ -15327,7 +16297,7 @@ ${LOG_V}${air}${traj}
             const thSpeedUnits = vT.length();
             const icSpeedUnits = Math.max(0.05, speedKmS * window.KM_TO_UNITS);
             // Решаем точное квадратное уравнение |rel + vT * t|^2 = (vI * t)^2 для 100% встречного удара нос-в-нос!
-            const rel = liveTarget.clone().sub(ic.pos);
+            const rel = aimAt.clone().sub(ic.pos);
             const a = vT.lengthSq() - icSpeedUnits * icSpeedUnits;
             const b = 2 * rel.dot(vT);
             const c = rel.lengthSq();
@@ -15344,13 +16314,17 @@ ${LOG_V}${air}${traj}
             } else if (b < -1e-11) {
               tLead = -c / b;
             }
-            aimPoint = liveTarget.clone().addScaledVector(vT, Math.min(tLead, 8));
+            aimPoint = aimAt.clone().addScaledVector(vT, Math.min(tLead, 8));
             if (ic.arc && icAccel > 0.99) { ic.arc.tEnd = ic.elapsedSim + tLead; ic.arc.goal.copy(aimPoint); } // на разгоне упреждение неточно
           }
           ic.targetPos.copy(aimPoint);
 
           const desiredDir = aimPoint.clone().sub(ic.pos).normalize();
-          if (ic.elapsedSim < ic.verticalSec) {
+          // Направление прошлого шага: разворот ниже ограничивается по кривизне, чтобы на траектории не было изломов
+          const prevDir = (this._icPrevDir || (this._icPrevDir = new THREE.Vector3())).copy(ic.velDir);
+          if (ic.miss && distToLive < 0.15) {
+            // у самой цели рули уже не успевают: пролёт по прямой
+          } else if (ic.elapsedSim < ic.verticalSec) {
             // Реалистичный начальный подъём вверх (особенно у «Железного купола» — сначала набор высоты, затем плавный доворот!)
             const u = ic.elapsedSim / Math.max(0.01, ic.verticalSec);
             const blend = u < 0.45 ? 0 : Math.pow((u - 0.45) / 0.55, 1.8) * 0.35;
@@ -15363,13 +16337,25 @@ ${LOG_V}${air}${traj}
                 : Math.min(1, Math.max(0.22, stepDt * (2.8 + postClimbT * 3.8)));
             ic.velDir.lerp(desiredDir, turnRate).normalize();
           }
+          // Не круче ~2 рад на единицу пути (радиус ≥ 125 м); у самой цели предел снимается, чтобы точно попасть
+          if (distToLive > 0.6 && stepUnits > 0) {
+            const maxAng = stepUnits * (2.0 + 8 * Math.max(0, 1 - (distToLive - 0.6) / 1.0));
+            const ang = prevDir.angleTo(ic.velDir);
+            if (ang > maxAng) ic.velDir.copy(prevDir.lerp(ic.velDir, maxAng / ang).normalize());
+          }
 
           if (stepUnits > 0) {
             // Двигаем перехватчик строго на stepUnits без телепортации — взрыв ТОЛЬКО в момент физического контакта!
             ic.pos.addScaledVector(ic.velDir, stepUnits);
             // Низковысотный профиль перехвата для близких целей (<= 10 км): не выше 200 м (или высоты самой цели)
-            if (ic.lowAltitudeMode) {
+            if (ic.lowAltitudeMode && ic.threat.isCruise) {
               const lowCeilY = Math.max(0.2 * window.KM_TO_UNITS, liveTarget.y + 0.04 * window.KM_TO_UNITS);
+              // К потолку выходим дугой: набор гаснет заранее, без угла на самом потолке
+              const room = (lowCeilY - ic.pos.y) / (0.12 * window.KM_TO_UNITS);
+              if (ic.velDir.y > 0 && room < 1) {
+                ic.velDir.y *= Math.max(0, 1 - stepUnits * 6 * (1 - Math.max(0, room)));
+                if (ic.velDir.lengthSq() > 1e-8) ic.velDir.normalize();
+              }
               if (ic.pos.y > lowCeilY) {
                 ic.pos.y = lowCeilY;
                 if (ic.velDir.y > 0) {
@@ -15390,6 +16376,8 @@ ${LOG_V}${air}${traj}
             }
           }
 
+          }
+
           // Точный контакт «текстура к текстуре»: проверяем минимальную дистанцию отрезка шага [prevPos -> ic.pos] до цели!
           const seg = ic.pos.clone().sub(prevPos);
           const segLenSq = seg.lengthSq();
@@ -15399,67 +16387,44 @@ ${LOG_V}${air}${traj}
             closestOnSeg = prevPos.clone().addScaledVector(seg, proj);
           }
           const hitDist = closestOnSeg.distanceTo(liveTarget);
+          if (ic.miss) {
+            // Прошёл точку максимального сближения (дальность снова растёт): мимо, цель летит дальше
+            const sep = ic.pos.distanceTo(liveTarget);
+            if (sep < ic.minSep) ic.minSep = sep;
+            if (sep > ic.minSep + 0.002 || (ic.plan && ic.threat.t >= ic.plan.t1)) this._missPassed(ic);
+            continue;
+          }
           if (hitDist <= touchRadius) {
             ic.alive = false;
             const impactPoint = closestOnSeg.clone().lerp(liveTarget, 0.5);
-            ic.pts.push(impactPoint.clone());
-            ic.line.geometry.setFromPoints(ic.pts);
+            this._closeTrail(ic, impactPoint);
             this.simGroup.remove(ic.mesh, ic.dot);
             if (ic.flare) this.simGroup.remove(ic.flare);
             if (this.focusedThreatId === ic.id) {
               this.focusedThreatId = null;
             }
             if (ic.threat.alive) {
-              const sysKey = ic.system.typeId || ic.system.id;
-              const pkPct =
-                this.systemPk && Number.isFinite(this.systemPk[sysKey])
-                  ? this.systemPk[sysKey]
-                  : 95;
-              // В Трейлере и «Power» всегда 100% чистое попадание с 1-го раза (никаких двойных перехватов в одном кадре!)
-              const isHit = this.trailerRunning || (this.powerRunning && ic.threat === this._power.th) || !!ic.threat.interceptAltKm || pkPct >= 100 || Math.random() * 100 < pkPct;
-              if (isHit) {
-                if (this.cinematicIntercept && cinematicPair === ic) {
-                  this.slowMoHoldTimer = 1.65;
-                  this.slowMoFocusPos = impactPoint.clone();
-                  stopSubStepsForCinematic = true;
-                }
-                // Суммарный импульс для формы гало перехвата: направление перехватчика плюс направление цели (только чтение)
-                const imp = ic.velDir ? ic.velDir.clone().normalize() : null;
-                if (imp && ic.threat.currentPos) {
-                  const ahead = this._threatPosAt(ic.threat, Math.min(1, ic.threat.t + 0.002)).sub(ic.threat.currentPos);
-                  if (ahead.lengthSq() > 1e-14) imp.add(ahead.normalize());
-                }
-                this._killThreat(
-                  ic.threat,
-                  impactPoint,
-                  ic.system.color,
-                  ic.system.colorHex,
-                  ic.system.name,
-                  false,
-                  imp,
-                  ic
-                );
-              } else {
-                // Промах по заданному КПД — малая вспышка самоликвидации в стороне и передача цели дальше (без двойного взрыва в кадре!)
-                const missOffset = impactPoint.clone().add(new THREE.Vector3(0.004, 0.002, 0.004));
-                this._spawnMissBurst(missOffset, ic);
-                ic.threat.interceptorLaunched = false;
-                if (cinematicPair === ic) {
-                  this.slowMoHoldTimer = 0;
-                  this.slowMoFocusPos = null;
-                  if (this.savedCamBeforeSlowMo) {
-                    this.targetCam = { ...this.savedCamBeforeSlowMo };
-                    this.camState = { ...this.savedCamBeforeSlowMo };
-                    this.savedCamBeforeSlowMo = null;
-                  }
-                }
-                this._log(
-                  `ПРОМАХ · ${ic.system.name}`,
-                  `КПД ${pkPct}% — цель «${ic.threat.label}» ушла от перехватчика`,
-                  '#f59e0b'
-                );
-                this._emitThreats();
+              if (this.cinematicIntercept && cinematicPair === ic) {
+                this.slowMoHoldTimer = 1.65;
+                this.slowMoFocusPos = impactPoint.clone();
+                stopSubStepsForCinematic = true;
               }
+              // Суммарный импульс для формы гало перехвата: направление перехватчика плюс направление цели (только чтение)
+              const imp = ic.velDir ? ic.velDir.clone().normalize() : null;
+              if (imp && ic.threat.currentPos) {
+                const ahead = this._threatPosAt(ic.threat, Math.min(1, ic.threat.t + 0.002)).sub(ic.threat.currentPos);
+                if (ahead.lengthSq() > 1e-14) imp.add(ahead.normalize());
+              }
+              this._killThreat(
+                ic.threat,
+                impactPoint,
+                ic.system.color,
+                ic.system.colorHex,
+                ic.system.name,
+                false,
+                imp,
+                ic
+              );
             } else {
               this._emitThreats();
             }
@@ -15641,6 +16606,7 @@ ${LOG_V}${air}${traj}
         }
         if (pendingCount === 0 && this.threats.length === 0 && rt.resolvedThreats > 0) {
           rt.completed = true;
+          this._refillAmmo();
           const hostileTotal = Math.max(1, rt.intercepted + rt.cityHits);
           const interceptPct = Math.round((rt.intercepted / hostileTotal) * 100);
           const grade =
@@ -15893,6 +16859,16 @@ ${LOG_V}${air}${traj}
           cinematicMid = P.meet;
         }
       }
+      // Пользователь взялся за камеру в замедлении — автокамера больше не вмешивается в угол и дистанцию
+      if (cinematicActive && this.dragMode && !this.powerRunning && !this.trailerRunning) this.slowMoUserAim = true;
+      if (this.slowMoUserAim && cinematicActive) {
+        cinematicYaw = null;
+        cinematicDist = null;
+      }
+      if (cinematicActive && cinematicYaw !== null && !this.powerRunning && !this.trailerRunning) {
+        this.slowMoYaw += SIM_SLOWMO_FX_CONFIG.viewDriftRadSec * dt;
+        cinematicYaw = this.slowMoYaw;
+      }
       const activeCamFocus = cinematicMid || focusedPos;
       if (!(cinematicActive && cinematicMid)) this._cinPrevFocusOk = false;
       if (activeCamFocus) {
@@ -15913,6 +16889,8 @@ ${LOG_V}${air}${traj}
             const mx = activeCamFocus.x - pf.x;
             const my = activeCamFocus.y - pf.y;
             const mz = activeCamFocus.z - pf.z;
+            // Кинокадр переключился на другую пару: перелёт, а не рывок
+            if (mx * mx + my * my + mz * mz > 0.008 * 0.008) this._startCamBlend(SIM_SLOWMO_FX_CONFIG.camInSec);
             if (mx * mx + my * my + mz * mz < 0.01) {
               this.camState.targetX += mx;
               this.camState.targetY += my;
@@ -15929,7 +16907,7 @@ ${LOG_V}${air}${traj}
             const cDamp = this.powerRunning ? 1 : 1 - Math.exp(-3.5 * dt);
             const sv = this._cinVel || (this._cinVel = { y: 0, p: 0, d: 0 });
             if (!wasCinPrev) { sv.y = 0; sv.p = 0; sv.d = 0; }
-            const kS = 4;
+            const kS = this.powerRunning || this.trailerRunning ? 4 : 6;
             this.camState.targetX += (activeCamFocus.x - this.camState.targetX) * cDamp;
             this.camState.targetY += (activeCamFocus.y - this.camState.targetY) * cDamp;
             this.camState.targetZ += (activeCamFocus.z - this.camState.targetZ) * cDamp;
@@ -15949,6 +16927,7 @@ ${LOG_V}${air}${traj}
               this.targetCam.pitch = this.camState.pitch;
             }
           } else {
+            if (!wasCinPrev) this._startCamBlend(SIM_SLOWMO_FX_CONFIG.camInSec);
             this.camState.targetX = activeCamFocus.x;
             this.camState.targetY = activeCamFocus.y;
             this.camState.targetZ = activeCamFocus.z;
@@ -15978,12 +16957,24 @@ ${LOG_V}${air}${traj}
         this.camState.targetZ += (this.targetCam.targetZ - this.camState.targetZ) * damp;
       }
 
-      if (this.power4 && this.power4.active) this.power4.update(simDt);
+      if (this.power4 && this.power4.active) this.power4.update(simDt);
+      // звук всех ударов о землю: замедленная съёмка (кроме Power и трейлера) — сразу, как у перехватов
+      const slow = !this.powerRunning && !this.trailerRunning && dt > 1e-6 && simDt > 0 && simDt / dt < 0.99;
+      if (this.groundImpact) this.groundImpact.update(simDt, this.camera, window.SMOKE_WIND_CONFIG.baseMs, this._impactListen, slow);
+      if (this.uavExplosion) this.uavExplosion.update(simDt, this.camera, window.SMOKE_WIND_CONFIG.baseMs);
+      if (this.cruiseExplosion) this.cruiseExplosion.update(simDt, this.camera, window.SMOKE_WIND_CONFIG.baseMs);
+      if (this.ghadrExplosion) this.ghadrExplosion.update(simDt, this.camera, window.SMOKE_WIND_CONFIG.baseMs);
+      if (this.ballisticExplosion) this.ballisticExplosion.update(simDt, this.camera, window.SMOKE_WIND_CONFIG.baseMs);
+      if (this.gradExplosion) this.gradExplosion.update(simDt, this.camera, window.SMOKE_WIND_CONFIG.baseMs);
+      if (this.uavImpactAudio) this.uavImpactAudio.update(simDt, this._uavImpactListen, this._soundDistM, slow);
+      if (this.cruiseImpactAudio) this.cruiseImpactAudio.update(simDt, this._cruiseImpactListen, this._soundDistM, slow);
+      if (this.ballisticImpactAudio) this.ballisticImpactAudio.update(simDt, this._ballisticImpactListen, this._soundDistM, slow);
       const booms = this.pendingBooms;
       if (booms && booms.length && simDt > 0) {
         for (let i = booms.length - 1; i >= 0; i--) {
-          booms[i].left -= simDt;
-          if (booms[i].left <= 0) this._playInterceptExplosionSound(booms.splice(i, 1)[0].pos, true);
+          const b = booms[i];
+          b.age += simDt;
+          if (slow || b.age * 0.34 >= this.camera.position.distanceTo(b.pos) / window.KM_TO_UNITS || b.age > 600) this._playInterceptExplosionSound(booms.splice(i, 1)[0].pos, true);
         }
       }
 
@@ -15995,7 +16986,7 @@ ${LOG_V}${air}${traj}
           this._applyLookAnchor(this.camState);
         }
       }
-      const { yaw, pitch, distance: curDist, targetX, targetY, targetZ } = this.camState;
+      const { yaw, pitch, distance: curDist, targetX, targetY, targetZ } = this._blendedCam(dt);
       const horiz = curDist * Math.cos(pitch);
       const camX = targetX + Math.sin(yaw) * horiz;
       const camZ = targetZ + Math.cos(yaw) * horiz;
@@ -16020,9 +17011,19 @@ ${LOG_V}${air}${traj}
         this.camera.lookAt(targetX, targetY, targetZ);
       } else {
         const maxY = CAMERA_CONTROL_CONFIG.maxAltKm * window.KM_TO_UNITS;
-        this.camera.position.set(camX, Math.min(maxY, Math.max(camY, terrainAtCam + this.camCtl.minAltKm * window.KM_TO_UNITS)), camZ);
-        this.camera.lookAt(targetX, lookY, targetZ);
+        const posY = Math.max(camY, terrainAtCam + this.camCtl.minAltKm * window.KM_TO_UNITS);
+        // Потолок высоты: точка взгляда опускается вместе с камерой, иначе взгляд сам запрокидывался бы вверх
+        const over = Math.max(0, posY - maxY);
+        if (over > 0) {
+          this.camState.targetY -= over;
+          this.targetCam.targetY -= over;
+        }
+        this.camera.position.set(camX, posY - over, camZ);
+        this.camera.lookAt(targetX, lookY - over, targetZ);
       }
+      if (this.groundImpact) this.groundImpact.shake(this.camera, simDt);
+      if (this.ghadrExplosion) this.ghadrExplosion.shake(this.camera, simDt);
+      if (this.ballisticExplosion) this.ballisticExplosion.shake(this.camera, simDt);
       this.spentStages.draw();
       this._drawVacuumHalos();
       this._drawExoHalos();
@@ -16030,11 +17031,12 @@ ${LOG_V}${air}${traj}
       this._drawLiquidPlumes();
       this.solidPlume.draw();
 
-      // Обновляем центр сферической оболочки атмосферы 1:1 под текущую область обзора камеры
+      // Центр сферы атмосферы — строго под камерой. Под точкой взгляда (она бывает за тысячи км) сфера у горизонта
+      // уходила под карту, и её край рисовал над горизонтом лишнюю дугу
       if (this.atmosphereMesh && this.atmosphereUniforms && this.showAtmosphere) {
-        const ax = targetX;
+        const ax = this.camera.position.x;
         const ay = -this.atmoEarthRadius;
-        const az = targetZ;
+        const az = this.camera.position.z;
         this.atmosphereMesh.position.set(ax, ay, az);
         this.atmosphereUniforms.uSphereCenter.value.set(ax, ay, az);
         this.atmosphereUniforms.uCamDist.value = curDist;
@@ -16043,19 +17045,23 @@ ${LOG_V}${air}${traj}
       // Высота камеры над уровнем моря для дымки (км)
       HAZE_UNIFORMS.uHazeCamAltKm.value = Math.max(0, this.camera.position.y) * 4.0;
       HAZE_UNIFORMS.uHazeCamPos.value.copy(this.camera.position);
+      HAZE_UNIFORMS.uHazeAgl.value = Math.max(0, this.camera.position.y - (this.showTerrain3D ? this.getTerrainY(this.camera.position.x, this.camera.position.z) : 0));
       HAZE_UNIFORMS.uSeaTime.value = (performance.now() / 1000) % 1000;
 
       // Обновляем объёмные 3D-облака (дрейф по ветру и мягкое рассеивание в упор)
-      this._updateClouds3D(dt);
+      this._updateClouds3D(dt, simDt);
 
       // Обновляем событийный режиссёр трейлера (если запущен)
       if (this.trailerRunning) {
         this._updateTrailer(dt);
       }
 
+      if (this.ambient) this.ambient.update(dt, dt > 1e-6 ? simDt / dt : 0, this.camera.position, window.KM_TO_UNITS, this.soundEnabled);
+
       // Обновляем пространственный звук двигателей «Гадр» и «Шахаб-3» с затуханием от расстояния до камеры
       this._updateBallisticAudio();
-      this._updatePlumeAudio(simDt, dt > 1e-6 ? simDt / dt : 0);
+      this._updatePlumeAudio(simDt, dt > 1e-6 ? simDt / dt : 0);
+      this._followSounds(); // играющие взрывы тише с удалением камеры
       // Фронты ударных волн растут только от simDt: пауза замораживает и их
       if (this.interceptAudio && this.soundEnabled) this.interceptAudio.update(simDt, this.camera, window.KM_TO_UNITS, dt > 1e-6 ? simDt / dt : 0,
         !!(this.powerRunning && this._power && this._power.phase === 'INTERCEPT_SLOWMO_FINALE')); // остальные замедления видны по самому темпу
@@ -16073,6 +17079,7 @@ ${LOG_V}${air}${traj}
       }
 
       if (this._warmMesh || this._warmQueue.length) this._prewarmModels();
+      else if (!this._blastsWarm) { this._blastsWarm = true; this.renderer.compile(this.scene, this.camera); } // шейдеры взрывов собираются заранее, чтобы первый удар о землю не замирал
       this._runTileJobs();
       this._hideTinyModels();
 
@@ -16126,11 +17133,14 @@ ${LOG_V}${air}${traj}
 
       // Адаптивный размер подписей тактических маркеров точек ПВО (кнопка «📍 ПВО»)
       if (this.showBatteryMarkers && this.batteryMarkers) {
-        Object.values(this.batteryMarkers).forEach(({ group, label }) => {
+        Object.values(this.batteryMarkers).forEach(({ group, label, sys }) => {
+          // метка стоит на самой установке, на уровне земли под ней (а не висит на общей высоте)
+          const lp = sys.launcherPos;
+          if (lp) group.position.set(lp.x, lp.y - 0.003, lp.z);
           group.getWorldPosition(worldPos);
-          const distToCam = Math.max(0.15, this.camera.position.distanceTo(worldPos));
-          const labelH = Math.max(0.002, distToCam * 0.02);
-          label.position.set(0, labelH * 0.95, 0);
+          const distToCam = Math.max(0.01, this.camera.position.distanceTo(worldPos));
+          const labelH = distToCam * 0.02;
+          label.position.set(0, Math.max(labelH * 0.95, 0.0062), 0);
           label.scale.set(labelH * (label.userData.aspect || 3.2), labelH, 1);
         });
       }
@@ -16139,9 +17149,9 @@ ${LOG_V}${air}${traj}
       if (this.showThreatLauncherMarkers && this.threatLauncherMarkers) {
         this.threatLauncherMarkers.forEach(({ group, label }) => {
           group.getWorldPosition(worldPos);
-          const distToCam = Math.max(0.15, this.camera.position.distanceTo(worldPos));
-          const labelH = Math.max(0.002, distToCam * 0.02);
-          label.position.set(0, labelH * 0.95, 0);
+          const distToCam = Math.max(0.01, this.camera.position.distanceTo(worldPos));
+          const labelH = distToCam * 0.02;
+          label.position.set(0, Math.max(labelH * 0.95, 0.0048), 0);
           label.scale.set(labelH * (label.userData.aspect || 3.2), labelH, 1);
         });
       }

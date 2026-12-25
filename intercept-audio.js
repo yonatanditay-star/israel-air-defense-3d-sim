@@ -14,8 +14,9 @@
     airCutRefKm: 0.55,
     airCutPow: 1.35,
     groundTempK: 295,
-    voiceLimit: 16,
-    poolSize: 56,
+    voiceLimit: 16, gameVoiceLimit: 32, // в игре — залпы по сотне целей
+    poolSize: 384,           // фронты в пути (задержка звука)
+    farCooldownSec: 0.025, nearKm: 3, // на ускорении прореживаются только дальние перехваты
     cameraJumpKm: 8,         // только настоящая склейка гасит прошедший фронт, не облёт камерой
     warpCooldownFrom: 6,
     warpCooldownSec: 0.1,
@@ -285,8 +286,24 @@
       const edge = clamp((S.maxAudibleDistKm - distKm) / (S.maxAudibleDistKm * 0.15), 0, 1);
       // громкость и фильтр — относительно дистанции записи: на 0,8 км файл звучит как есть
       const g = (S.boost || CFG.sampleBoost) * Math.min(1.4, S.baseGain * (1 + ref / S.refGainKm) / (1 + distKm / S.refGainKm)) * edge * Math.pow(gainMul, CFG.sampleDensPow);
-      while (this.voices.length && this.voices[0].end < now) this._drop(this.voices.shift());
-      while (this.voices.length >= CFG.voiceLimit) this._drop(this.voices.shift(), true);
+      let w = 0;
+      for (let i = 0; i < this.voices.length; i++) {
+        const q = this.voices[i];
+        if (q.end < now) this._drop(q); else this.voices[w++] = q;
+      }
+      this.voices.length = w;
+      // все заняты: уступает самый тихий сейчас (громкость × остаток записи), а не самый первый
+      if (w >= (this.game ? CFG.gameVoiceLimit : CFG.voiceLimit)) {
+        let low = Infinity, q = -1;
+        for (let i = 0; i < w; i++) {
+          const v = this.voices[i], left = v.amp ? v.amp * Math.min(1, (v.end - now) / v.len) : 0;
+          if (left < low) { low = left; q = i; }
+        }
+        if (low > g) return;
+        this._drop(this.voices[q], true);
+        this.voices[q] = this.voices[w - 1];
+        this.voices.length = w - 1;
+      }
       const src = ctx.createBufferSource();
       src.buffer = buf;
       src.playbackRate.value = rate * (1 + (Math.random() - 0.5) * 0.06);
@@ -300,16 +317,22 @@
       panner.pan.value = clamp(pan, -1, 1);
       src.connect(lp).connect(gain).connect(panner).connect(this.sampleIn);
       src.start(now);
-      this.voices.push({ sources: [src], nodes: [lp, gain, panner], out: gain, end: now + buf.duration / src.playbackRate.value + 0.1 });
+      const len = buf.duration / src.playbackRate.value + 0.1;
+      this.voices.push({ sources: [src], nodes: [lp, gain, panner], out: gain, end: now + len, len, amp: g });
     }
 
     // Взрыв в мировой точке (позиция в единицах сцены, 1 ед. = 1 / kmToUnits км)
     emit(x, y, z, altKm, cls, intensity) {
       let e = null;
       for (let i = 0; i < this.pool.length; i++) if (!this.pool[i].on) { e = this.pool[i]; break; }
-      if (!e) { // пул занят — самый старый фронт
-        e = this.pool[0];
-        for (let i = 1; i < this.pool.length; i++) if (this.pool[i].ageSimSec > e.ageSimSec) e = this.pool[i];
+      if (!e) { // пул занят — уступает самый дальний от камеры фронт; новый, ещё более дальний, не берётся
+        const c = this.camPos;
+        let far = -1;
+        for (let i = 0; i < this.pool.length; i++) {
+          const q = this.pool[i], d = c ? (q.x - c.x) ** 2 + (q.y - c.y) ** 2 + (q.z - c.z) ** 2 : q.ageSimSec;
+          if (d > far) { far = d; e = q; }
+        }
+        if (c && (x - c.x) ** 2 + (y - c.y) ** 2 + (z - c.z) ** 2 > far) return;
       }
       e.on = true; e.x = x; e.y = y; e.z = z; e.altKm = altKm;
       e.cls = cls === 'arrow-3' || CFG.classes[cls] ? cls : 'iron-dome';
@@ -325,6 +348,7 @@
         this.bus.gain.setTargetAtTime(this.paused ? 0 : 1, this.ctx.currentTime, 0.015);
       }
       const c = camera.position, m = camera.matrixWorld.elements;
+      this.camPos = c;
       const camKm = Math.max(0, c.y / kmToUnits);
       for (let i = 0; i < this.pool.length; i++) {
         const e = this.pool[i];
@@ -368,7 +392,8 @@
       }
       this._status(`${dist.toFixed(dist < 1 ? 2 : 1)} км · задержка ${delay.toFixed(1)} с · ${Math.round(c * 1000)} м/с${dens < 0.01 ? ' · почти неслышно' : ''}`);
       if (dens < 0.004) return;
-      if (scale > CFG.warpCooldownFrom && now - this.lastRealTrigger < CFG.warpCooldownSec) return;
+      const cool = !this.game ? CFG.warpCooldownSec : dist > CFG.nearKm ? CFG.farCooldownSec : 0;
+      if (scale > CFG.warpCooldownFrom && now - this.lastRealTrigger < cool) return;
       this.lastRealTrigger = now;
       if (this.onArrive) this.onArrive(dist);
       const rate = !CFG.lagMap && scale >= 0.1 && scale <= 0.5 ? 0.78 + 0.22 * ((scale - 0.1) / 0.4) : 1;

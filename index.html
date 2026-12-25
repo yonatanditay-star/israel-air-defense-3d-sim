@@ -25,7 +25,7 @@
   <link rel="icon" type="image/png" href="icons/icon-192.png" />
   <link rel="stylesheet" href="styles.css?v=20261230a" />
   <link rel="stylesheet" href="mobile.css?v=20261226a" />
-  <link rel="stylesheet" href="desktop-ui.css?v=20270109a" />
+  <link rel="stylesheet" href="desktop-ui.css?v=20270110f" />
   <script>
     // Телефон или планшет: включаем мобильный интерфейс (mobile.css + mobile.js). На ПК класс не ставится.
     // Для проверки на компьютере: ?mobile=1
@@ -90,6 +90,7 @@
             <button class="cam-btn icon-toggle active" id="btnMapStyle" title="Переключить стиль карты (Спутник / Тактическая)">Спутник</button>
             <button class="cam-btn icon-toggle active" id="btnAtmosphere" title="Показать/скрыть реалистичную 1:1 атмосферу Земли">Атмосфера</button>
             <button class="cam-btn icon-toggle active" id="btnClouds" title="Показать/скрыть пышные 3D-облака">Облака</button>
+            <button class="cam-btn icon-toggle" id="btnClouds2" title="Показать/скрыть объёмные кучевые облака">Облака 2</button>
             <button class="cam-btn icon-toggle active" id="btnHaze" title="Показать/скрыть дымку у горизонта (воздушная перспектива)">Дымка</button>
             <button class="cam-btn icon-toggle" id="btnGrain" title="Показать/скрыть зерно плёнки, как у настоящей камеры">Зерно</button>
             <button class="cam-btn icon-toggle active" id="btnTerrain3D" title="Показать/скрыть 3D-рельеф гор Израиля">3D-горы</button>
@@ -699,6 +700,18 @@
             </div>
             <span class="sm-vis-pill" id="smCloudsState">ВКЛ</span>
           </label>
+
+          <label class="sm-vis-toggle" id="smVisClouds2Label">
+            <input type="checkbox" id="smToggleClouds2" />
+            <svg class="sm-vis-svg" viewBox="0 0 24 24" fill="none" stroke="#e2e8f0" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M6.5 19h11a4 4 0 0 0 .9-7.9A5.5 5.5 0 0 0 7.8 9.2 3.8 3.8 0 0 0 6.5 19z" />
+            </svg>
+            <div class="sm-vis-text">
+              <span class="sm-vis-title">Облака 2</span>
+              <span class="sm-vis-sub">Объёмные кучевые с тенями</span>
+            </div>
+            <span class="sm-vis-pill" id="smClouds2State">ВЫКЛ</span>
+          </label>
  
           <label class="sm-vis-toggle" id="smVisGrainLabel">
             <input type="checkbox" id="smToggleGrain" />
@@ -866,6 +879,7 @@
             </div>
           </div>
         </div>
+        <p style="margin:0 0 10px; font-size:11px; opacity:0.65;">Sound of rocket impacts: «Artillery Shell Explosions Distant 01» by <a href="https://freesound.org/people/KVV_Audio/sounds/800710/" target="_blank" rel="noopener">KVV_Audio</a> (<a href="https://creativecommons.org/licenses/by-nc/4.0/" target="_blank" rel="noopener">CC BY-NC 4.0</a>), «Impact Explosion» by <a href="https://freesound.org/people/CGEffex/sounds/100773/" target="_blank" rel="noopener">CGEffex</a> (<a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener">CC BY 4.0</a>); trimmed and filtered. Sound of drone impacts: «Distance Explosion Sound» by <a href="https://freesound.org/people/SoundFX.studio/sounds/456272/" target="_blank" rel="noopener">SoundFX.studio</a> (<a href="https://creativecommons.org/licenses/by-nc/4.0/" target="_blank" rel="noopener">CC BY-NC 4.0</a>); trimmed and filtered.</p>
         <button class="sim-btn primary-salvo" id="btnStartOk" style="width:100%; justify-content:center;">Понятно, к симуляции</button>
       </div>
     </div>
@@ -878,21 +892,36 @@
     <button class="power-opt" role="menuitem" data-power="3"><b>Power 3</b><span>РСЗО → «Железный купол»</span></button>
     <button class="power-opt" role="menuitem" data-power="4" title="Хайфа · дневной залп · 67 с"><b>Power 4</b><span>Хайфа · дневной залп</span></button>
     <button class="power-opt" role="menuitem" data-power="5" title="Трейлер · Ливан и Крайот · 32 с"><b>Power 5</b><span>Трейлер: залп и перехваты</span></button>
+    <button class="power-opt" role="menuitem" data-power="6"><b>Power 6</b><span>«Шахаб-3» → удар без перехвата</span></button>
   </div>
-  <script src="i18n.js?v=20270104a"></script>
+  <script src="i18n.js?v=20270116p6"></script>
   <script src="vendor/three-0.128.0.min.js"></script>
   <script src="data.js?v=20261224a"></script>
   <script src="staging3d.js?v=20261221s"></script>
-  <script src="solid-plume.js?v=20270106a"></script>
+  <script src="solid-plume.js?v=20270113c"></script>
   <script src="reentry-sound.js?v=20261220m7"></script>
-  <script src="plume-audio.js?v=20270107a"></script>
-  <script src="intercept-audio.js?v=20270107a"></script>
+  <script src="plume-audio.js?v=20270114a"></script>
+  <script src="intercept-audio.js?v=20270114a"></script>
   <script src="power4.js?v=20270102a"></script>
   <script src="power5.js?v=20270108l"></script>
   <script src="film-grain.js?v=20270104a"></script>
-  <script src="engine3d.js?v=20270109a"></script>
-  <script src="app.js?v=20270104a"></script>
+  <script src="ambient-audio.js?v=20270110a"></script>
+  <script src="clouds2.js?v=20270115a"></script>
+  <script src="ground-impact.js?v=38"></script>
+  <script src="uav-explosion.js?v=2"></script>
+  <script src="ballistic-explosion.js?v=1"></script>
+  <script src="ballistic-impact-audio.js?v=2"></script>
+  <script src="cruise-explosion.js?v=1"></script>
+  <script src="grad-explosion.js?v=1"></script>
+  <script src="uav-impact-audio.js?v=20270116s"></script>
+  <script src="cruise-impact-audio.js?v=3"></script>
+  <script src="shahab3-model.js?v=1"></script>
+  <script src="engine3d.js?v=20270116vs3"></script>
+  <script src="warhead-fire.js?v=2"></script>
+  <script src="power6.js?v=2"></script>
+  <script src="app.js?v=20270111a"></script>
   <script src="mobile.js?v=20261226a"></script>
-  <script src="desktop-ui.js?v=20270109a"></script>
+  <script src="desktop-ui.js?v=20270116p6"></script>
+  <script src="site-card.js?v=20270110h"></script>
 </body>
 </html>

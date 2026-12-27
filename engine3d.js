@@ -9971,7 +9971,57 @@ ${LOG_V}${air}${traj}
       group.add(outerPt, corePt, label);
 
       this.threatLauncherMarkersGroup.add(group);
+      // точка и подпись вместе стоят над моделью и рисуются поверх неё
+      outerPt.material.depthTest = corePt.material.depthTest = false;
       this.threatLauncherMarkers.push({ group, label, presetKey, launcher });
+    }
+
+    // Габариты модели установки в мире. Пересчёт не чаще раза в полсекунды: у ПУ поднимается стрела и уходит ракета
+    unitBox(model) {
+      const cache = this._unitBoxes || (this._unitBoxes = new WeakMap());
+      const now = performance.now();
+      let c = cache.get(model);
+      if (!c) cache.set(model, (c = { box: new THREE.Box3(), at: -1e9 }));
+      if (now - c.at > 500) {
+        c.at = now;
+        c.box.setFromObject(model);
+      }
+      return c.box;
+    }
+
+    // Метка установки: точка прямо под названием, обе выше верхнего края модели на экране и не заходят на неё.
+    // Издалека модель меньше пикселя, и точка стоит ровно на месте установки
+    _placeUnitMarker(group, label, model) {
+      const cam = this.camera;
+      const T = this._mkTmp || (this._mkTmp = { r: new THREE.Vector3(), u: new THREE.Vector3(), f: new THREE.Vector3(), o: new THREE.Vector3(), p: new THREE.Vector3() });
+      cam.matrixWorld.extractBasis(T.r, T.u, T.f);
+      T.o.copy(group.position).sub(cam.position);
+      const dist = Math.max(0.01, T.o.length());
+      const labelH = dist * 0.02;
+      const depth = -T.o.dot(T.f);
+      const base = T.o.dot(T.u);
+      let lift = 0;
+      let low = 0;
+      if (model && dist < 3 && depth > 0) {
+        const { min, max } = this.unitBox(model);
+        for (let i = 0; i < 8; i++) {
+          T.p.set(i & 1 ? max.x : min.x, i & 2 ? max.y : Math.max(min.y, group.position.y), i & 4 ? max.z : min.z).sub(cam.position);
+          const d = -T.p.dot(T.f);
+          if (d <= depth * 0.2) continue;
+          const up = (T.p.dot(T.u) / d) * depth - base;
+          lift = Math.max(lift, up);
+          low = Math.min(low, up);
+        }
+      }
+      const gap = labelH * 0.6 * Math.min(1, lift / labelH);
+      // Вплотную верх модели уходит за край экрана: тогда метка встаёт под установкой, а не пропадает
+      const half = depth * Math.tan((cam.fov * Math.PI) / 360);
+      if (base < half && base + lift + gap + labelH * 1.6 > half) lift = Math.max(low - gap - labelH * 2.1, -half - base + labelH * 0.5) - gap;
+      const [outerPt, corePt] = group.children;
+      outerPt.position.copy(T.u).multiplyScalar(lift + gap);
+      corePt.position.copy(outerPt.position);
+      label.position.copy(T.u).multiplyScalar(lift + gap + labelH);
+      label.scale.set(labelH * (label.userData.aspect || 3.2), labelH, 1);
     }
 
     setShowThreatLauncherMarkers(val) {
@@ -13058,6 +13108,63 @@ ${LOG_V}${air}${traj}
       return hi;
     }
 
+    // Прогноз для карточки установки: цель проигрывается вперёд той же физикой и теми же правилами пуска, что и в бою.
+    // Секунды симуляции: impactSec — до падения, launchSec — до пуска перехватчика, hitSec — до перехвата (null — пуска не будет)
+    predictEngagement(threat) {
+      const sys = threat.assignedSystem;
+      const rule = threat.assignedRule;
+      const U = window.KM_TO_UNITS;
+      const canFire = sys && rule && !threat.interceptorLaunched && !threat.noReengage && !threat.ironDomeMissed;
+      const heavy = threat.modelType === 'ballistic' || threat.modelType === 'ghadr';
+      const sepAltKm = Math.min(80, Math.max(15, ((threat.peakY || 0) / U) * 0.92));
+      const near = this.camState.distance < 0.25 && Math.hypot(this.camState.targetX, this.camState.targetZ) < 0.25;
+      const minT = near ? 0.002 : 0.04;
+      const sid = sys && (sys.typeId || sys.id);
+      const freeRange = !rule || rule.terminalOnly || sid === 'arrow-3' || sid === 'arrow-2' || threat.modelType === 'rocket';
+      const bat = sys && (sys.launcherPos || sys.centerXZ);
+      const ghost = Object.create(threat); // настоящая цель не меняется
+      const ready = (t, el) => {
+        if (t < minT) return null;
+        ghost.t = t;
+        ghost.elapsedSim = el;
+        ghost.currentPos = this._threatPosAt(threat, t);
+        // крылатую ракету и БПЛА дальние батареи ждут до своей дальности
+        if (!freeRange && Math.hypot(ghost.currentPos.x - bat.x, ghost.currentPos.z - bat.z) / U > rule.maxRangeKm * 1.12) return null;
+        ghost.stageSeparated = threat.stageSeparated || (heavy && (t >= 0.45 || ghost.currentPos.y / U >= sepAltKm));
+        const ev = this._evaluateBatteryForThreat(ghost, sys, rule, true);
+        return ev && ev.readyToFire && ev.solved ? ev : null;
+      };
+      // высота встречи у каждого РСЗО своя: выбираем её здесь так же, как в расчёте пуска, чтобы прогноз не прыгал
+      if (threat.interceptAltJitterKm === undefined) threat.interceptAltJitterKm = (Math.random() - 0.5) * 1.8;
+
+      const h = Math.max(0.05, ((1 - threat.t) * threat.durationSec) / 320);
+      const EVERY = 8;
+      let t = threat.t;
+      let el = threat.elapsedSim;
+      let sec = 0;
+      let prev = { t, el, sec };
+      let launch = null;
+      for (let i = 0; t < 1 && i < 4000; i++) {
+        if (canFire && !launch && i % EVERY === 0) {
+          const ev = ready(t, el);
+          if (ev) {
+            launch = { sec, dt: ev.solved.dt };
+            for (let k = 0, lo = 0, hi = 1; i > 0 && k < 7; k++) {
+              const m = (lo + hi) / 2;
+              const e = ready(prev.t + (t - prev.t) * m, prev.el + (el - prev.el) * m);
+              if (e) { hi = m; launch = { sec: prev.sec + (sec - prev.sec) * m, dt: e.solved.dt }; } else lo = m;
+            }
+          }
+          prev = { t, el, sec };
+        }
+        const alt = this._threatPosAt(threat, t).y / U;
+        t += (h / threat.durationSec) * this._accelFactor(el, threat.boostSec) * this._ballisticSpeedMod(threat, t, alt);
+        el += h;
+        sec += h;
+      }
+      return { impactSec: sec, launchSec: launch ? launch.sec : null, hitSec: launch ? launch.sec + launch.dt : null };
+    }
+
     _estimateTimeToIntercept(ic) {
       if (!ic || !ic.alive || !ic.threat || !ic.threat.alive) return null;
       const thPos = ic.threat.currentPos || this._threatPosAt(ic.threat, Math.min(1, ic.threat.t));
@@ -15478,6 +15585,7 @@ const flash0 = this.particles.length;
         lastBmcCheckSim: -1,
         interceptT: 1.05,
         interceptorLaunched: false,
+        launcherId: fixedLauncher ? fixedLauncher.id : null, // с какой ПУ пущена: карточка ПУ показывает свои ракеты
         ironDomeMissed: false, // «Железный купол» уже отработал и промахнулся: цель летит до земли, повторного пуска нет
         alive: true,
         pts: mlrsLauncher
@@ -18413,22 +18521,15 @@ const flash0 = this.particles.length;
           // метка стоит на самой установке, на уровне земли под ней (а не висит на общей высоте)
           const lp = sys.launcherPos;
           if (lp) group.position.set(lp.x, lp.y - 0.003, lp.z);
-          group.getWorldPosition(worldPos);
-          const distToCam = Math.max(0.01, this.camera.position.distanceTo(worldPos));
-          const labelH = distToCam * 0.02;
-          label.position.set(0, Math.max(labelH * 0.95, 0.0062), 0);
-          label.scale.set(labelH * (label.userData.aspect || 3.2), labelH, 1);
+          this._placeUnitMarker(group, label, sys.unitGroup);
         });
       }
 
       // Адаптивный размер подписей маркеров пусковых установок угроз (кнопка «🎯 ПУ»)
       if (this.showThreatLauncherMarkers && this.threatLauncherMarkers) {
-        this.threatLauncherMarkers.forEach(({ group, label }) => {
-          group.getWorldPosition(worldPos);
-          const distToCam = Math.max(0.01, this.camera.position.distanceTo(worldPos));
-          const labelH = distToCam * 0.02;
-          label.position.set(0, Math.max(labelH * 0.95, 0.0048), 0);
-          label.scale.set(labelH * (label.userData.aspect || 3.2), labelH, 1);
+        this.threatLauncherMarkers.forEach(({ group, label, launcher }) => {
+          if (launcher.basePos) group.position.copy(launcher.basePos);
+          this._placeUnitMarker(group, label, launcher.root);
         });
       }
 

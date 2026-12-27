@@ -1229,6 +1229,8 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       this.lastTelemetryPush = 0;
       this.stats = { launched: 0, interceptorsLaunched: 0, intercepted: 0, missed: 0 };
 
+      // Карта на экране: можно качать тяжёлые записи ударов. Первый пуск не ждёт карту
+      window.PVO_MAP_READY = new Promise((done) => (this._mapReady = done));
       this._initThree();
       this.glowTex = this._makeSoftGlowTexture();
       this._warmQueue = ['uav', 'rocket', 'cruise', 'ghadr', 'ballistic', 'tamir', 'stunner', 'arrow2', 'arrow3'];
@@ -1347,6 +1349,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       this._pixelRatio = Math.min(window.devicePixelRatio || 1, this.touchUi ? 1.75 : 2);
       this.renderer.setPixelRatio(this._pixelRatio);
       this.renderer.setClearColor(0x040b15, 1);
+      this.shaderWarm = new window.ShaderWarm(this.renderer); // шейдеры собираются параллельно и не замораживают страницу (shader-warm.js)
 
       this.scene = new THREE.Scene();
 
@@ -7863,48 +7866,81 @@ ${LOG_V}${air}${traj}
         this._warmMesh = null;
       }
       const type = this._warmQueue.pop();
-      if (!type) return;
-      const m = this._createVehicleMesh(type, 0xffffff);
-      m.traverse((o) => (o.frustumCulled = false));
-      m.scale.setScalar(1e-7);
+      if (type) { // сначала модели собираются, а их шейдеры уходят видеокарте
+        const m = this._createVehicleMesh(type, 0xffffff);
+        m.traverse((o) => (o.frustumCulled = false));
+        m.scale.setScalar(1e-7);
+        (this._warmModels = this._warmModels || []).push([m, this.shaderWarm.add(this.scene, this.camera, (fn) => m.traverse(fn))]);
+        return;
+      }
+      const i = this._warmModels.findIndex(([, ready]) => ready() || this._warmLate());
+      if (i < 0) return;
+      const m = this._warmModels.splice(i, 1)[0][0];
       m.position.copy(this.camera.position).addScaledVector(this.camera.getWorldDirection(new THREE.Vector3()), 5);
       this.scene.add(m);
       this._warmMesh = m;
     }
 
+    // Видеокарта так и не ответила, что шейдеры готовы: дальше ждать нечего, они дособираются при отрисовке
+    _warmLate() { return performance.now() - this._firstDraw > 30000; }
+
+    // Шейдеры всего скрытого (взрывы, ступени, эффекты) уходят видеокарте разом
+    _warmBlasts() {
+      const undo = this.spentStages && this.spentStages.fall && this.spentStages.fall.warm();
+      this._blastsReady = this.shaderWarm.add(this.scene, this.camera, (fn) => this.scene.traverse(fn));
+      if (undo) undo();
+      this._buildWarmList();
+      const tiles = this.shaderWarm.add(this._warmScene, this.camera, (fn) => this._warmList.forEach(fn)), rest = this._blastsReady;
+      this._blastsReady = () => rest() && tiles();
+    }
+
+    // Первый кадр рисуется, когда готовы шейдеры того, что на нём видно. До этого меню и кнопки уже работают
+    _firstFrameReady() {
+      if (this._firstDraw) return true;
+      const now = performance.now();
+      if (!this._firstWait) {
+        this._firstWait = this.shaderWarm.add(this.scene, this.camera, (fn) => this.scene.traverseVisible((o) => { if (o.layers.test(this.camera.layers)) fn(o); }));
+        this._firstWaitAt = now;
+      }
+      if (!this._firstWait() && now - this._firstWaitAt < 15000) return false;
+      this._firstDraw = now;
+      return true;
+    }
+
     // Шейдеры плиток карты собирались по 0,25–0,3 с прямо в игре: на старте, при первом спуске к земле и при первом
     // отдалении. Здесь все варианты собираются заранее, по одному за несколько кадров. Затем каждый скрытый эффект один раз
     // рисуется в крошечную картинку: видеокарта готовит его до боя, а не в миг первого удара
-    _warmDraws() {
-      if (!this._warmList) {
-        const list = (this._warmList = []), geo = new THREE.PlaneGeometry(1e-6, 1e-6), px = new THREE.DataTexture(new Uint8Array(4), 1, 1);
-        geo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(12), 3));
-        px.needsUpdate = true;
-        const tile = { z: 8, x: 0, y: 0 };
-        for (const [sea, flat, map, am] of [['tint', false, 1, 0], ['cut', false, 1, 0], ['tint', true, 0, 1], ['tint', true, 1, 1]]) {
-          const m = new THREE.MeshBasicMaterial({ vertexColors: !flat, transparent: true, opacity: 0, map: map ? px : null, alphaMap: am ? px : null, depthWrite: false });
-          setupTileShader(m, sea, 0, tile, flat);
-          list.push(new THREE.Mesh(geo, m)); // материалы остаются в памяти: пока они есть, шейдер не выгружается
-        }
-        const seen = new Set();
-        const walk = (o, hidden) => {
-          const h = hidden || !o.visible || !o.layers.test(this.camera.layers), m = o.material, g = o.geometry;
-          if (h && m && !Array.isArray(m) && !m.lights && (m.isShaderMaterial || m.isMeshBasicMaterial || m.isPointsMaterial || m.isLineBasicMaterial) && g && g.attributes.position && !seen.has(m)) {
-            seen.add(m);
-            const q = o.isInstancedMesh ? new THREE.InstancedMesh(g, m, 1) : o.isPoints ? new THREE.Points(g, m) : o.isLineSegments ? new THREE.LineSegments(g, m) : o.isLine ? new THREE.Line(g, m) : o.isMesh ? new THREE.Mesh(g, m) : null;
-            if (q && o.instanceColor) q.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(3), 3);
-            if (q) list.push(q);
-          }
-          for (const c of o.children) walk(c, h);
-        };
-        walk(this.scene, false);
-        this._warmLeft = list.length;
-        this._warmScene = new THREE.Scene();
-        this._warmScene.fog = this.scene.fog;
-        this.scene.traverseVisible((o) => { if (o.isLight) this._warmScene.add(o.clone()); }); // число ламп входит в ключ шейдера
-        this._warmTarget = new THREE.WebGLRenderTarget(4, 4);
-        this._warmTarget.texture.encoding = this.renderer.outputEncoding;
+    _buildWarmList() {
+      const list = (this._warmList = []), geo = new THREE.PlaneGeometry(1e-6, 1e-6), px = new THREE.DataTexture(new Uint8Array(4), 1, 1);
+      geo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(12), 3));
+      px.needsUpdate = true;
+      const tile = { z: 8, x: 0, y: 0 };
+      for (const [sea, flat, map, am] of [['tint', false, 1, 0], ['cut', false, 1, 0], ['tint', true, 0, 1], ['tint', true, 1, 1]]) {
+        const m = new THREE.MeshBasicMaterial({ vertexColors: !flat, transparent: true, opacity: 0, map: map ? px : null, alphaMap: am ? px : null, depthWrite: false });
+        setupTileShader(m, sea, 0, tile, flat);
+        list.push(new THREE.Mesh(geo, m)); // материалы остаются в памяти: пока они есть, шейдер не выгружается
       }
+      const seen = new Set();
+      const walk = (o, hidden) => {
+        const h = hidden || !o.visible || !o.layers.test(this.camera.layers), m = o.material, g = o.geometry;
+        if (h && m && !Array.isArray(m) && !m.lights && (m.isShaderMaterial || m.isMeshBasicMaterial || m.isPointsMaterial || m.isLineBasicMaterial) && g && g.attributes.position && !seen.has(m)) {
+          seen.add(m);
+          const q = o.isInstancedMesh ? new THREE.InstancedMesh(g, m, 1) : o.isPoints ? new THREE.Points(g, m) : o.isLineSegments ? new THREE.LineSegments(g, m) : o.isLine ? new THREE.Line(g, m) : o.isMesh ? new THREE.Mesh(g, m) : null;
+          if (q && o.instanceColor) q.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(3), 3);
+          if (q) list.push(q);
+        }
+        for (const c of o.children) walk(c, h);
+      };
+      walk(this.scene, false);
+      this._warmLeft = list.length;
+      this._warmScene = new THREE.Scene();
+      this._warmScene.fog = this.scene.fog;
+      this.scene.traverseVisible((o) => { if (o.isLight) this._warmScene.add(o.clone()); }); // число ламп входит в ключ шейдера
+      this._warmTarget = new THREE.WebGLRenderTarget(4, 4);
+      this._warmTarget.texture.encoding = this.renderer.outputEncoding;
+    }
+
+    _warmDraws() {
       this._warmTick = (this._warmTick || 0) + 1;
       if (this._warmTick % 3) return;
       const done = this._warmList.length - this._warmLeft, n = done < 4 ? 1 : 4, was = this.renderer.getRenderTarget();
@@ -18346,10 +18382,12 @@ const flash0 = this.particles.length;
         this._updateDynamicTiles(groundDist, fastChase);
       }
 
-      if (this._warmMesh || this._warmQueue.length) this._prewarmModels();
-      else if (!this._blastsWarm) { this._blastsWarm = true; const undo = this.spentStages && this.spentStages.fall && this.spentStages.fall.warm(); this.renderer.compile(this.scene, this.camera); if (undo) undo(); } // шейдеры взрывов собираются заранее, чтобы первый удар о землю не замирал
-      else if (this._warmLeft !== 0) this._warmDraws();
+      if (!this._firstDraw) { /* сначала карта */ }
+      else if (this._warmMesh || this._warmQueue.length || this._warmModels.length) this._prewarmModels();
+      else if (!this._blastsWarm) { this._blastsWarm = true; this._warmBlasts(); } // шейдеры взрывов собираются заранее, чтобы первый удар о землю не замирал
+      else if (this._warmLeft !== 0 && (this._blastsReady() || this._warmLate())) this._warmDraws();
       this._runTileJobs();
+      if (this._mapReady && this._firstDraw && ((!this._tileInFlight && !this._tileQueue.length) || this.threats.length || performance.now() - this._firstDraw > 8000)) { this._mapReady(); this._mapReady = null; }
       this._hideTinyModels();
       if (this.borderGroup && this.borderGroup.visible) {
         const film = !!(this.powerRunning || this.trailerRunning || (this.power4 && this.power4.active)); // в роликах границы прежние, тонкие
@@ -18521,6 +18559,7 @@ const flash0 = this.particles.length;
       const dt = Math.min(0.05, Math.max(0, (ts - this.lastTs) / 1000));
       this.lastTs = ts;
       this._update(dt);
+      if (!this._firstFrameReady()) return;
       this.renderer.render(this.scene, this.camera);
       if (this.filmGrain) this.filmGrain.draw(); // film-grain.js, по умолчанию выключено
       if (this.touchUi) this._adaptResolution(dt);

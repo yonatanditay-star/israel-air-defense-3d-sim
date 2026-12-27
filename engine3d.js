@@ -14188,47 +14188,12 @@ ${LOG_V}${air}${traj}
         group.add(rocketPlume);
         group.userData.plumeGroup = rocketPlume;
       } else if (modelType === 'ghadr') {
-        // Иранская баллистическая ракета «Гадр» (Ghadr) — с реальной текстурой оливкового металла (расшивка панелей, заклёпки, нагар у сопла)
-        const ghadrOliveM = new THREE.MeshStandardMaterial({
-          color: 0xffffff,
-          emissive: 0x1c232b,
-          map: this._makeMilitarySurfaceTexture(0xa2a765, 'missile'),
-          metalness: 0.26,
-          roughness: 0.44,
-          transparent: true,
-          opacity: 1
-        });
-        const ghadrNoseM = new THREE.MeshStandardMaterial({
-          color: 0xffffff,
-          emissive: 0x232b34,
-          map: this._makeMilitarySurfaceTexture(0xbec386, 'missile'),
-          metalness: 0.28,
-          roughness: 0.38,
-          transparent: true,
-          opacity: 1
-        });
-        const steelBandM = new THREE.MeshStandardMaterial({ color: 0x64748b, metalness: 0.65, roughness: 0.3, transparent: true, opacity: 1 });
-        const darkTipM = new THREE.MeshStandardMaterial({ color: 0x3a424c, emissive: 0x1a232e, metalness: 0.45, roughness: 0.4, transparent: true, opacity: 1 });
-
+        // Иранская баллистическая ракета «Гадр»: корпус, стабилизаторы и боевая часть — в ghadr-model.js
         const boosterGroup = new THREE.Group();
         const warheadGroup = new THREE.Group();
         const plumeGroup = new THREE.Group();
 
-        // Разгонная ступень с ЖРД
-        const mainBody = new THREE.Mesh(new THREE.CylinderGeometry(0.185, 0.195, 3.75, 18), ghadrOliveM);
-        mainBody.rotation.x = Math.PI / 2;
-        mainBody.position.z = -0.25;
-        boosterGroup.add(mainBody);
-
-        [-0.9, 0.45, 1.55].forEach((rz) => {
-          const ring = new THREE.Mesh(new THREE.CylinderGeometry(0.192, 0.192, 0.045, 18), steelBandM);
-          ring.rotation.x = Math.PI / 2;
-          ring.position.z = rz;
-          boosterGroup.add(ring);
-        });
-
-        addCruciformFins(0.56, 0.18, 0.19, 0.28, 0.032, -1.55, 0.192, ghadrOliveM, boosterGroup);
-        addNozzle(0.13, 0.185, 0.22, -2.22, darkTipM, boosterGroup);
+        window.GhadrModel.addMissile(this, boosterGroup, warheadGroup);
         addShockDiamonds(-2.55, 0.95, 0.16, 3, plumeGroup);
 
         const outerP = new THREE.Mesh(
@@ -14246,37 +14211,11 @@ ${LOG_V}${air}${traj}
         plumeGroup.add(outerP, innerP);
         boosterGroup.add(plumeGroup);
 
-        // Отделяемая боевая часть (триконическая «бутылочная» ГЧ с теплозащитным дном)
-        const baseShield = new THREE.Mesh(new THREE.CylinderGeometry(0.182, 0.175, 0.08, 18), darkTipM);
-        baseShield.rotation.x = Math.PI / 2;
-        baseShield.position.z = 1.6;
-        warheadGroup.add(baseShield);
-
-        const shoulder = new THREE.Mesh(new THREE.CylinderGeometry(0.115, 0.185, 0.46, 18), ghadrNoseM);
-        shoulder.rotation.x = Math.PI / 2;
-        shoulder.position.z = 1.85;
-        warheadGroup.add(shoulder);
-
-        const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.105, 0.115, 0.36, 18), ghadrNoseM);
-        neck.rotation.x = Math.PI / 2;
-        neck.position.z = 2.25;
-        warheadGroup.add(neck);
-
-        const warhead = new THREE.Mesh(new THREE.CylinderGeometry(0.048, 0.105, 0.68, 18), ghadrNoseM);
-        warhead.rotation.x = Math.PI / 2;
-        warhead.position.z = 2.76;
-        warheadGroup.add(warhead);
-
-        const tip = new THREE.Mesh(new THREE.ConeGeometry(0.048, 0.24, 14), darkTipM);
-        tip.rotation.x = Math.PI / 2;
-        tip.position.z = 3.22;
-        warheadGroup.add(tip);
-
         // Реалистичный плазменный кокон и хвост трения при входе БЧ «Гадр» в атмосферу (<= 30 км)
         const ghadrReentry = this._createReentryFXGroup({
           noseZ: 3.36,
-          baseZ: 1.56,
-          bowRadius: 0.25,
+          baseZ: window.GhadrModel.baseZ,
+          bowRadius: 0.27, // чуть шире корпуса
           innerLen: 6.2,
           outerLen: 14.5,
           coreColor: 0xffe4b5,

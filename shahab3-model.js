@@ -651,8 +651,8 @@
     baseZ: Z.sep,
     radius: R,
     // Центр ракеты над столом в единицах установки: стабилизаторы стоят на опорах
-    // («Гадр», ballisticMid, короче: низ его стабилизаторов в 5,9 м от центра)
-    launchY: (kind) => (TABLE_Y + (kind === 'ballisticMid' ? 5.9 : -Z.fin * MISSILE_M)) / TEL_M,
+    // («Гадр», ballisticMid, — по размерам из ghadr-model.js)
+    launchY: (kind) => (TABLE_Y + (kind === 'ballisticMid' ? -window.GhadrModel.finZ * window.GhadrModel.unitM : -Z.fin * MISSILE_M)) / TEL_M,
     tableZ: TABLE_Z / TEL_M
   });
 })();

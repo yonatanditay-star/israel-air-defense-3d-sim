@@ -2011,6 +2011,301 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       return tex;
     }
 
+    // Гладкая матовая композитная текстура без полос и стыков (для монолитного корпуса Arrow-3 v5)
+    _makeSmoothCompositeTexture(baseHex) {
+      if (!this._milTexCache) this._milTexCache = {};
+      const key = `smooth:${baseHex}`;
+      if (this._milTexCache[key]) return this._milTexCache[key];
+      const size = 256;
+      const canvas = document.createElement('canvas');
+      canvas.width = size;
+      canvas.height = size;
+      const ctx = canvas.getContext('2d');
+      const col = new THREE.Color(baseHex);
+      const r0 = Math.round(col.r * 255), g0 = Math.round(col.g * 255), b0 = Math.round(col.b * 255);
+      const img = ctx.createImageData(size, size);
+      const d = img.data;
+      let seed = (baseHex ^ 0x6d2b79f5) >>> 0;
+      const rnd = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; };
+      for (let y = 0; y < size; y++) {
+        for (let x = 0; x < size; x++) {
+          const n = (rnd() - 0.5) * 9;
+          const idx = (y * size + x) * 4;
+          d[idx] = Math.max(0, Math.min(255, Math.round(r0 + n)));
+          d[idx + 1] = Math.max(0, Math.min(255, Math.round(g0 + n)));
+          d[idx + 2] = Math.max(0, Math.min(255, Math.round(b0 + n)));
+          d[idx + 3] = 255;
+        }
+      }
+      ctx.putImageData(img, 0, 0);
+      const tex = new THREE.CanvasTexture(canvas);
+      tex.wrapS = THREE.RepeatWrapping;
+      tex.wrapT = THREE.RepeatWrapping;
+      tex.anisotropy = 4;
+      tex.needsUpdate = true;
+      this._milTexCache[key] = tex;
+      return tex;
+    }
+
+    // Фирменная ливрея 1-й ступени Arrow-2 v7 (вертикальная надпись «a r r o w», спираль IAI, «IAI · MLM», нижний порт)
+    _makeArrow2BoosterTexture() {
+      if (!this._milTexCache) this._milTexCache = {};
+      if (this._milTexCache['arrow2:booster']) return this._milTexCache['arrow2:booster'];
+      const w = 512, h = 512;
+      const canvas = document.createElement('canvas');
+      canvas.width = w;
+      canvas.height = h;
+      const ctx = canvas.getContext('2d');
+      ctx.fillStyle = '#e5e7e9';
+      ctx.fillRect(0, 0, w, h);
+      let seed = 0x51a79e37;
+      const rnd = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; };
+      const img = ctx.getImageData(0, 0, w, h);
+      const d = img.data;
+      for (let y = 0; y < h; y++) {
+        const soot = Math.pow(y / h, 2.6) * 14;
+        for (let x = 0; x < w; x++) {
+          const n = (rnd() - 0.5) * 7;
+          const idx = (y * w + x) * 4;
+          d[idx] = Math.max(0, Math.min(255, Math.round(229 + n - soot)));
+          d[idx + 1] = Math.max(0, Math.min(255, Math.round(231 + n - soot)));
+          d[idx + 2] = Math.max(0, Math.min(255, Math.round(233 + n - soot)));
+          d[idx + 3] = 255;
+        }
+      }
+      ctx.putImageData(img, 0, 0);
+      ctx.strokeStyle = 'rgba(25, 32, 42, 0.16)';
+      ctx.lineWidth = 1;
+      for (const ry of [64, 152, 248, 344, 436]) {
+        ctx.beginPath(); ctx.moveTo(0, ry + 0.5); ctx.lineTo(w, ry + 0.5); ctx.stroke();
+        ctx.fillStyle = 'rgba(25, 32, 42, 0.20)';
+        for (let rx = 10; rx < w; rx += 18) {
+          ctx.fillRect(rx, ry - 3, 2, 2);
+          ctx.fillRect(rx, ry + 3, 2, 2);
+        }
+      }
+      for (const cx of [128, 384]) {
+        ctx.save();
+        ctx.translate(cx, 88);
+        ctx.strokeStyle = '#1d2d44';
+        ctx.lineWidth = 5;
+        ctx.beginPath(); ctx.arc(0, 0, 18, 0.2, Math.PI * 1.65); ctx.stroke();
+        ctx.fillStyle = '#1d2d44';
+        ctx.beginPath(); ctx.arc(0, 0, 7, 0, Math.PI * 2); ctx.fill();
+        ctx.restore();
+        ctx.fillStyle = '#24344c';
+        ctx.font = 'bold 13px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText('IAI · MLM', cx, 132);
+        ctx.fillStyle = '#182436';
+        ctx.font = 'italic 900 34px sans-serif';
+        ['a', 'r', 'r', 'o', 'w'].forEach((ch, idx) => ctx.fillText(ch, cx, 198 + idx * 46));
+        ctx.fillStyle = '#22262b';
+        ctx.beginPath(); ctx.arc(cx, 442, 13, 0, Math.PI * 2); ctx.fill();
+        ctx.strokeStyle = '#6b7280';
+        ctx.lineWidth = 3;
+        ctx.stroke();
+      }
+      const tex = new THREE.CanvasTexture(canvas);
+      tex.anisotropy = 4;
+      tex.needsUpdate = true;
+      this._milTexCache['arrow2:booster'] = tex;
+      return tex;
+    }
+
+    // Кэшированный набор PBR-материалов и маркировок единой пусковой установки Arrow-2 / Arrow-3 v5
+    _getArrowLauncherAssets() {
+      if (this._arrowLauncherAssets) return this._arrowLauncherAssets;
+      const makeWeatheredSandPBR = (baseHex, grime = 1.0) => {
+        const S = 256;
+        const diffC = document.createElement('canvas'); diffC.width = S; diffC.height = S;
+        const dCtx = diffC.getContext('2d');
+        const bumpC = document.createElement('canvas'); bumpC.width = S; bumpC.height = S;
+        const bCtx = bumpC.getContext('2d');
+        const col = new THREE.Color(baseHex);
+        const r0 = Math.round(col.r * 255), g0 = Math.round(col.g * 255), b0 = Math.round(col.b * 255);
+        const img = dCtx.createImageData(S, S), d = img.data;
+        const bImg = bCtx.createImageData(S, S), bd = bImg.data;
+        let seed = (baseHex ^ 0x9e37) >>> 0;
+        const rnd = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; };
+        for (let y = 0; y < S; y++) {
+          const gradY = Math.pow(y / S, 1.9) * 18 * grime;
+          for (let x = 0; x < S; x++) {
+            const n = (rnd() - 0.5) * 16 * grime;
+            const idx = (y * S + x) * 4;
+            d[idx] = Math.max(0, Math.min(255, Math.round(r0 + n - gradY)));
+            d[idx + 1] = Math.max(0, Math.min(255, Math.round(g0 + n - gradY)));
+            d[idx + 2] = Math.max(0, Math.min(255, Math.round(b0 + n - gradY * 0.85)));
+            d[idx + 3] = 255;
+            const bv = Math.max(0, Math.min(255, Math.round(128 + n * 2.2)));
+            bd[idx] = bd[idx + 1] = bd[idx + 2] = bv; bd[idx + 3] = 255;
+          }
+        }
+        dCtx.putImageData(img, 0, 0); bCtx.putImageData(bImg, 0, 0);
+        for (let i = 0; i < 40; i++) {
+          dCtx.fillStyle = rnd() > 0.35 ? 'rgba(68, 52, 34, 0.10)' : 'rgba(248, 238, 214, 0.10)';
+          dCtx.fillRect(rnd() * S, rnd() * S, 2 + rnd() * 4, 12 + rnd() * 38);
+        }
+        dCtx.strokeStyle = 'rgba(54, 42, 28, 0.22)'; bCtx.strokeStyle = '#505050';
+        for (const py of [64, 128, 192]) {
+          dCtx.beginPath(); dCtx.moveTo(0, py); dCtx.lineTo(S, py); dCtx.stroke();
+          bCtx.beginPath(); bCtx.moveTo(0, py); bCtx.lineTo(S, py); bCtx.stroke();
+        }
+        const map = new THREE.CanvasTexture(diffC);
+        const bumpMap = new THREE.CanvasTexture(bumpC);
+        map.wrapS = map.wrapT = bumpMap.wrapS = bumpMap.wrapT = THREE.RepeatWrapping;
+        map.anisotropy = bumpMap.anisotropy = 4;
+        return { map, bumpMap };
+      };
+
+      const makeTireTex = () => {
+        const S = 128;
+        const c = document.createElement('canvas'); c.width = S; c.height = S;
+        const ctx = c.getContext('2d');
+        ctx.fillStyle = '#242321'; ctx.fillRect(0, 0, S, S);
+        for (let y = 0; y < S; y += 12) { ctx.fillStyle = '#3b362c'; ctx.fillRect(0, y, S, 4); }
+        const tex = new THREE.CanvasTexture(c);
+        tex.wrapS = tex.wrapT = THREE.RepeatWrapping; tex.repeat.set(6, 2);
+        return tex;
+      };
+
+      const makeCanTex = (serialCode) => {
+        const W = 512, H = 1024, SX = 1.48;
+        const TUBE_H = 6.50;
+        const RIB_YS = [-2.68, -2.02, -1.24, -0.44, 0.38, 1.16, 1.94, 2.66];
+        const y2c = (ly) => ((TUBE_H * 0.5 - ly) / TUBE_H) * H;
+        const canvas = document.createElement('canvas'); canvas.width = W; canvas.height = H;
+        const ctx = canvas.getContext('2d');
+        const bg = ctx.createLinearGradient(0, 0, 0, H);
+        bg.addColorStop(0.0, '#e3d0ab'); bg.addColorStop(0.5, '#d8c398'); bg.addColorStop(0.88, '#c6b083'); bg.addColorStop(1.0, '#aa9670');
+        ctx.fillStyle = bg; ctx.fillRect(0, 0, W, H);
+        let seed = (serialCode.charCodeAt(2) * 9973) >>> 0;
+        const rnd = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; };
+        for (let i = 0; i < 3200; i++) {
+          ctx.fillStyle = rnd() > 0.5 ? 'rgba(255,246,224,0.11)' : 'rgba(78,60,36,0.11)';
+          ctx.fillRect(rnd() * W, rnd() * H, 3, 3);
+        }
+        for (const ry of RIB_YS) {
+          const py = y2c(ry);
+          ctx.fillStyle = 'rgba(58, 45, 28, 0.24)'; ctx.fillRect(0, py + 3, W, 7);
+          ctx.fillStyle = 'rgba(255, 248, 228, 0.18)'; ctx.fillRect(0, py - 6, W, 3);
+        }
+        ctx.fillStyle = 'rgba(20, 22, 26, 0.86)'; ctx.fillRect(0, y2c(-0.86) - 3, W, 5);
+        const drawSwirl = (cx, cy, r) => {
+          ctx.save(); ctx.translate(cx, cy); ctx.scale(SX, 1);
+          ctx.strokeStyle = '#153673'; ctx.fillStyle = '#153673'; ctx.lineWidth = r * 0.24; ctx.lineCap = 'round';
+          ctx.beginPath(); ctx.arc(0, 0, r * 0.85, 0.15, Math.PI * 1.62); ctx.stroke();
+          ctx.lineWidth = r * 0.16; ctx.beginPath(); ctx.arc(r * 0.08, -r * 0.04, r * 0.45, 0.6, Math.PI * 1.9); ctx.stroke();
+          ctx.beginPath(); ctx.arc(0, 0, r * 0.18, 0, Math.PI * 2); ctx.fill();
+          ctx.restore();
+        };
+        for (const uPos of [0.25, 0.75]) {
+          const cx = uPos * W;
+          drawSwirl(cx, y2c(1.60), 17);
+          ctx.save(); ctx.translate(cx, y2c(1.36)); ctx.scale(SX, 1);
+          ctx.fillStyle = '#153673'; ctx.font = 'bold 9px sans-serif'; ctx.textAlign = 'center'; ctx.fillText('ARROW', 0, 0); ctx.restore();
+          // Homa badge
+          ctx.save(); ctx.translate(cx, y2c(0.92)); ctx.scale(SX, 1);
+          ctx.fillStyle = '#ebe6d8'; ctx.strokeStyle = '#2d4b75'; ctx.lineWidth = 2;
+          ctx.fillRect(-13, -17, 26, 34); ctx.strokeRect(-13, -17, 26, 34);
+          ctx.fillStyle = '#1e427c'; ctx.fillRect(-9, 4, 18, 9);
+          ctx.beginPath(); ctx.moveTo(0, -12); ctx.lineTo(7, 3); ctx.lineTo(-7, 3); ctx.closePath(); ctx.fill();
+          ctx.restore();
+          // IAF wings
+          ctx.save(); ctx.translate(cx, y2c(0.58)); ctx.scale(SX, 1);
+          ctx.fillStyle = '#22334f';
+          for (const s of [-1, 1]) {
+            ctx.beginPath(); ctx.moveTo(s * 4, -2); ctx.lineTo(s * 19, -10); ctx.lineTo(s * 16, 4); ctx.lineTo(s * 4, 4); ctx.closePath(); ctx.fill();
+          }
+          ctx.restore();
+          // LOADED 3500 KG
+          ctx.save(); ctx.translate(cx, y2c(-0.62)); ctx.scale(SX, 1); ctx.rotate(Math.PI / 2);
+          ctx.fillStyle = 'rgba(20, 22, 26, 0.86)'; ctx.font = 'bold 10px monospace'; ctx.textAlign = 'center';
+          ctx.fillText('LOADED', 0, -6); ctx.fillText('3500 KG', 0, 6); ctx.restore();
+          // IAI MLM DIVISION
+          drawSwirl(cx - 13, y2c(-1.58), 10);
+          ctx.save(); ctx.translate(cx, y2c(-1.55)); ctx.scale(SX, 1);
+          ctx.fillStyle = '#153673'; ctx.font = 'bold 13px sans-serif'; ctx.textAlign = 'left'; ctx.fillText('IAI', 2, 3);
+          ctx.font = 'bold 8px sans-serif'; ctx.textAlign = 'center'; ctx.fillText('MLM DIVISION', 0, 19); ctx.restore();
+        }
+        for (const cx of [W * 0.50, 7, W - 7]) {
+          ctx.save(); ctx.translate(cx, y2c(2.30)); ctx.scale(SX, 1); ctx.rotate(-Math.PI / 2);
+          ctx.fillStyle = 'rgba(22, 24, 28, 0.84)'; ctx.font = 'bold 13px monospace'; ctx.textAlign = 'center'; ctx.fillText(serialCode, 0, 4); ctx.restore();
+        }
+        const tex = new THREE.CanvasTexture(canvas); tex.anisotropy = 4; return tex;
+      };
+
+      const makeNumMat = (numStr) => {
+        const c = document.createElement('canvas'); c.width = 128; c.height = 64;
+        const ctx = c.getContext('2d');
+        ctx.fillStyle = '#d5c097'; ctx.fillRect(0, 0, 128, 64);
+        ctx.strokeStyle = 'rgba(64,52,36,0.45)'; ctx.lineWidth = 2; ctx.strokeRect(1, 1, 126, 62);
+        ctx.save(); ctx.translate(66, 33); ctx.rotate(-Math.PI / 2);
+        ctx.fillStyle = '#181a1e'; ctx.font = 'bold 40px sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        ctx.fillText(numStr, 0, 0); ctx.restore();
+        ctx.fillStyle = '#252930'; ctx.beginPath(); ctx.arc(20, 32, 7, 0, Math.PI * 2); ctx.fill();
+        return new THREE.MeshStandardMaterial({ color: 0xffffff, map: new THREE.CanvasTexture(c), roughness: 0.64, metalness: 0.12, transparent: true, opacity: 1 });
+      };
+
+      const makeUnitMat = () => {
+        const c = document.createElement('canvas'); c.width = 128; c.height = 128;
+        const ctx = c.getContext('2d');
+        ctx.fillStyle = '#d4bf96'; ctx.fillRect(0, 0, 128, 128);
+        ctx.strokeStyle = 'rgba(62,48,30,0.42)'; ctx.lineWidth = 3; ctx.strokeRect(2, 2, 124, 124);
+        ctx.fillStyle = '#15171b'; ctx.font = 'bold 48px sans-serif'; ctx.textAlign = 'center'; ctx.fillText('122', 64, 60);
+        ctx.font = 'bold 9px monospace'; ctx.fillText('MAX 35,000 KG', 64, 84); ctx.fillText('IDF · IAF ARROW', 64, 110);
+        return new THREE.MeshStandardMaterial({ color: 0xffffff, map: new THREE.CanvasTexture(c), roughness: 0.70, metalness: 0.12, transparent: true, opacity: 1 });
+      };
+
+      const makeSerialMat = () => {
+        const c = document.createElement('canvas'); c.width = 256; c.height = 64;
+        const ctx = c.getContext('2d');
+        ctx.fillStyle = '#d1bc93'; ctx.fillRect(0, 0, 256, 64);
+        ctx.fillStyle = '#f0ede2'; ctx.fillRect(70, 11, 116, 31);
+        ctx.strokeStyle = '#15171b'; ctx.lineWidth = 3; ctx.strokeRect(70, 11, 116, 31);
+        ctx.fillStyle = '#15171b'; ctx.font = 'bold 19px monospace'; ctx.textAlign = 'center'; ctx.fillText('286-753-3', 128, 33);
+        ctx.fillStyle = '#d9a116'; ctx.beginPath(); ctx.moveTo(32, 12); ctx.lineTo(50, 44); ctx.lineTo(14, 44); ctx.closePath(); ctx.fill();
+        for (let i = 0; i < 5; i++) { ctx.fillStyle = i % 2 === 0 ? '#c92a2a' : '#f1f5f9'; ctx.fillRect(202 + i * 9, 14, 9, 26); }
+        return new THREE.MeshStandardMaterial({ color: 0xffffff, map: new THREE.CanvasTexture(c), roughness: 0.60, metalness: 0.12, transparent: true, opacity: 1 });
+      };
+
+      const makeCabinetMat = () => {
+        const c = document.createElement('canvas'); c.width = 256; c.height = 128;
+        const ctx = c.getContext('2d');
+        ctx.fillStyle = '#d1bc93'; ctx.fillRect(0, 0, 256, 128);
+        for (const dx of [9, 132]) {
+          ctx.strokeStyle = 'rgba(38,30,20,0.72)'; ctx.lineWidth = 2; ctx.strokeRect(dx, 9, 115, 110);
+          ctx.fillStyle = '#1b1f25'; ctx.fillRect(dx + 97, 54, 11, 20);
+          for (let ly = 21; ly < 105; ly += 8) { ctx.fillStyle = '#1f2329'; ctx.fillRect(dx + 13, ly, 76, 3); }
+        }
+        ctx.fillStyle = '#d9a116'; ctx.fillRect(219, 15, 19, 14);
+        return new THREE.MeshStandardMaterial({ color: 0xffffff, map: new THREE.CanvasTexture(c), roughness: 0.66, metalness: 0.18, transparent: true, opacity: 1 });
+      };
+
+      const sandLightPBR = makeWeatheredSandPBR(0xd8c39b, 1.0);
+      const sandDarkPBR = makeWeatheredSandPBR(0xb29c73, 1.25);
+      const assets = {
+        sandLightM: new THREE.MeshStandardMaterial({ color: 0xffffff, map: sandLightPBR.map, bumpMap: sandLightPBR.bumpMap, bumpScale: 0.018, roughness: 0.72, metalness: 0.16, transparent: true, opacity: 1 }),
+        sandDarkM: new THREE.MeshStandardMaterial({ color: 0xffffff, map: sandDarkPBR.map, bumpMap: sandDarkPBR.bumpMap, bumpScale: 0.022, roughness: 0.78, metalness: 0.22, transparent: true, opacity: 1 }),
+        darkSteelM: new THREE.MeshStandardMaterial({ color: 0x1b1f25, roughness: 0.58, metalness: 0.54, transparent: true, opacity: 1 }),
+        gunmetalM: new THREE.MeshStandardMaterial({ color: 0x333840, roughness: 0.52, metalness: 0.62, transparent: true, opacity: 1 }),
+        tireM: new THREE.MeshStandardMaterial({ color: 0xffffff, map: makeTireTex(), roughness: 0.90, metalness: 0.04, transparent: true, opacity: 1 }),
+        chromeM: new THREE.MeshStandardMaterial({ color: 0xe6ecf2, roughness: 0.16, metalness: 0.92, transparent: true, opacity: 1 }),
+        oliveTarpM: new THREE.MeshStandardMaterial({ color: 0x4c4932, roughness: 0.94, metalness: 0.02, transparent: true, opacity: 1 }),
+        redLightM: new THREE.MeshStandardMaterial({ color: 0xdc2626, emissive: 0x450a0a, roughness: 0.25, metalness: 0.2, transparent: true, opacity: 1 }),
+        amberLightM: new THREE.MeshStandardMaterial({ color: 0xf59e0b, emissive: 0x451a03, roughness: 0.25, metalness: 0.2, transparent: true, opacity: 1 }),
+        cabinetM: makeCabinetMat(),
+        unitNumM: makeUnitMat(),
+        serialPlateM: makeSerialMat(),
+        numMats: { '1': makeNumMat('1'), '2': makeNumMat('2'), '5': makeNumMat('5'), '6': makeNumMat('6') },
+        canMats: ['34121', '30215', '32814', '31904', '33508', '34012'].map(
+          (s) => new THREE.MeshStandardMaterial({ color: 0xffffff, map: makeCanTex(s), bumpMap: sandLightPBR.bumpMap, bumpScale: 0.014, roughness: 0.66, metalness: 0.16, transparent: true, opacity: 1 })
+        )
+      };
+      this._arrowLauncherAssets = assets;
+      return assets;
+    }
+
     // Облака — пушистые 3D-облачка (16 рисунков в атласе), сотни тысяч по всей карте. Одни и те же облачка видны
     // и вблизи, и из космоса: сверху они складываются в сеть. Где их много, а где ясно, решает карта погоды,
     // новая при каждом входе (_makeWeatherMap).
@@ -8013,113 +8308,341 @@ ${LOG_V}${air}${traj}
 
           sys.launcherPos.set(wx, 4.95 * scale, wz - 0.65 * scale);
         } else if (sid === 'arrow-2' || sid === 'arrow-3') {
-          // Детализированные «Хец-2» и «Хец-3»: тяжёлый колёсный полуприцеп, кабина генератора, 6 цилиндрических труб с хомутами
-          const isA3 = sid === 'arrow-3';
-          const idfTan = new THREE.MeshStandardMaterial({ color: 0xffffff, map: this._makeMilitarySurfaceTexture(0xa89d7a, 'armor'), roughness: 0.62, metalness: 0.22, transparent: true, opacity: 1 });
-          const idfDarkTan = new THREE.MeshStandardMaterial({ color: 0xffffff, map: this._makeMilitarySurfaceTexture(0x7c7356, 'armor'), roughness: 0.66, metalness: 0.24, transparent: true, opacity: 1 });
-          const chromeMat = new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.24, metalness: 0.84, transparent: true, opacity: 1 });
-          const tubeH = isA3 ? 6.6 : 5.4;
-          const tubeR = isA3 ? 0.36 : 0.33;
+          // Единая 6-ствольная пусковая установка Arrow-2 / Arrow-3 (v5 — боевой облик ВВС Израиля, борт 122)
+          const A = this._getArrowLauncherAssets();
+          const TUBE_H = 6.50;
+          const TUBE_R = 0.35;
+          const RIB_YS = [-2.68, -2.02, -1.24, -0.44, 0.38, 1.16, 1.94, 2.66];
+          const V3 = (x, y, z) => new THREE.Vector3(x, y, z);
+          const UP = V3(0, 1, 0);
 
-          // Тяжёлая рама полуприцепа + 6 колёс + 4 мощные опоры
-          [-1.3, 1.3].forEach((bx) => {
-            const beam = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.32, 6.2), idfDarkTan);
-            beam.position.set(bx, 0.58, 0);
-            unit.add(beam);
-          });
-          const wheelGeo = new THREE.CylinderGeometry(0.5, 0.5, 0.34, 14);
-          wheelGeo.rotateZ(Math.PI / 2);
-          [-1.52, 1.52].forEach((wx2) => {
-            [0.35, 1.45, 2.5].forEach((wz2) => {
-              const w = new THREE.Mesh(wheelGeo, darkMat);
-              w.position.set(wx2, 0.5, wz2);
-              unit.add(w);
-            });
-          });
-          [
-            [-1.55, -2.75],
-            [1.55, -2.75],
-            [-1.55, 2.75],
-            [1.55, 2.75]
-          ].forEach(([jx, jz]) => {
-            const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.09, 0.72, 8), chromeMat);
-            leg.position.set(jx, 0.36, jz);
-            unit.add(leg);
-            const pad = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.24, 0.08, 10), darkMat);
-            pad.position.set(jx, 0.04, jz);
-            unit.add(pad);
-          });
+          const makeBatch = () => {
+            const map = new Map();
+            const put = (geo, mat, pos, dir) => {
+              const g = geo.index ? geo.toNonIndexed() : geo;
+              if (dir) g.applyMatrix4(new THREE.Matrix4().makeRotationFromQuaternion(new THREE.Quaternion().setFromUnitVectors(UP, dir)));
+              if (pos) g.translate(pos.x, pos.y, pos.z);
+              if (!map.has(mat)) map.set(mat, []);
+              map.get(mat).push(g);
+            };
+            const box = (w, h, d, x, y, z, mat, rx = 0, ry = 0, rz = 0) => {
+              const g = new THREE.BoxGeometry(w, h, d);
+              if (rx) g.rotateX(rx);
+              if (ry) g.rotateY(ry);
+              if (rz) g.rotateZ(rz);
+              put(g, mat, V3(x, y, z));
+            };
+            const cyl = (rt, rb, h, x, y, z, mat, seg = 16, rx = 0, rz = 0) => {
+              const g = new THREE.CylinderGeometry(rt, rb, h, seg);
+              if (rx) g.rotateX(rx);
+              if (rz) g.rotateZ(rz);
+              put(g, mat, V3(x, y, z));
+            };
+            const rod = (a, b, r, mat, seg = 10) =>
+              put(new THREE.CylinderGeometry(r, r, a.distanceTo(b), seg), mat, a.clone().add(b).multiplyScalar(0.5), b.clone().sub(a).normalize());
+            const beam = (a, b, w, d, mat) => {
+              const g = new THREE.BoxGeometry(w, a.distanceTo(b), d);
+              put(g, mat, a.clone().add(b).multiplyScalar(0.5), b.clone().sub(a).normalize());
+            };
+            const flush = (parent) => {
+              for (const [mat, list] of map) {
+                const geo = new THREE.BufferGeometry();
+                for (const name of ['position', 'normal', 'uv']) {
+                  const size = name === 'uv' ? 2 : 3;
+                  const total = list.reduce((n, g) => n + g.attributes[name].count, 0);
+                  const arr = new Float32Array(total * size);
+                  let o = 0;
+                  for (const g of list) {
+                    arr.set(g.attributes[name].array, o);
+                    o += g.attributes[name].array.length;
+                  }
+                  geo.setAttribute(name, new THREE.BufferAttribute(arr, size));
+                }
+                parent.add(new THREE.Mesh(geo, mat));
+              }
+              map.clear();
+            };
+            return { put, box, cyl, rod, beam, flush };
+          };
 
-          // Передний бронированный отсек электроники и питания
-          const gen = new THREE.Mesh(new THREE.BoxGeometry(2.45, 1.45, 1.75), isA3 ? idfTan : oliveMat);
-          gen.position.set(0, 1.42, 1.95);
-          unit.add(gen);
-          const genTop = new THREE.Mesh(new THREE.BoxGeometry(1.95, 0.42, 1.25), idfDarkTan);
-          genTop.position.set(0, 2.3, 1.95);
-          unit.add(genTop);
+          const bt = makeBatch();
 
-          // Блок из 6 кремово-песочных цилиндрических труб (3×2) с характерной СИНЕЙ стяжной балкой посередине (фото 4 и 5!)
-          const creamMat = new THREE.MeshLambertMaterial({ color: 0xd6c7a1, transparent: true, opacity: 1 });
-          const arrowBlueMat = new THREE.MeshLambertMaterial({ color: 0x1e40af, transparent: true, opacity: 1 });
+          // 1. Тяжёлый полуприцеп-гусёк (шасси, I-балки, боковые шкафы с жалюзи, оливковый брезент, 2 оси с 10-болтовыми дисками)
+          for (const sx of [-1.10, 1.10]) {
+            bt.box(0.18, 0.36, 5.10, sx, 0.90, -0.35, A.sandLightM);
+            bt.box(0.28, 0.065, 5.12, sx, 1.09, -0.35, A.sandDarkM);
+            bt.box(0.28, 0.065, 5.12, sx, 0.71, -0.35, A.sandDarkM);
+            for (const gz of [-2.45, -1.65, -0.75, 0.05, 0.65, 1.25, 1.85]) bt.box(0.27, 0.32, 0.05, sx, 0.90, gz, A.sandDarkM);
+            for (const lz of [-2.35, -0.10, 0.95, 1.95]) bt.box(0.03, 0.06, 0.12, sx + Math.sign(sx) * 0.145, 0.90, lz, A.amberLightM);
+            for (const tz of [0.10, 1.55]) bt.cyl(0.045, 0.045, 0.06, sx + Math.sign(sx) * 0.14, 0.78, tz, A.gunmetalM, 10, 0, Math.PI / 2);
+          }
+          for (const cz of [-2.82, -2.05, -1.10, -0.35, 0.45, 1.25, 2.05]) bt.box(2.42, 0.24, 0.20, 0, 0.90, cz, A.sandDarkM);
+          bt.box(2.30, 0.08, 2.55, 0, 1.07, 0.85, A.sandLightM);
+
+          for (const sx of [-1.02, 1.02]) {
+            bt.box(0.46, 0.56, 1.12, sx, 1.38, 1.28, A.sandLightM);
+            bt.box(0.50, 0.06, 1.16, sx, 1.67, 1.28, A.sandDarkM);
+            const door = new THREE.Mesh(new THREE.PlaneGeometry(1.06, 0.50), A.cabinetM);
+            door.position.set(sx + Math.sign(sx) * 0.236, 1.38, 1.28);
+            door.rotation.y = sx > 0 ? Math.PI / 2 : -Math.PI / 2;
+            unit.add(door);
+            bt.cyl(0.11, 0.11, 0.85, sx * 0.65, 0.62, 0.85, A.darkSteelM, 12, Math.PI / 2, 0);
+          }
+          bt.box(1.16, 0.68, 1.14, 0, 1.44, 1.30, A.oliveTarpM);
+          for (const sz of [0.92, 1.30, 1.68]) {
+            bt.box(1.20, 0.70, 0.05, 0, 1.44, sz, A.darkSteelM);
+            bt.box(1.23, 0.08, 0.07, 0, 1.44, sz, A.gunmetalM);
+          }
+          bt.box(0.44, 0.66, 0.54, 1.14, 1.38, 2.04, A.darkSteelM);
+          bt.box(0.05, 0.52, 0.42, 1.37, 1.38, 2.04, A.gunmetalM);
+
+          for (const az of [-2.08, -1.04]) {
+            bt.cyl(0.085, 0.085, 2.34, 0, 0.48, az, A.darkSteelM, 14, 0, Math.PI / 2);
+            for (const sx of [-1.02, 1.02]) bt.box(0.18, 0.36, 0.32, sx, 0.68, az, A.darkSteelM);
+            if (az === -2.08) for (const sx of [-1.02, 1.02]) bt.box(0.12, 0.14, 1.12, sx, 0.54, -1.56, A.gunmetalM);
+            for (const side of [-1, 1]) {
+              for (const offset of [0.95, 1.25]) {
+                const wx2 = side * offset;
+                bt.cyl(0.48, 0.48, 0.24, wx2, 0.48, az, A.tireM, 24, 0, Math.PI / 2);
+                bt.cyl(0.285, 0.285, 0.256, wx2, 0.48, az, A.sandLightM, 20, 0, Math.PI / 2);
+                bt.cyl(0.21, 0.21, 0.264, wx2, 0.48, az, A.sandDarkM, 18, 0, Math.PI / 2);
+                bt.cyl(0.135, 0.135, 0.282, wx2, 0.48, az, A.darkSteelM, 14, 0, Math.PI / 2);
+                if (offset > 1.1) {
+                  const nutX = wx2 + side * 0.142;
+                  for (let n = 0; n < 10; n++) {
+                    const ang = (n / 10) * Math.PI * 2;
+                    bt.cyl(0.016, 0.016, 0.026, nutX, 0.48 + Math.sin(ang) * 0.17, az + Math.cos(ang) * 0.17, A.gunmetalM, 6, 0, Math.PI / 2);
+                  }
+                }
+              }
+            }
+          }
+          for (const sx of [-1.10, 1.10]) bt.box(0.56, 0.44, 0.035, sx, 0.52, -2.62, A.darkSteelM);
+          bt.box(2.58, 0.22, 0.18, 0, 0.88, -2.92, A.sandLightM);
+          for (const lx of [-1.05, 1.05]) {
+            bt.box(0.22, 0.10, 0.05, lx, 0.88, -3.02, A.redLightM);
+            bt.box(0.10, 0.10, 0.05, lx - Math.sign(lx) * 0.18, 0.88, -3.02, A.amberLightM);
+          }
+          bt.box(1.90, 0.62, 0.44, 0, 1.40, -2.86, A.sandLightM);
+          bt.box(1.70, 0.42, 0.06, 0, 1.40, -3.09, A.gunmetalM);
+
+          // Открытая газоотбойная коробка с бортом «122» и V-скатом
+          bt.box(2.56, 0.14, 2.26, 0, 1.14, -1.62, A.sandLightM);
+          bt.box(2.56, 0.18, 2.26, 0, 2.02, -1.62, A.sandLightM);
+          for (const cx of [-1.20, 1.20]) for (const cz of [-2.68, -0.56]) bt.box(0.18, 0.90, 0.18, cx, 1.58, cz, A.sandLightM);
+          for (const sx of [-1.24, 1.24]) {
+            bt.box(0.10, 0.78, 0.64, sx, 1.38, -0.22, A.sandLightM);
+            const numPlate = new THREE.Mesh(new THREE.PlaneGeometry(0.58, 0.58), A.unitNumM);
+            numPlate.position.set(sx + Math.sign(sx) * 0.056, 1.34, -0.22);
+            numPlate.rotation.y = sx > 0 ? Math.PI / 2 : -Math.PI / 2;
+            unit.add(numPlate);
+          }
+          bt.box(2.22, 0.08, 2.02, 0, 1.22, -1.62, A.darkSteelM);
+          bt.box(2.22, 0.78, 0.08, 0, 1.58, -2.62, A.darkSteelM);
+          bt.box(2.22, 0.78, 0.08, 0, 1.58, -0.62, A.darkSteelM);
+          bt.box(1.02, 0.07, 1.94, -0.46, 1.44, -1.62, A.gunmetalM, 0, 0, 0.44);
+          bt.box(1.02, 0.07, 1.94, 0.46, 1.44, -1.62, A.gunmetalM, 0, 0, -0.44);
+          for (const rz of [-2.25, -1.62, -0.98]) {
+            bt.box(1.04, 0.09, 0.05, -0.46, 1.45, rz, A.darkSteelM, 0, 0, 0.44);
+            bt.box(1.04, 0.09, 0.05, 0.46, 1.45, rz, A.darkSteelM, 0, 0, -0.44);
+          }
+
+          // 4 гидравлические опоры-аутригеры
+          for (const [ox, oz] of [[-1.38, -2.82], [1.38, -2.82], [-1.24, 2.18], [1.24, 2.18]]) {
+            bt.box(0.26, 0.96, 0.26, ox, 0.80, oz, A.sandLightM);
+            bt.box(0.30, 0.08, 0.30, ox, 1.26, oz, A.sandDarkM);
+            bt.cyl(0.085, 0.085, 0.52, ox, 0.28, oz, A.chromeM, 12);
+            bt.cyl(0.15, 0.32, 0.16, ox, 0.09, oz, A.sandLightM, 12);
+            bt.box(0.48, 0.04, 0.48, ox, 0.02, oz, A.darkSteelM);
+          }
+
+          // Поднятая передняя площадка гуська (табличка 286-753-3, генератор, 2 запаски, лестница, Т-мачта с 2 камерами)
+          for (const sx of [-1.08, 1.08]) {
+            bt.beam(V3(sx, 0.90, 1.98), V3(sx, 1.62, 2.42), 0.22, 0.28, A.sandLightM);
+            bt.box(0.22, 0.28, 2.14, sx, 1.58, 3.38, A.sandLightM);
+            const plate = new THREE.Mesh(new THREE.PlaneGeometry(1.10, 0.26), A.serialPlateM);
+            plate.position.set(sx + Math.sign(sx) * 0.116, 1.58, 3.62);
+            plate.rotation.y = sx > 0 ? Math.PI / 2 : -Math.PI / 2;
+            unit.add(plate);
+          }
+          bt.box(2.46, 0.12, 2.24, 0, 1.70, 3.36, A.sandLightM);
+          bt.box(1.40, 0.10, 0.90, 0, 1.38, 3.72, A.darkSteelM);
+          bt.cyl(0.06, 0.06, 0.18, 0, 1.26, 3.72, A.gunmetalM, 10);
+
+          bt.box(1.18, 1.04, 1.42, 0.50, 2.26, 3.48, A.sandLightM);
+          bt.box(1.24, 0.09, 1.48, 0.50, 2.81, 3.48, A.sandDarkM);
+          const genDoor = new THREE.Mesh(new THREE.PlaneGeometry(1.34, 0.90), A.cabinetM);
+          genDoor.position.set(1.096, 2.26, 3.48);
+          genDoor.rotation.y = Math.PI / 2;
+          unit.add(genDoor);
+          bt.cyl(0.045, 0.045, 0.55, 0.85, 3.04, 3.95, A.darkSteelM, 10);
+
+          bt.box(0.10, 0.72, 1.56, -0.60, 2.16, 3.48, A.sandDarkM);
+          for (const sz of [3.08, 3.88]) {
+            bt.cyl(0.38, 0.38, 0.22, -0.78, 2.20, sz, A.tireM, 20, 0, Math.PI / 2);
+            bt.cyl(0.22, 0.22, 0.236, -0.78, 2.20, sz, A.sandLightM, 16, 0, Math.PI / 2);
+            bt.cyl(0.10, 0.10, 0.255, -0.78, 2.20, sz, A.darkSteelM, 12, 0, Math.PI / 2);
+          }
+          bt.box(0.06, 0.06, 1.48, -0.93, 2.20, 3.48, A.darkSteelM);
+
+          const posts = [[-1.20, 2.30], [-1.20, 3.00], [-1.20, 4.42], [1.20, 2.30], [1.20, 3.36], [1.20, 4.42], [0, 4.42]];
+          posts.forEach(([px, pz]) => bt.cyl(0.026, 0.026, 1.04, px, 2.22, pz, A.sandLightM, 8));
+          for (const ry of [2.72, 2.26]) {
+            bt.rod(V3(-1.20, ry, 3.00), V3(-1.20, ry, 4.42), 0.022, A.sandLightM, 8);
+            bt.rod(V3(-1.20, ry, 2.30), V3(-1.20, ry, 2.48), 0.022, A.sandLightM, 8);
+            bt.rod(V3(1.20, ry, 2.30), V3(1.20, ry, 4.42), 0.022, A.sandLightM, 8);
+            bt.rod(V3(-1.20, ry, 4.42), V3(1.20, ry, 4.42), 0.022, A.sandLightM, 8);
+          }
+          bt.box(2.44, 0.12, 0.04, 0, 1.80, 4.44, A.sandDarkM);
+          bt.box(0.04, 0.12, 2.14, 1.21, 1.80, 3.36, A.sandDarkM);
+
+          bt.beam(V3(-1.20, 1.70, 2.48), V3(-1.90, 0.04, 2.48), 0.04, 0.10, A.sandLightM);
+          bt.beam(V3(-1.20, 1.70, 2.98), V3(-1.90, 0.04, 2.98), 0.04, 0.10, A.sandLightM);
+          bt.cyl(0.022, 0.022, 1.02, -1.20, 2.21, 2.48, A.sandLightM, 8);
+          bt.rod(V3(-1.20, 2.72, 2.48), V3(-1.90, 0.86, 2.48), 0.022, A.sandLightM, 8);
+          bt.rod(V3(-1.20, 2.72, 2.98), V3(-1.90, 0.86, 2.98), 0.022, A.sandLightM, 8);
+          bt.rod(V3(-1.90, 0.04, 2.48), V3(-1.90, 0.86, 2.48), 0.022, A.sandLightM, 8);
+          bt.rod(V3(-1.90, 0.04, 2.98), V3(-1.90, 0.86, 2.98), 0.022, A.sandLightM, 8);
+          for (let s = 1; s <= 6; s++) {
+            const t = s / 7;
+            bt.box(0.16, 0.03, 0.48, -1.20 - t * 0.70, 1.70 - t * 1.66, 2.73, A.sandDarkM);
+          }
+          bt.cyl(0.03, 0.04, 1.15, -1.04, 3.16, 4.32, A.sandLightM, 8);
+          bt.box(0.56, 0.05, 0.05, -1.04, 3.74, 4.32, A.darkSteelM);
+          for (const cx of [-1.26, -0.82]) {
+            bt.box(0.16, 0.14, 0.22, cx, 3.84, 4.32, A.darkSteelM);
+            bt.cyl(0.045, 0.045, 0.04, cx, 3.84, 4.44, A.chromeM, 10, Math.PI / 2, 0);
+          }
+
+          // 2. Блок из 6 вертикальных ТПК (3×2) с маркировками IAI / Homa / IAF / MLM и песчаными силовыми опорами (БЕЗ синей балки!)
           const tubes = new THREE.Group();
-          tubes.position.set(0, tubeH * 0.5 + 0.55, -0.95);
-
-          const tubeGeo = new THREE.CylinderGeometry(tubeR, tubeR, tubeH, 16);
-          const capGeo = new THREE.CylinderGeometry(tubeR * 1.05, tubeR * 1.05, 0.18, 16);
-          const ringGeo = new THREE.CylinderGeometry(tubeR * 1.08, tubeR * 1.08, 0.12, 16);
+          const tubesBaseY = 2.10;
+          tubes.position.set(0, tubesBaseY + TUBE_H * 0.5, -1.62);
+          const bp = makeBatch();
+          const spacingX = TUBE_R * 2.34;
+          const spacingZ = TUBE_R * 2.36;
           sys.canisterLocalMuzzles = [];
           sys.nextCanisterIdx = 0;
 
+          let sIdx = 0;
           for (let c = -1; c <= 1; c++) {
             for (let r = -0.5; r <= 0.5; r += 1) {
-              const tx2 = c * (tubeR * 2.38);
-              const tz2 = r * (tubeR * 2.38);
-              const tube = new THREE.Mesh(tubeGeo, creamMat);
-              tube.position.set(tx2, 0, tz2);
-              tubes.add(tube);
+              const tx2 = c * spacingX;
+              const tz2 = r * spacingZ;
+              const cylMesh = new THREE.Mesh(new THREE.CylinderGeometry(TUBE_R, TUBE_R, TUBE_H, 24), A.canMats[sIdx++ % A.canMats.length]);
+              cylMesh.position.set(tx2, 0, tz2);
+              tubes.add(cylMesh);
 
-              const cap = new THREE.Mesh(capGeo, idfDarkTan);
-              cap.position.set(tx2, tubeH * 0.5 + 0.08, tz2);
-              tubes.add(cap);
+              for (const ry of RIB_YS) {
+                bp.cyl(TUBE_R * 1.075, TUBE_R * 1.075, 0.085, tx2, ry, tz2, A.sandLightM, 20);
+                bp.cyl(TUBE_R * 1.095, TUBE_R * 1.095, 0.025, tx2, ry, tz2, A.sandDarkM, 20);
+              }
+              bp.cyl(TUBE_R * 1.06, TUBE_R * 1.05, 0.12, tx2, TUBE_H * 0.5 + 0.04, tz2, A.sandLightM, 20);
+              bp.box(TUBE_R * 2.22, 0.055, TUBE_R * 2.22, tx2, TUBE_H * 0.5 + 0.09, tz2, A.sandLightM);
+              bp.cyl(TUBE_R * 0.90, TUBE_R * 0.98, 0.06, tx2, TUBE_H * 0.5 + 0.14, tz2, A.sandDarkM, 18);
+              bp.cyl(TUBE_R * 1.10, TUBE_R * 1.12, 0.16, tx2, -TUBE_H * 0.5 + 0.06, tz2, A.sandDarkM, 20);
 
-              [-tubeH * 0.34, -tubeH * 0.12, tubeH * 0.14, tubeH * 0.36].forEach((ry) => {
-                const ring = new THREE.Mesh(ringGeo, idfTan);
-                ring.position.set(tx2, ry, tz2);
-                tubes.add(ring);
-              });
+              if (c !== 0) {
+                const sideSign = Math.sign(c);
+                bp.box(0.12, 0.62, 0.24, tx2 + sideSign * (TUBE_R + 0.05), -TUBE_H * 0.5 + 0.42, tz2, A.sandLightM);
+                bp.box(0.04, 0.54, 0.18, tx2 + sideSign * (TUBE_R + 0.11), -TUBE_H * 0.5 + 0.42, tz2, A.sandDarkM);
+                bp.cyl(0.055, 0.055, 0.08, tx2 + sideSign * (TUBE_R + 0.02), 2.18, tz2 + 0.14, A.gunmetalM, 10, 0, Math.PI / 2);
+                const cabCurve = new THREE.CatmullRomCurve3([
+                  V3(tx2 + sideSign * (TUBE_R + 0.03), 2.24, tz2 - 0.16),
+                  V3(tx2 + sideSign * (TUBE_R + 0.05), 1.65, tz2 - 0.20),
+                  V3(tx2 + sideSign * (TUBE_R + 0.03), 0.95, tz2 - 0.16)
+                ]);
+                bp.put(new THREE.TubeGeometry(cabCurve, 12, 0.016, 6, false), A.darkSteelM);
+              }
               // Индивидуальное дуло каждой из 6 труб «Хец-2» / «Хец-3»
-              sys.canisterLocalMuzzles.push(new THREE.Vector3(tx2, tubeH * 0.5 + 0.22, tz2));
+              sys.canisterLocalMuzzles.push(new THREE.Vector3(tx2, TUBE_H * 0.5 + 0.22, tz2));
             }
           }
+
+          // Нижние квадратные опоры с номерами «1»/«2» и «5»/«6»
+          const clampY = -1.24;
+          bp.box(spacingX * 2 + TUBE_R * 2.25, 0.34, spacingZ + TUBE_R * 2.25, 0, clampY, 0, A.sandDarkM);
+          const sideNumPairs = [
+            { x: -(spacingX + TUBE_R * 1.18), rotY: -Math.PI / 2, mats: [A.numMats['1'], A.numMats['2']] },
+            { x: +(spacingX + TUBE_R * 1.18), rotY: +Math.PI / 2, mats: [A.numMats['6'], A.numMats['5']] }
+          ];
+          for (const side of sideNumPairs) {
+            for (let i = 0; i < 2; i++) {
+              const bz = (i === 0 ? -0.5 : 0.5) * spacingZ;
+              bp.box(0.18, 0.38, TUBE_R * 2.18, side.x - Math.sign(side.x) * 0.06, clampY, bz, A.sandLightM);
+              const numPlane = new THREE.Mesh(new THREE.PlaneGeometry(TUBE_R * 2.10, 0.35), side.mats[i]);
+              numPlane.position.set(side.x + Math.sign(side.x) * 0.035, clampY, bz);
+              numPlane.rotation.y = side.rotY;
+              tubes.add(numPlane);
+            }
+          }
+
+          // Реальные песчаные силовые опоры-кронштейны с болтами в середине блока ТПК
+          const cradleY = 0.14;
+          bp.box(spacingX * 2 + TUBE_R * 2.44, 0.18, 0.16, 0, cradleY, +0.80, A.sandLightM);
+          bp.box(spacingX * 2 + TUBE_R * 2.44, 0.18, 0.16, 0, cradleY, -0.80, A.sandLightM);
+          for (const sx of [-1.20, 1.20]) {
+            bp.box(0.14, 0.16, 1.72, sx, cradleY, 0, A.sandLightM);
+            for (const cz of [-0.41, 0.41]) {
+              bp.box(0.20, 0.34, 0.16, sx, cradleY, cz, A.sandDarkM);
+              bp.cyl(0.035, 0.035, 0.24, sx, cradleY + 0.08, cz, A.gunmetalM, 8, 0, Math.PI / 2);
+              bp.cyl(0.035, 0.035, 0.24, sx, cradleY - 0.08, cz, A.gunmetalM, 8, 0, Math.PI / 2);
+            }
+          }
+          for (const cx of [-1.18, -0.41, 0.41, 1.18]) {
+            for (const cz of [-0.82, 0.82]) {
+              bp.box(0.14, 0.32, 0.14, cx, cradleY, cz, A.sandDarkM);
+              bp.cyl(0.028, 0.028, 0.18, cx, cradleY + 0.08, cz, A.gunmetalM, 8, Math.PI / 2, 0);
+              bp.cyl(0.028, 0.028, 0.18, cx, cradleY - 0.08, cz, A.gunmetalM, 8, Math.PI / 2, 0);
+            }
+          }
+
+          bp.flush(tubes);
           sys.podGroup = tubes;
           sys.unitGroup = unit;
-
-          // Характерная синяя средняя балка-стяжка (как на реальных фото Хец-2 и Хец-3!)
-          const blueClamp = new THREE.Mesh(new THREE.BoxGeometry(tubeR * 7.5, 0.28, tubeR * 5.1), arrowBlueMat);
-          blueClamp.position.y = 0.35;
-          tubes.add(blueClamp);
-          const lowClamp = new THREE.Mesh(new THREE.BoxGeometry(tubeR * 7.4, 0.34, tubeR * 5.0), idfTan);
-          lowClamp.position.y = -tubeH * 0.25;
-          tubes.add(lowClamp);
-          const exhaust = new THREE.Mesh(new THREE.BoxGeometry(tubeR * 7.3, 0.26, tubeR * 4.9), darkMat);
-          exhaust.position.y = -tubeH * 0.5 - 0.1;
-          tubes.add(exhaust);
-
           unit.add(tubes);
 
-          // Двойные мощные хромированные гидроцилиндры подъёма
-          [-1.1, 1.1].forEach((hx) => {
-            const cyl = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.1, 2.4, 10), idfDarkTan);
-            cyl.position.set(hx, 1.65, 0.45);
-            cyl.rotation.x = -0.35;
-            unit.add(cyl);
-            const rod = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, 2.2, 10), chromeMat);
-            rod.position.set(hx, 2.45, 0.05);
-            rod.rotation.x = -0.35;
-            unit.add(rod);
-          });
+          // 3. Подъёмная А-рама эректора, 2 гидроцилиндра со стальными трубками и пучки чёрных гидрошлангов
+          const yokeY = tubes.position.y + cradleY;
+          const yokeZ = -0.76;
+          for (const sx of [-1.14, 1.14]) {
+            bt.beam(V3(sx, 1.24, -0.18), V3(sx, yokeY, yokeZ), 0.16, 0.20, A.sandLightM);
+            bt.beam(V3(sx, 2.00, -0.66), V3(sx, yokeY - 0.12, yokeZ - 0.10), 0.11, 0.13, A.sandDarkM);
+            for (const frac of [0.35, 0.65]) bt.box(0.14, 0.10, 0.48, sx, 1.6 + frac * (yokeY - 1.8), -0.45 - frac * 0.34, A.sandDarkM);
+            bt.box(0.26, 0.28, 0.34, sx, 1.20, 0.42, A.sandDarkM);
+            bt.cyl(0.055, 0.055, 0.34, sx, 1.24, 0.42, A.gunmetalM, 10, 0, Math.PI / 2);
 
-          sys.launcherPos.set(wx, (tubeH + 0.65) * scale, wz - 0.95 * scale);
+            const pBot = V3(sx * 0.97, 1.26, 0.42);
+            const pMid = V3(sx * 0.97, 3.38, -0.16);
+            const pTop = V3(sx * 0.97, yokeY - 0.16, yokeZ + 0.04);
+            bt.rod(pBot, pMid, 0.11, A.sandLightM, 14);
+            bt.cyl(0.142, 0.142, 0.14, pMid.x, pMid.y, pMid.z, A.sandDarkM, 14, -0.26, 0);
+            bt.rod(pMid, pTop, 0.064, A.chromeM, 14);
+            bt.rod(pBot.clone().add(V3(Math.sign(sx) * 0.12, 0.18, 0)), pMid.clone().add(V3(Math.sign(sx) * 0.12, -0.12, 0)), 0.015, A.gunmetalM, 6);
+            bt.box(0.22, 0.22, 0.26, pTop.x, pTop.y, pTop.z, A.sandDarkM);
+            bt.cyl(0.045, 0.045, 0.28, pTop.x, pTop.y, pTop.z, A.gunmetalM, 8, 0, Math.PI / 2);
+
+            for (const h of [{ dx: -0.09, sag: 0.42, r: 0.027 }, { dx: -0.02, sag: 0.34, r: 0.024 }, { dx: 0.05, sag: 0.48, r: 0.025 }, { dx: 0.11, sag: 0.26, r: 0.020 }]) {
+              const curve = new THREE.CatmullRomCurve3([
+                V3(sx * 0.72 + h.dx, 1.18, 0.64),
+                V3(sx * 0.84 + h.dx, 1.50, 0.14),
+                V3(sx * 0.92 + h.dx, 2.28 - h.sag * 0.25, -0.08 + h.sag * 0.32),
+                V3(sx * 0.95 + h.dx, 3.22, -0.44),
+                V3(sx * 0.86 + h.dx, 4.18, -0.76)
+              ]);
+              bt.put(new THREE.TubeGeometry(curve, 20, h.r, 6, false), A.darkSteelM);
+            }
+          }
+          bt.box(2.50, 0.24, 0.24, 0, yokeY, yokeZ, A.sandLightM);
+          for (const sx of [-0.90, 0.90]) {
+            bt.beam(V3(sx * 1.24, yokeY - 0.56, yokeZ), V3(sx * 0.68, yokeY - 0.06, yokeZ), 0.14, 0.18, A.sandLightM);
+            bt.box(0.08, 0.18, 0.16, sx * 1.18, yokeY + 0.18, yokeZ, A.sandDarkM);
+            bt.cyl(0.035, 0.035, 0.12, sx * 1.18, yokeY + 0.22, yokeZ, A.gunmetalM, 8, 0, Math.PI / 2);
+          }
+          bt.box(2.08, 0.16, 0.24, 0, 1.22, 0.64, A.gunmetalM);
+          bt.flush(unit);
+
+          sys.launcherPos.set(wx, (tubesBaseY + TUBE_H + 0.22) * scale, wz - 1.62 * scale);
         }
 
         // Гарантируем, что launcherPos.y всегда учитывает реальную высоту рельефа под батареей!
@@ -12865,30 +13388,186 @@ ${LOG_V}${air}${traj}
         group.add(stage1Group, stage2Group);
         group.userData.stunnerStages = { stage1Group, stage1Plume, stage2Group, stage2Plume, stage2Fins };
       } else if (modelType === 'arrow2') {
-        // Хец-2: 2-ступенчатый атмосферный перехватчик («бутылочный» переход к узкой игловидной 2-й ступени).
-        // На ~20 км 1-я ступень отделяется, а 2-я ступень-«игла» с боковым ИК-окошком, 4 рулями и отклоняемым соплом летит до самой цели!
-        const whiteM = new THREE.MeshStandardMaterial({ color: 0xffffff, map: this._makeMilitarySurfaceTexture(0xf1f5f9, 'missile'), metalness: 0.24, roughness: 0.32, transparent: true, opacity: 1 });
-        const radomeM = new THREE.MeshStandardMaterial({ color: 0xe2e8f0, metalness: 0.14, roughness: 0.38, transparent: true, opacity: 1 });
-        const redM = new THREE.MeshStandardMaterial({ color: 0xdc2626, metalness: 0.25, roughness: 0.4, transparent: true, opacity: 1 });
-        const blackM = new THREE.MeshStandardMaterial({ color: 0x111827, metalness: 0.35, roughness: 0.42, transparent: true, opacity: 1 });
-        const blueMarkM = new THREE.MeshStandardMaterial({ color: 0x1e3a8a, metalness: 0.2, roughness: 0.4, transparent: true, opacity: 1 });
-        const irWindowM = new THREE.MeshStandardMaterial({ color: 0x0f172a, metalness: 0.85, roughness: 0.12, transparent: true, opacity: 0.96 });
+        // Хец-2 (v7): детализированный 2-ступенчатый атмосферный перехватчик по реальным фото ВВС Израиля
+        // (1-я ступень с вертикальной надписью «arrow», расширяющейся юбкой, «бутылочным» переходником и 4 чёрными рулями;
+        // 2-я ступень более тонкого серо-голубоватого цвета с 2 оранжево-красными крылышками под 45° и компактным конусом с ИК-окном)
+        const boosterLiveryM = new THREE.MeshStandardMaterial({
+          color: 0xffffff,
+          map: this._makeArrow2BoosterTexture(),
+          metalness: 0.16,
+          roughness: 0.36,
+          transparent: true,
+          opacity: 1
+        });
+        const whiteM = new THREE.MeshStandardMaterial({
+          color: 0xffffff,
+          map: this._makeMilitarySurfaceTexture(0xdcdad2, 'missile'),
+          metalness: 0.14,
+          roughness: 0.40,
+          transparent: true,
+          opacity: 1
+        });
+        const s2BlueGreyM = new THREE.MeshStandardMaterial({
+          color: 0xffffff,
+          map: this._makeMilitarySurfaceTexture(0xc7cfd6, 'missile'),
+          metalness: 0.20,
+          roughness: 0.40,
+          transparent: true,
+          opacity: 1
+        });
+        const radomeM = whiteM;
+        const redFinM = new THREE.MeshStandardMaterial({ color: 0xc43618, metalness: 0.16, roughness: 0.40, transparent: true, opacity: 1 });
+        const blackFinM = new THREE.MeshStandardMaterial({ color: 0x101216, metalness: 0.26, roughness: 0.48, transparent: true, opacity: 1 });
+        const silverM = new THREE.MeshStandardMaterial({ color: 0xc2c7ce, metalness: 0.76, roughness: 0.28, transparent: true, opacity: 1 });
+        const darkMetalM = new THREE.MeshStandardMaterial({ color: 0x252a32, metalness: 0.60, roughness: 0.36, transparent: true, opacity: 1 });
+        const carbonInM = new THREE.MeshStandardMaterial({ color: 0x111419, metalness: 0.22, roughness: 0.78, transparent: true, opacity: 1, side: THREE.DoubleSide });
+        const irWindowM = new THREE.MeshStandardMaterial({ color: 0x0b1624, emissive: 0x05101c, metalness: 0.85, roughness: 0.08, transparent: true, opacity: 0.98 });
 
-        // --- 1-Я СТУПЕНЬ (массивный толстый белый ускоритель + «бутылочный» конический переходник, отделяется на ~20 км) ---
+        const a2V3 = (x, y, z) => new THREE.Vector3(x, y, z);
+        const a2UP = a2V3(0, 1, 0);
+        const a2FWD = a2V3(0, 0, 1);
+        const a2At = (ang, r, z) => a2V3(Math.cos(ang) * r, Math.sin(ang) * r, z);
+        const makeA2Batch = () => {
+          const map = new Map();
+          const put = (geo, mat, pos, dir) => {
+            const g = geo.index ? geo.toNonIndexed() : geo;
+            if (dir) g.applyMatrix4(new THREE.Matrix4().makeRotationFromQuaternion(new THREE.Quaternion().setFromUnitVectors(a2UP, dir)));
+            if (pos) g.translate(pos.x, pos.y, pos.z);
+            if (!map.has(mat)) map.set(mat, []);
+            map.get(mat).push(g);
+          };
+          const cyl = (rf, rb, h, z, mat, seg = 36) => put(new THREE.CylinderGeometry(rf, rb, h, seg), mat, a2V3(0, 0, z), a2FWD);
+          const ring = (r, tube, z, mat, a = 8, b = 40) => put(new THREE.TorusGeometry(r, tube, a, b), mat, a2V3(0, 0, z));
+          const rod = (a, b, r, mat, seg = 10) =>
+            put(new THREE.CylinderGeometry(r, r, a.distanceTo(b), seg), mat, a.clone().add(b).multiplyScalar(0.5), b.clone().sub(a).normalize());
+          const box = (w, h, d, pos, mat, rotZ = 0) => {
+            const g = new THREE.BoxGeometry(w, h, d);
+            if (rotZ) g.rotateZ(rotZ);
+            put(g, mat, pos);
+          };
+          const flush = (parent) => {
+            for (const [mat, list] of map) {
+              const geo = new THREE.BufferGeometry();
+              for (const name of ['position', 'normal', 'uv']) {
+                const size = name === 'uv' ? 2 : 3;
+                const total = list.reduce((n, g) => n + g.attributes[name].count, 0);
+                const arr = new Float32Array(total * size);
+                let o = 0;
+                for (const g of list) {
+                  arr.set(g.attributes[name].array, o);
+                  o += g.attributes[name].array.length;
+                }
+                geo.setAttribute(name, new THREE.BufferAttribute(arr, size));
+              }
+              parent.add(new THREE.Mesh(geo, mat));
+            }
+            map.clear();
+          };
+          return { put, cyl, ring, rod, box, flush };
+        };
+
+        const R1 = 0.260;
+        const R2 = 0.128;
+
+        // --- 1-Я СТУПЕНЬ (ускоритель с графикой «arrow», расширяющейся юбкой, «бутылочным» конусом и 4 чёрными крылышками) ---
         const stage1Group = new THREE.Group();
-        const s1 = new THREE.Mesh(new THREE.CylinderGeometry(0.275, 0.295, 2.1, 18), whiteM);
-        s1.rotation.x = Math.PI / 2;
-        s1.position.z = -1.05;
-        const mark = new THREE.Mesh(new THREE.CylinderGeometry(0.288, 0.288, 0.16, 18), blueMarkM);
-        mark.rotation.x = Math.PI / 2;
-        mark.position.z = -0.65;
-        // Характерный «бутылочный» переход от массивной 1-й ступени к узкой игле 2-й ступени
-        const taper = new THREE.Mesh(new THREE.CylinderGeometry(0.135, 0.275, 0.72, 18), whiteM);
-        taper.rotation.x = Math.PI / 2;
-        taper.position.z = 0.36;
-        stage1Group.add(s1, mark, taper);
-        addCruciformFins(0.45, 0.16, 0.26, 0.22, 0.032, -1.78, 0.29, blackM, stage1Group);
-        addNozzle(0.17, 0.28, 0.24, -2.22, blackM, stage1Group);
+        const b1 = makeA2Batch();
+        const skirtPts = [];
+        const skirtInPts = [];
+        for (let k = 0; k <= 10; k++) {
+          const u = k / 10;
+          const r = R1 + 0.032 * Math.pow(1 - u, 1.3);
+          skirtPts.push(new THREE.Vector2(r, -2.14 + u * 0.28));
+          skirtInPts.push(new THREE.Vector2(r - 0.014, -2.14 + u * 0.28));
+        }
+        b1.put(new THREE.LatheGeometry(skirtPts, 36), whiteM, a2V3(0, 0, 0), a2FWD);
+        b1.put(new THREE.LatheGeometry(skirtInPts.reverse(), 32), carbonInM, a2V3(0, 0, 0), a2FWD);
+        b1.cyl(R1 - 0.014, R1 - 0.014, 0.02, -1.90, darkMetalM, 32);
+
+        b1.ring(R1 + 0.032, 0.008, -2.14, silverM, 8, 44);
+        b1.ring(R1 + 0.002, 0.005, -1.86, silverM, 8, 40);
+        for (let i = 0; i < 16; i++) {
+          const an = (i / 16) * Math.PI * 2;
+          b1.put(new THREE.CylinderGeometry(0.005, 0.005, 0.010, 6), darkMetalM, a2At(an, R1 + 0.024, -2.145), a2FWD);
+        }
+        for (let i = 0; i < 4; i++) {
+          const an = (i / 4) * Math.PI * 2 + Math.PI / 4;
+          b1.box(0.020, 0.014, 0.065, a2At(an, R1 + 0.036, -2.09), darkMetalM, an);
+        }
+
+        b1.cyl(R1, R1, 1.90, -0.91, boosterLiveryM, 36);
+
+        const taperOuter = [];
+        const taperInner = [];
+        for (let k = 0; k <= 14; k++) {
+          const u = k / 14;
+          const s = u * u * (3 - 2 * u);
+          const r = R1 + (R2 + 0.002 - R1) * Math.pow(u, 0.88) * 0.65 + (R2 + 0.002 - R1) * s * 0.35;
+          taperOuter.push(new THREE.Vector2(r, 0.04 + u * 0.70));
+          taperInner.push(new THREE.Vector2(r - 0.012, 0.04 + u * 0.70));
+        }
+        b1.put(new THREE.LatheGeometry(taperOuter, 36), whiteM, a2V3(0, 0, 0), a2FWD);
+        b1.put(new THREE.LatheGeometry(taperInner.reverse(), 32), carbonInM, a2V3(0, 0, 0), a2FWD);
+        b1.cyl(R1 - 0.014, R1 - 0.014, 0.02, 0.06, darkMetalM, 32);
+
+        for (const [zPos, rRing, hRing, mat] of [
+          [-1.38, R1 + 0.0025, 0.016, silverM],
+          [-0.56, R1 + 0.0025, 0.016, silverM],
+          [0.04, R1 + 0.0035, 0.022, silverM],
+          [0.735, R2 + 0.005, 0.020, silverM]
+        ]) {
+          b1.cyl(rRing, rRing, hRing, zPos, mat, 36);
+        }
+        for (let i = 0; i < 4; i++) {
+          const an = (i / 4) * Math.PI * 2 + Math.PI / 4;
+          b1.box(0.014, 0.036, 0.056, a2At(an, 0.210, 0.36), carbonInM, an);
+          b1.box(0.006, 0.044, 0.064, a2At(an, 0.207, 0.36), silverM, an);
+        }
+        for (const side of [1, -1]) {
+          const ang = side > 0 ? Math.PI * 0.25 : Math.PI * 1.25;
+          b1.box(0.014, 0.020, 1.84, a2At(ang, R1 + 0.005, -0.90), darkMetalM, ang);
+          for (const cz of [-1.72, -1.24, -0.76, -0.28, 0.0]) {
+            b1.box(0.019, 0.025, 0.018, a2At(ang, R1 + 0.005, cz), silverM, ang);
+          }
+        }
+
+        // 4 узких стреловидных чёрных крылышка на плече переходника
+        const blkFinShape = new THREE.Shape();
+        blkFinShape.moveTo(0, 0.04);
+        blkFinShape.lineTo(0.088, -0.17);
+        blkFinShape.lineTo(0.078, -0.25);
+        blkFinShape.lineTo(0, -0.27);
+        blkFinShape.closePath();
+        const blkFinGeo = new THREE.ExtrudeGeometry(blkFinShape, {
+          depth: 0.012, bevelEnabled: true, bevelThickness: 0.005, bevelSize: 0.005, bevelSegments: 2
+        });
+        blkFinGeo.translate(0, 0, -0.006);
+        blkFinGeo.rotateX(Math.PI / 2);
+        for (let i = 0; i < 4; i++) {
+          const ang = (i * Math.PI) / 2;
+          const g = blkFinGeo.clone();
+          g.translate(R2 + 0.022, 0, 0.68);
+          g.applyMatrix4(new THREE.Matrix4().makeRotationZ(ang));
+          b1.put(g, blackFinM);
+        }
+
+        const s1NozOut = [];
+        const s1NozIn = [];
+        for (let k = 0; k <= 12; k++) {
+          const u = k / 12;
+          s1NozOut.push(new THREE.Vector2(0.145 + 0.082 * Math.pow(u, 0.72), -1.96 - 0.30 * u));
+          s1NozIn.push(new THREE.Vector2(0.128 + 0.086 * Math.pow(u, 0.74), -1.96 - 0.296 * u));
+        }
+        b1.put(new THREE.LatheGeometry(s1NozOut, 32), darkMetalM, a2V3(0, 0, 0), a2FWD);
+        b1.put(new THREE.LatheGeometry(s1NozIn, 28), carbonInM, a2V3(0, 0, 0), a2FWD);
+        b1.ring(0.194, 0.007, -2.09, silverM, 8, 36);
+        b1.ring(0.218, 0.007, -2.19, silverM, 8, 36);
+        b1.ring(0.224, 0.008, -2.26, darkMetalM, 8, 36);
+        for (let i = 0; i < 4; i++) {
+          const an = (i / 4) * Math.PI * 2 + Math.PI / 4;
+          b1.rod(a2At(an, 0.258, -2.04), a2At(an, 0.205, -2.14), 0.008, silverM, 8);
+        }
+        b1.flush(stage1Group);
 
         const stage1Plume = new THREE.Group();
         const s1Outer = new THREE.Mesh(
@@ -12906,32 +13585,88 @@ ${LOG_V}${air}${traj}
         stage1Plume.add(s1Outer, s1Inner);
         stage1Group.add(stage1Plume);
 
-        // --- 2-Я СТУПЕНЬ-«ИГЛА» (полноценный аэродинамический перехватчик, летит до самой цели без сброса обтекателя!) ---
+        // --- 2-Я СТУПЕНЬ-«ИГЛА» (компактный серо-голубоватый цилиндр, 2 оранжево-красных крыла под 45°, конус с ИК-окошком) ---
         const stage2Group = new THREE.Group();
-        const s2Body = new THREE.Mesh(new THREE.CylinderGeometry(0.13, 0.135, 2.05, 18), whiteM);
-        s2Body.rotation.x = Math.PI / 2;
-        s2Body.position.z = 1.72;
-        stage2Group.add(s2Body);
+        const b2 = makeA2Batch();
+        b2.cyl(R2, R2, 1.12, 1.30, s2BlueGreyM, 36);
+        b2.cyl(R2 + 0.003, R2 + 0.001, 0.024, 0.752, silverM, 36);
+        b2.cyl(R2 - 0.015, R2 - 0.032, 0.042, 0.722, darkMetalM, 32);
+        for (const [zPos, rRing, hRing, mat] of [
+          [1.12, R2 + 0.002, 0.014, silverM],
+          [1.52, R2 + 0.002, 0.014, darkMetalM],
+          [1.85, R2 + 0.003, 0.016, silverM]
+        ]) {
+          b2.cyl(rRing, rRing, hRing, zPos, mat, 36);
+        }
 
-        // Заострённый радиопрозрачный конус (РЛС ГСН) + боковое оптическое ИК-окошко на носу!
-        const nose = new THREE.Mesh(new THREE.ConeGeometry(0.13, 0.88, 18), radomeM);
-        nose.rotation.x = Math.PI / 2;
-        nose.position.z = 3.18;
-        const irWindow = new THREE.Mesh(new THREE.BoxGeometry(0.055, 0.055, 0.16), irWindowM);
-        irWindow.position.set(0.088, 0.02, 2.86);
-        irWindow.rotation.y = 0.16;
-        stage2Group.add(nose, irWindow);
+        // 2 более толстых оранжево-красных крылышка выше чёрных и смещены на 45°
+        const redFinShape = new THREE.Shape();
+        redFinShape.moveTo(0, 0.02);
+        redFinShape.lineTo(0.095, -0.14);
+        redFinShape.lineTo(0.085, -0.21);
+        redFinShape.lineTo(0, -0.22);
+        redFinShape.closePath();
+        const redFinGeo = new THREE.ExtrudeGeometry(redFinShape, {
+          depth: 0.028, bevelEnabled: true, bevelThickness: 0.007, bevelSize: 0.005, bevelSegments: 2
+        });
+        redFinGeo.translate(0, 0, -0.014);
+        redFinGeo.rotateX(Math.PI / 2);
+        for (let i = 0; i < 2; i++) {
+          const ang = Math.PI / 4 + i * Math.PI;
+          const g = redFinGeo.clone();
+          g.translate(R2 - 0.006, 0, 1.06);
+          g.applyMatrix4(new THREE.Matrix4().makeRotationZ(ang));
+          b2.put(g, redFinM);
+          b2.box(0.020, 0.036, 0.24, a2At(ang, R2 + 0.001, 0.94), darkMetalM, ang);
+        }
 
-        // 4 небольших аэродинамических хвостовых руля 2-й ступени (красно-чёрные)
-        addCruciformFins(0.36, 0.12, 0.22, 0.18, 0.026, 1.02, 0.135, blackM, stage2Group);
-        addCruciformFins(0.18, 0.07, 0.19, 0.1, 0.028, 1.12, 0.135, redM, stage2Group);
+        for (const side of [1, -1]) {
+          const ang = side > 0 ? Math.PI / 4 : Math.PI * 1.25;
+          b2.box(0.010, 0.014, 1.02, a2At(ang, R2 + 0.004, 1.28), darkMetalM, ang);
+        }
+        for (let i = 0; i < 4; i++) {
+          const an = (i / 4) * Math.PI * 2 + Math.PI / 4;
+          b2.box(0.009, 0.022, 0.034, a2At(an, R2 - 0.001, 1.72), darkMetalM, an);
+          b2.put(new THREE.CylinderGeometry(0.0065, 0.0045, 0.014, 10), silverM, a2At(an, R2 + 0.004, 1.72), a2At(an, 1, 0));
+        }
 
-        // Отклоняемое сопло 2-й ступени + её собственный факел (зажигается при отделении 1-й ступени!)
+        const nosePts = [];
+        for (let k = 0; k <= 18; k++) {
+          const u = k / 18;
+          nosePts.push(new THREE.Vector2(Math.max(0.0005, R2 * Math.pow(1 - u, 0.78)), 1.86 + u * 0.46));
+        }
+        b2.put(new THREE.LatheGeometry(nosePts.slice(0, 16), 32), radomeM, a2V3(0, 0, 0), a2FWD);
+        b2.put(new THREE.LatheGeometry(nosePts.slice(15), 24), silverM, a2V3(0, 0, 0), a2FWD);
+
+        const slopeAng = 0.231;
+        const winFrame = new THREE.BoxGeometry(0.012, 0.034, 0.098);
+        winFrame.rotateY(slopeAng);
+        b2.put(winFrame, darkMetalM, a2V3(-0.089, 0.0, 2.00));
+        const winBezel = new THREE.BoxGeometry(0.005, 0.027, 0.086);
+        winBezel.rotateY(slopeAng);
+        b2.put(winBezel, silverM, a2V3(-0.0955, 0.0, 2.00));
+        const winGlass = new THREE.BoxGeometry(0.003, 0.021, 0.074);
+        winGlass.rotateY(slopeAng);
+        b2.put(winGlass, irWindowM, a2V3(-0.0982, 0.0, 2.00));
+        b2.flush(stage2Group);
+
         const s2NozzleGroup = new THREE.Group();
-        s2NozzleGroup.position.set(0, 0, 0.68);
-        const s2Bell = new THREE.Mesh(new THREE.CylinderGeometry(0.075, 0.12, 0.2, 14), blackM);
-        s2Bell.rotation.x = Math.PI / 2;
-        s2Bell.position.z = -0.1;
+        s2NozzleGroup.position.set(0, 0, 0.72);
+        const bn = makeA2Batch();
+        const s2Out = [];
+        const s2In = [];
+        for (let k = 0; k <= 12; k++) {
+          const u = k / 12;
+          s2Out.push(new THREE.Vector2(0.056 + 0.058 * Math.pow(u, 0.70), -0.22 * u));
+          s2In.push(new THREE.Vector2(0.046 + 0.060 * Math.pow(u, 0.72), -0.216 * u));
+        }
+        bn.put(new THREE.LatheGeometry(s2Out, 28), darkMetalM, a2V3(0, 0, 0), a2FWD);
+        bn.put(new THREE.LatheGeometry(s2In, 24), carbonInM, a2V3(0, 0, 0), a2FWD);
+        bn.ring(0.092, 0.0045, -0.09, silverM, 8, 32);
+        bn.ring(0.109, 0.0045, -0.17, silverM, 8, 32);
+        bn.ring(0.113, 0.0055, -0.218, darkMetalM, 8, 32);
+        bn.flush(s2NozzleGroup);
+
         const stage2Plume = new THREE.Group();
         const s2Outer = new THREE.Mesh(
           new THREE.ConeGeometry(0.24, 3.4, 12),
@@ -12947,7 +13682,7 @@ ${LOG_V}${air}${traj}
         s2Inner.position.z = -1.15;
         stage2Plume.add(s2Outer, s2Inner);
         stage2Plume.visible = false;
-        s2NozzleGroup.add(s2Bell, stage2Plume);
+        s2NozzleGroup.add(stage2Plume);
         stage2Group.add(s2NozzleGroup);
 
         group.add(stage1Group, stage2Group);
@@ -12959,29 +13694,165 @@ ${LOG_V}${air}${traj}
           s2NozzleGroup
         };
       } else if (modelType === 'arrow3') {
-        // Хец-3: 3-ступенчатая космическая ракета с отделением 1-й ступени (~28 км), сбросом обтекателя и 2-й ступени (~90 км)
-        // и открытым каркасным Kill Vehicle с отклоняемым соплом (точно по фото 3-й ступени!)
-        const yellowM = new THREE.MeshStandardMaterial({ color: 0xfacc15, metalness: 0.22, roughness: 0.32, transparent: true, opacity: 1 });
-        const blackM = new THREE.MeshStandardMaterial({ color: 0x111827, metalness: 0.35, roughness: 0.42, transparent: true, opacity: 1 });
+        // Хец-3 (v5): реалистичный 3-ступенчатый экзоатмосферный перехватчик по реальным фото пусков ВВС Израиля
+        // (единый гладкий тёмно-коричневый композитный корпус, расширяющаяся юбка с УВТ-соплом, полый переходник,
+        // удлинённый тёмно-чёрный сбрасываемый обтекатель и существующий Kill Vehicle с отклоняемым соплом)
+        const bodyBrownM = new THREE.MeshStandardMaterial({
+          color: 0xffffff,
+          emissive: 0x0a0705,
+          map: this._makeSmoothCompositeTexture(0x3b2b1e),
+          metalness: 0.14,
+          roughness: 0.62,
+          transparent: true,
+          opacity: 1
+        });
+        const fairingBlackM = new THREE.MeshStandardMaterial({
+          color: 0xffffff,
+          emissive: 0x060504,
+          map: this._makeSmoothCompositeTexture(0x161210),
+          metalness: 0.20,
+          roughness: 0.48,
+          transparent: true,
+          opacity: 1
+        });
+        const ringSeamM = new THREE.MeshStandardMaterial({ color: 0x261c14, metalness: 0.30, roughness: 0.55, transparent: true, opacity: 1 });
         const silverM = new THREE.MeshStandardMaterial({ color: 0xd1d8e0, metalness: 0.78, roughness: 0.26, transparent: true, opacity: 1 });
+        const bodySilverM = new THREE.MeshStandardMaterial({ color: 0x8e867c, metalness: 0.70, roughness: 0.36, transparent: true, opacity: 1 });
         const goldM = new THREE.MeshStandardMaterial({ color: 0xc8b27c, metalness: 0.72, roughness: 0.28, transparent: true, opacity: 1 });
-        const darkMetalM = new THREE.MeshStandardMaterial({ color: 0x1f242b, metalness: 0.55, roughness: 0.38, transparent: true, opacity: 1 });
+        const darkMetalM = new THREE.MeshStandardMaterial({ color: 0x241d17, metalness: 0.45, roughness: 0.48, transparent: true, opacity: 1 });
+        const noseTipM = new THREE.MeshStandardMaterial({ color: 0x100c0a, metalness: 0.44, roughness: 0.36, transparent: true, opacity: 1 });
+        const carbonInM = new THREE.MeshStandardMaterial({ color: 0x100e0c, metalness: 0.20, roughness: 0.80, transparent: true, opacity: 1, side: THREE.DoubleSide });
+        const shellIn = new THREE.MeshStandardMaterial({ color: 0x989288, metalness: 0.14, roughness: 0.74, transparent: true, opacity: 1, side: THREE.DoubleSide });
 
-        // --- 1-Я СТУПЕНЬ (широкий твердотопливный ускоритель, отделяется на 20–35 км) ---
+        const a3V3 = (x, y, z) => new THREE.Vector3(x, y, z);
+        const a3UP = a3V3(0, 1, 0);
+        const a3FWD = a3V3(0, 0, 1);
+        const a3At = (ang, r, z) => a3V3(Math.cos(ang) * r, Math.sin(ang) * r, z);
+        const makeA3Batch = () => {
+          const map = new Map();
+          const put = (geo, mat, pos, dir) => {
+            const g = geo.index ? geo.toNonIndexed() : geo;
+            if (dir) g.applyMatrix4(new THREE.Matrix4().makeRotationFromQuaternion(new THREE.Quaternion().setFromUnitVectors(a3UP, dir)));
+            if (pos) g.translate(pos.x, pos.y, pos.z);
+            if (!map.has(mat)) map.set(mat, []);
+            map.get(mat).push(g);
+          };
+          const cyl = (rf, rb, h, z, mat, seg = 32) => put(new THREE.CylinderGeometry(rf, rb, h, seg), mat, a3V3(0, 0, z), a3FWD);
+          const ring = (r, tube, z, mat, a = 8, b = 40) => put(new THREE.TorusGeometry(r, tube, a, b), mat, a3V3(0, 0, z));
+          const rod = (a, b, r, mat, seg = 10) =>
+            put(new THREE.CylinderGeometry(r, r, a.distanceTo(b), seg), mat, a.clone().add(b).multiplyScalar(0.5), b.clone().sub(a).normalize());
+          const box = (w, h, d, pos, mat, rotZ = 0, rotX = 0) => {
+            const g = new THREE.BoxGeometry(w, h, d);
+            if (rotX) g.rotateX(rotX);
+            if (rotZ) g.rotateZ(rotZ);
+            put(g, mat, pos);
+          };
+          const flush = (parent) => {
+            for (const [mat, list] of map) {
+              const geo = new THREE.BufferGeometry();
+              for (const name of ['position', 'normal', 'uv']) {
+                const size = name === 'uv' ? 2 : 3;
+                const total = list.reduce((n, g) => n + g.attributes[name].count, 0);
+                const arr = new Float32Array(total * size);
+                let o = 0;
+                for (const g of list) {
+                  arr.set(g.attributes[name].array, o);
+                  o += g.attributes[name].array.length;
+                }
+                geo.setAttribute(name, new THREE.BufferAttribute(arr, size));
+              }
+              parent.add(new THREE.Mesh(geo, mat));
+            }
+            map.clear();
+          };
+          return { put, cyl, ring, rod, box, flush };
+        };
+
+        const R = 0.190;
+
+        // --- 1-Я СТУПЕНЬ (твердотопливный ускоритель с расширяющейся юбкой, УВТ-соплом и полым переходником) ---
         const stage1Group = new THREE.Group();
-        const s1Bot = new THREE.Mesh(new THREE.CylinderGeometry(0.23, 0.235, 0.85, 18), yellowM);
-        s1Bot.rotation.x = Math.PI / 2;
-        s1Bot.position.z = -1.62;
-        const s1Top = new THREE.Mesh(new THREE.CylinderGeometry(0.23, 0.23, 0.8, 18), blackM);
-        s1Top.rotation.x = Math.PI / 2;
-        s1Top.position.z = -0.8;
-        // Ступенчатый переходник от широкой 1-й ступени к более узкой 2-й
-        const interstage = new THREE.Mesh(new THREE.CylinderGeometry(0.165, 0.23, 0.26, 18), blackM);
-        interstage.rotation.x = Math.PI / 2;
-        interstage.position.z = -0.27;
-        stage1Group.add(s1Bot, s1Top, interstage);
-        addCruciformFins(0.38, 0.14, 0.22, 0.14, 0.03, -1.72, 0.23, blackM, stage1Group);
-        addNozzle(0.16, 0.22, 0.24, -2.14, blackM, stage1Group);
+        const b1 = makeA3Batch();
+        const skirtPts = [];
+        const skirtInPts = [];
+        for (let k = 0; k <= 10; k++) {
+          const u = k / 10;
+          const r = R + 0.018 * Math.pow(1 - u, 1.25);
+          skirtPts.push(new THREE.Vector2(r, -2.10 + u * 0.28));
+          skirtInPts.push(new THREE.Vector2(r - 0.011, -2.10 + u * 0.28));
+        }
+        b1.put(new THREE.LatheGeometry(skirtPts, 36), bodyBrownM, a3V3(0, 0, 0), a3FWD);
+        b1.put(new THREE.LatheGeometry(skirtInPts.reverse(), 32), carbonInM, a3V3(0, 0, 0), a3FWD);
+        b1.cyl(R - 0.011, R - 0.011, 0.02, -1.86, darkMetalM, 28);
+
+        for (let i = 0; i < 8; i++) {
+          const an = (i / 8) * Math.PI * 2;
+          const pBot = a3At(an, R + 0.019, -2.09);
+          const pTop = a3At(an, R + 0.001, -1.83);
+          const dir = pTop.clone().sub(pBot).normalize();
+          const len = pBot.distanceTo(pTop);
+          const mid = pBot.clone().add(pTop).multiplyScalar(0.5);
+          const rib = new THREE.BoxGeometry(0.010, len, 0.020);
+          const m = new THREE.Matrix4();
+          m.makeBasis(a3At(an, 1, 0), dir, a3V3(-Math.sin(an), Math.cos(an), 0));
+          rib.applyMatrix4(m);
+          b1.put(rib, darkMetalM, mid);
+        }
+
+        b1.ring(R + 0.018, 0.007, -2.10, bodySilverM, 8, 44);
+        b1.ring(R + 0.002, 0.0045, -1.82, darkMetalM, 8, 40);
+        for (let i = 0; i < 16; i++) {
+          const an = (i / 16) * Math.PI * 2;
+          b1.put(new THREE.CylinderGeometry(0.004, 0.004, 0.010, 6), bodySilverM, a3At(an, R + 0.010, -2.104), a3FWD);
+        }
+        for (let i = 0; i < 4; i++) {
+          const an = (i / 4) * Math.PI * 2;
+          b1.box(0.022, 0.012, 0.062, a3At(an, R + 0.024, -2.055), darkMetalM, an);
+          b1.box(0.014, 0.020, 0.024, a3At(an, R + 0.020, -2.025), bodySilverM, an);
+        }
+
+        b1.cyl(R, R, 1.60, -1.02, bodyBrownM, 36);
+
+        const isOuter = [new THREE.Vector2(R, -0.22), new THREE.Vector2(R, 0.04)];
+        const isInner = [new THREE.Vector2(R - 0.014, 0.04), new THREE.Vector2(R - 0.014, -0.22)];
+        b1.put(new THREE.LatheGeometry(isOuter, 36), bodyBrownM, a3V3(0, 0, 0), a3FWD);
+        b1.put(new THREE.LatheGeometry(isInner, 32), carbonInM, a3V3(0, 0, 0), a3FWD);
+        b1.ring(R - 0.008, 0.006, 0.04, darkMetalM, 8, 44);
+        b1.cyl(R - 0.014, R - 0.014, 0.02, -0.22, darkMetalM, 28);
+
+        for (let i = 0; i < 4; i++) {
+          const an = (i / 4) * Math.PI * 2 + Math.PI / 4;
+          b1.box(0.012, 0.036, 0.056, a3At(an, R - 0.001, -0.09), carbonInM, an);
+          b1.box(0.006, 0.044, 0.064, a3At(an, R - 0.003, -0.09), darkMetalM, an);
+        }
+        b1.cyl(R + 0.001, R + 0.001, 0.008, 0.038, darkMetalM, 36);
+
+        for (const side of [1, -1]) {
+          const ang = side > 0 ? Math.PI * 0.25 : Math.PI * 1.25;
+          const rMid = R + 0.0055;
+          b1.box(0.014, 0.020, 1.76, a3At(ang, rMid, -0.92), darkMetalM, ang);
+          for (const cz of [-1.72, -1.36, -0.98, -0.60, -0.24, -0.02]) {
+            b1.box(0.017, 0.023, 0.018, a3At(ang, rMid, cz), ringSeamM, ang);
+          }
+        }
+
+        const s1NozOuter = [];
+        const s1NozInner = [];
+        for (let k = 0; k <= 12; k++) {
+          const u = k / 12;
+          s1NozOuter.push(new THREE.Vector2(0.106 + 0.068 * Math.pow(u, 0.72), -1.92 - 0.28 * u));
+          s1NozInner.push(new THREE.Vector2(0.092 + 0.072 * Math.pow(u, 0.74), -1.92 - 0.276 * u));
+        }
+        b1.put(new THREE.LatheGeometry(s1NozOuter, 32), darkMetalM, a3V3(0, 0, 0), a3FWD);
+        b1.put(new THREE.LatheGeometry(s1NozInner, 28), carbonInM, a3V3(0, 0, 0), a3FWD);
+        b1.ring(0.144, 0.006, -2.04, bodySilverM, 8, 36);
+        b1.ring(0.165, 0.006, -2.13, bodySilverM, 8, 36);
+        b1.ring(0.172, 0.008, -2.20, darkMetalM, 8, 36);
+        for (let i = 0; i < 4; i++) {
+          const an = (i / 4) * Math.PI * 2 + Math.PI / 4;
+          b1.rod(a3At(an, 0.208, -2.01), a3At(an, 0.158, -2.11), 0.0075, bodySilverM, 8);
+        }
+        b1.flush(stage1Group);
 
         const stage1Plume = new THREE.Group();
         const s1Outer = new THREE.Mesh(
@@ -12999,16 +13870,54 @@ ${LOG_V}${air}${traj}
         stage1Plume.add(s1Outer, s1Inner);
         stage1Group.add(stage1Plume);
 
-        // --- 2-Я СТУПЕНЬ (гладкий более узкий цилиндр БЕЗ крыльев и рулей, отделяется на ~90 км) ---
+        // --- 2-Я СТУПЕНЬ (гладкий разгонный блок того же диаметра + высотное сопло + адаптер KV) ---
         const stage2Group = new THREE.Group();
-        const s2Lower = new THREE.Mesh(new THREE.CylinderGeometry(0.165, 0.165, 0.88, 18), yellowM);
-        s2Lower.rotation.x = Math.PI / 2;
-        s2Lower.position.z = 0.3;
-        const s2Upper = new THREE.Mesh(new THREE.CylinderGeometry(0.165, 0.165, 0.62, 18), blackM);
-        s2Upper.rotation.x = Math.PI / 2;
-        s2Upper.position.z = 1.05;
-        stage2Group.add(s2Lower, s2Upper);
-        addNozzle(0.1, 0.15, 0.2, -0.22, darkMetalM, stage2Group);
+        const b2 = makeA3Batch();
+        b2.cyl(R, R, 0.86, 0.47, bodyBrownM, 36);
+        b2.cyl(R, R, 0.465, 1.1325, bodyBrownM, 36);
+        b2.cyl(R - 0.024, R - 0.046, 0.042, 0.024, darkMetalM, 32);
+        b2.cyl(R + 0.0015, R + 0.0015, 0.010, 1.358, darkMetalM, 36);
+
+        for (const side of [1, -1]) {
+          const ang = side > 0 ? Math.PI * 0.25 : Math.PI * 1.25;
+          const rMid = R + 0.0055;
+          b2.box(0.013, 0.019, 1.24, a3At(ang, rMid, 0.68), darkMetalM, ang);
+          for (const cz of [0.14, 0.48, 0.86, 1.18]) {
+            b2.box(0.018, 0.024, 0.018, a3At(ang, rMid, cz), bodySilverM, ang);
+          }
+        }
+        for (let i = 0; i < 4; i++) {
+          const an = (i / 4) * Math.PI * 2;
+          b2.box(0.012, 0.036, 0.048, a3At(an, R - 0.001, 1.23), darkMetalM, an);
+          b2.put(new THREE.CylinderGeometry(0.010, 0.0065, 0.020, 12), bodySilverM, a3At(an, R + 0.006, 1.23), a3At(an, 1, 0));
+          if (i % 2 === 0) {
+            b2.box(0.006, 0.068, 0.14, a3At(an + Math.PI / 4, R + 0.001, 1.03), darkMetalM, an + Math.PI / 4);
+          }
+        }
+        b2.cyl(0.118, R - 0.008, 0.058, 1.392, darkMetalM, 36);
+        b2.ring(0.116, 0.008, 1.418, bodySilverM, 8, 36);
+        for (let i = 0; i < 4; i++) {
+          const an = (i / 4) * Math.PI * 2 + Math.PI / 4;
+          b2.put(new THREE.CylinderGeometry(0.008, 0.009, 0.036, 10), bodySilverM, a3At(an, 0.142, 1.390), a3FWD);
+        }
+        for (let i = 0; i < 16; i++) {
+          const an = (i / 16) * Math.PI * 2;
+          b2.put(new THREE.CylinderGeometry(0.004, 0.004, 0.010, 6), darkMetalM, a3At(an, R - 0.006, 1.368), a3FWD);
+        }
+
+        const s2NozOuter = [];
+        const s2NozInner = [];
+        for (let k = 0; k <= 12; k++) {
+          const u = k / 12;
+          s2NozOuter.push(new THREE.Vector2(0.072 + 0.070 * Math.pow(u, 0.70), 0.02 - 0.235 * u));
+          s2NozInner.push(new THREE.Vector2(0.060 + 0.072 * Math.pow(u, 0.72), 0.02 - 0.231 * u));
+        }
+        b2.put(new THREE.LatheGeometry(s2NozOuter, 32), darkMetalM, a3V3(0, 0, 0), a3FWD);
+        b2.put(new THREE.LatheGeometry(s2NozInner, 28), carbonInM, a3V3(0, 0, 0), a3FWD);
+        b2.ring(0.114, 0.005, -0.07, bodySilverM, 8, 36);
+        b2.ring(0.135, 0.005, -0.16, bodySilverM, 8, 36);
+        b2.ring(0.140, 0.006, -0.212, darkMetalM, 8, 36);
+        b2.flush(stage2Group);
 
         const stage2Plume = new THREE.Group();
         const s2Outer = new THREE.Mesh(
@@ -13027,33 +13936,56 @@ ${LOG_V}${air}${traj}
         stage2Plume.visible = false; // Зажигается после отделения 1-й ступени!
         stage2Group.add(stage2Plume);
 
-        // --- СБРАСЫВАЕМЫЙ ГОЛОВНОЙ ОБТЕКАТЕЛЬ (2 тонкие створки-скорлупы, скрывают боевой блок до выхода в космос) ---
-        const shellIn = new THREE.MeshStandardMaterial({ color: 0xb9bec6, metalness: 0.1, roughness: 0.75, transparent: true, opacity: 1, side: THREE.DoubleSide });
-        const FZ = 1.365; // стык со 2-й ступенью
-        const FL = 1.15;
-        const ogive = (scale) => {
+        // --- СБРАСЫВАЕМЫЙ ГОЛОВНОЙ ОБТЕКАТЕЛЬ (удлинённый тёмно-чёрный конус-оживал, 2 створки со шпангоутами и замками) ---
+        const FZ = 1.365;
+        const FL = 1.42;
+        const ogiveRadius = (u, scale = 1) => Math.max(0.0005, R * scale * Math.pow(1 - u, 0.92));
+        const sampleOgive = (uStart, uEnd, steps, scale = 1) => {
           const pts = [];
-          for (let k = 0; k <= 22; k++) {
-            const u = k / 22;
-            pts.push(new THREE.Vector2(Math.max(0.0004, 0.168 * scale * (1 - u)), u * FL * (scale < 1 ? 0.985 : 1))); // тот же острый носовой конус, что и был
+          for (let k = 0; k <= steps; k++) {
+            const u = uStart + (uEnd - uStart) * (k / steps);
+            pts.push(new THREE.Vector2(ogiveRadius(u, scale), u * FL * (scale < 1 ? 0.988 : 1)));
           }
           return pts;
         };
-        const outerPts = ogive(1);
-        const innerPts = ogive(0.93);
+        const basePts = sampleOgive(0.0, 0.055, 4, 1.0);
+        const bodyPts = sampleOgive(0.055, 0.84, 20, 1.0);
+        const tipPts = sampleOgive(0.84, 1.0, 8, 1.0);
+        const fullOuterPts = sampleOgive(0.0, 1.0, 28, 1.0);
+        const fullInnerPts = sampleOgive(0.0, 1.0, 28, 0.93);
+
         const makeFairingHalf = (phi) => {
           const half = new THREE.Group();
-          half.add(new THREE.Mesh(new THREE.LatheGeometry(outerPts, 18, phi, Math.PI), yellowM));
-          half.add(new THREE.Mesh(new THREE.LatheGeometry(innerPts, 18, phi, Math.PI), shellIn));
-          // Торцы скорлупы вдоль разъёма: видно, что стенка тонкая
+          const bf = makeA3Batch();
+          bf.put(new THREE.LatheGeometry(basePts, 22, phi, Math.PI), fairingBlackM);
+          bf.put(new THREE.LatheGeometry(bodyPts, 22, phi, Math.PI), fairingBlackM);
+          bf.put(new THREE.LatheGeometry(tipPts, 22, phi, Math.PI), noseTipM);
+          bf.put(new THREE.LatheGeometry(fullInnerPts, 22, phi, Math.PI), shellIn);
+
+          for (const uRib of [0.06, 0.28, 0.50, 0.72]) {
+            const rIn = ogiveRadius(uRib, 0.92);
+            const yRib = uRib * FL * 0.988;
+            const ribGeo = new THREE.TorusGeometry(rIn, 0.0055, 6, 22, Math.PI);
+            ribGeo.rotateX(Math.PI / 2);
+            ribGeo.rotateY(-phi + Math.PI / 2);
+            bf.put(ribGeo, darkMetalM, a3V3(0, yRib, 0));
+          }
           for (const s of [1, -1]) {
             const rim = new THREE.Shape();
-            outerPts.forEach((p, k) => (k ? rim.lineTo(s * p.x, p.y) : rim.moveTo(s * p.x, p.y)));
-            for (let k = innerPts.length - 1; k >= 0; k--) rim.lineTo(s * innerPts[k].x, innerPts[k].y);
-            const edge = new THREE.Mesh(new THREE.ShapeGeometry(rim), shellIn);
-            edge.rotation.y = Math.PI / 2;
-            half.add(edge);
+            fullOuterPts.forEach((p, k) => (k ? rim.lineTo(s * p.x, p.y) : rim.moveTo(s * p.x, p.y)));
+            for (let k = fullInnerPts.length - 1; k >= 0; k--) rim.lineTo(s * fullInnerPts[k].x, fullInnerPts[k].y);
+            const edgeGeo = new THREE.ShapeGeometry(rim);
+            edgeGeo.rotateY(Math.PI / 2);
+            bf.put(edgeGeo, shellIn);
+
+            for (const uLatch of [0.04, 0.28, 0.54, 0.78]) {
+              const rOut = ogiveRadius(uLatch, 1.008);
+              const yL = uLatch * FL;
+              const latchSign = phi === 0 ? 1 : -1;
+              bf.put(new THREE.BoxGeometry(0.011, 0.036, 0.015), bodySilverM, a3V3(latchSign * 0.004, yL, s * rOut));
+            }
           }
+          bf.flush(half);
           const holder = new THREE.Group();
           half.rotation.x = Math.PI / 2;
           half.position.z = FZ;

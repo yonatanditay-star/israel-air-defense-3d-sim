@@ -19,8 +19,8 @@
     // flameSec — видимое пламя двигателя с дымным следом после пуска, с (только картинка: разгон в расчёте не меняется)
     tamir: { r0: 0.8, r1: 13, growSec: 15, fadeSec: 16, fadeTo: 0.3, puffGapR: 1, seg: 20, gap: 8, puffMaxM: 45, life: [60, 64], alpha: 0.99, rag: 0.6, small: 1, tail: 1.9, burn: 0, flameSec: [20, 30], foot: 0.3 },
     stunner: { r0: 3, r1: 24, seg: 55, gap: 15, puffMaxM: 70, long: 1, life: [75, 95], alpha: 0.85, rag: 0.85, small: 0, tail: 2, burn: 0 },
-    arrow2: { r0: 4, r1: 34, seg: 80, gap: 24, puffMaxM: 100, life: [48, 60], alpha: 0.88, rag: 0.9, small: 0, tail: 2.3, burn: 0 },
-    arrow3: { r0: 4.4, r1: 38, seg: 80, gap: 26, puffMaxM: 100, life: [48, 60], alpha: 0.9, rag: 0.9, small: 0, tail: 2.2, burn: -1 },
+    arrow2: { r0: 4, r1: 36, seg: 24, gap: 14, puffMaxM: 110, life: [52, 66], alpha: 0.92, rag: 0.92, small: 0, tail: 2.3, burn: 0 },
+    arrow3: { r0: 4.4, r1: 40, seg: 24, gap: 15, puffMaxM: 115, life: [54, 68], alpha: 0.94, rag: 0.92, small: 0, tail: 2.2, burn: -1 },
     // Жидкостные: у земли густо, с высотой след быстро редеет и расходится, живёт меньше твердотопливного
     ghadr: { r0: 3.6, r1: 26, seg: 60, gap: 13, puffMaxM: 260, life: [13, 18], alpha: 0.84, rag: 0.95, small: 0, tail: 2.4, burn: -1, liquid: 1 },
     ballistic: { r0: 4.4, r1: 32, seg: 65, gap: 15, puffMaxM: 300, life: [14, 20], alpha: 0.86, rag: 0.95, small: 0, tail: 2.1, burn: -1, liquid: 1 }
@@ -365,9 +365,9 @@
           a *= pow(r / w, mix(0.5, mix(mix(0.3, 0.55, farK), 0.2, uFilm), dome)) * airFade(c) * (1.0 - 0.4 * smoothstep(80.0, 260.0, dist * 4.0) * (1.0 - uFilm)); // тонкий свежий след «Тамира» читается и издалека
           // Где «Тамир» летит вдоль взгляда, лента складывается в острые «перья»: там её сменяют круглые клубы (_bendPuffs)
           // Пока след тоньше нескольких пикселей, клубов ещё не видно и «перьев» нет: лента остаётся, иначе в дуге дыра
-          if (vSd > 0.5 && uFilm > 0.5) a *= mix(1.0, smoothstep(0.16, 0.45, across), smoothstep(2.0, 6.0, r * px * 1080.0 / max(uH, 1080.0)));
+          if ((vSd > 0.5 || vSd < -0.5) && uFilm > 0.5) a *= mix(1.0, smoothstep(0.16, 0.45, across), smoothstep(2.0, 6.0, r * px * 1080.0 / max(uH, 1080.0)));
           a *= mix(smoothstep(w * 1.0, w * 5.0, dist), 1.0, uFilm); // вплотную к камере лента мягко тает
-          vS = vec4(T.w, position.y, max(iP.y, 4.0), exp(-max(age, 0.0) / 0.11));
+          vS = vec4(T.w, position.y, max(iP.y, 4.0), exp(-max(age, 0.0) / mix(0.11, 0.22, step(0.5, -vSd))));
           vTip = iK.w > 0.0 ? (iK.w - T.w) / max(150.0, iP.x * 100.0) : 100.0;
           vSide = side * position.y; vView = to / dist;
           vA = a * smoothstep(uCut - 3.0, uCut, P.w); vRag = fract(iP.w) * smoothstep(0.7, 3.0, r * px);
@@ -401,6 +401,7 @@
         void main() {
           #include <logdepthbuf_fragment>
           float v = vS.y;
+          float isArrow = step(0.5, -vSd);
           vec2 q = vec2(vS.x / (vS.z * 4.6), v * 0.2);
           float n = texture2D(uNoise, q).r * 0.55 + texture2D(uNoise, q * 3.1 + 0.37).r * 0.45;
           if (vSd > 0.5) {
@@ -411,13 +412,24 @@
             float n2 = texture2D(uNoise, vec2(m.x * 0.94 - m.y * 0.34, m.x * 0.34 + m.y * 0.94) / 183.0 + vSd * 1.3 + 0.12 * n1).r;
             float n3 = texture2D(uNoise, vec2(m.x * 0.82 + m.y * 0.57, m.y * 0.82 - m.x * 0.57) / 69.0 + vSd * 2.1 + 0.1 * n2).r;
             n = clamp((n1 * 0.36 + n2 * 0.38 + n3 * 0.26 - 0.5) * 1.3 + 0.5, 0.0, 1.0);
+          } else if (isArrow > 0.5) {
+            // «Хец-2» и «Хец-3»: изотропные многомасштабные доменно-искривлённые клубы (без растянутых полос и «бусин»)
+            float aSd = -vSd;
+            vec2 am = vec2(vS.x, v * mix(min(vW, vS.z * 3.8), vS.z, uFilm));
+            vec2 ap = am / max(vS.z * 7.5, 110.0) + vec2(aSd * 0.41, aSd * 0.73);
+            vec2 aw = vec2(texture2D(uNoise, ap * 0.65 + vec2(0.11, 0.29)).r, texture2D(uNoise, ap * 0.65 + vec2(0.57, 0.83)).r) - 0.5;
+            vec2 apw = ap + aw * 0.42;
+            float an1 = texture2D(uNoise, apw).r;
+            float an2 = texture2D(uNoise, vec2(apw.x * 0.86 - apw.y * 0.51, apw.x * 0.51 + apw.y * 0.86) * 2.18 + aSd * 1.17 + aw * 0.18).r;
+            float an3 = texture2D(uNoise, vec2(apw.x * 0.62 + apw.y * 0.78, apw.y * 0.62 - apw.x * 0.78) * 4.55 + aSd * 2.31).r;
+            n = clamp((an1 * 0.46 + an2 * 0.34 + an3 * 0.20 - 0.5) * 1.35 + 0.5, 0.0, 1.0);
           }
           // Рваный только край: шум сдвигает кромку не дальше 40% полуширины, сердцевина остаётся сплошной —
           // раньше шум (×1,05) пробивал ленту насквозь и она распадалась на комки с просветами
           float rag = vRag * (1.0 + 0.15 * vOld.x);
           float edge = 1.0 - abs(v) - rag * 0.4 * (1.0 - n);
           // Широкий мягкий край с шумом: вблизи лента не режет небо прямой линией; плотность «дышит» ±20%, без дыр
-          float soft = vSd > 0.5 ? mix(mix(0.8, 0.4, uFilm), mix(1.0, 0.95, uFilm), clamp(vAge / 8.0, 0.0, 1.0)) : 0.85; // у «Тамира» свежий край чёткий, старый мягкий
+          float soft = vSd > 0.5 ? mix(mix(0.8, 0.4, uFilm), mix(1.0, 0.95, uFilm), clamp(vAge / 8.0, 0.0, 1.0)) : isArrow > 0.5 ? mix(0.62, 0.95, clamp(vAge / 10.0, 0.0, 1.0)) : 0.85;
           float a = vA * smoothstep(0.0, soft, edge + 0.2 * (n - 0.5)) * mix(1.0, mix(0.8 + 0.4 * n, 0.9 + 0.2 * n, smoothstep(3.0, 12.0, vAge) * (1.0 - uFilm)), min(1.0, vRag * 1.6));
           // У трубы лента проявляется по пути (~20 м, рваный край): прямого торца и угла над ПУ нет
           a *= smoothstep(2.0, 24.0, vS.x + 14.0 * (n - 0.5));
@@ -428,20 +440,21 @@
           float puffK = smoothstep(2.0, 16.0, vAge) * (1.0 - uFilm) * smoothstep(2.0, 7.0, vPx);
           if (uFilm < 0.5) {
             vec2 pm = vec2(vS.x, v * vW) / (14.0 * clamp(vS.z * 2.5, 30.0, 90.0));
-            vec2 off = vec2(fract(vSd * 7.31), fract(vSd * 3.7));
+            vec2 off = vec2(fract(abs(vSd) * 7.31), fract(abs(vSd) * 3.7));
             // искажение координат перед выборкой: вместо круглых пятен вытянутые закрученные волокна
             vec2 warp = vec2(texture2D(uNoise, pm * 0.45 + off).r, texture2D(uNoise, pm * 0.45 + off.yx + 0.37).r) - 0.5;
             vec2 qq = pm * vec2(0.55, 1.5) + warp * 0.55;
             float f = texture2D(uNoise, qq + off).r * 0.65 + texture2D(uNoise, qq * 2.37 + off.yx + 0.21).r * 0.35 - 0.5;
+            if (isArrow > 0.5) f = mix(f, n - 0.5, 0.58); // «Хец-2/3»: более объёмная кучевая фактура вместо продольных полос
             float wide = smoothstep(0.0, 14.0, vAge);
             cl = f * smoothstep(1.5, 6.0, vPx);
-            float border = clamp(0.84 + cl * 0.75 * (0.35 + 0.65 * wide), 0.55, 1.0);
+            float border = clamp(0.84 + cl * mix(0.75, 0.92, isArrow) * (0.35 + 0.65 * wide), 0.52, 1.0);
             float shape = 1.0 - smoothstep(border * mix(0.35, 0.1, wide), border, abs(v));
             a = vA * shape * (1.0 + clamp(cl, -0.36, 0.36) * 0.5) * smoothstep(2.0, 24.0, vS.x) * mix(1.0, 0.85 + 0.3 * n, vOld.x);
           }
           if (vTip < 2.6) { // кончик у подрыва: мягкое продольное затухание с рваной, не прямой границей
-            float tn = texture2D(uNoise, vec2(vTip * 0.31 + vSd * 0.53, v * 0.37 + 0.19)).r * 0.65
-                     + texture2D(uNoise, vec2(vTip * 0.83 + 0.41, v * 0.91 + vSd)).r * 0.35;
+            float tn = texture2D(uNoise, vec2(vTip * 0.31 + abs(vSd) * 0.53, v * 0.37 + 0.19)).r * 0.65
+                     + texture2D(uNoise, vec2(vTip * 0.83 + 0.41, v * 0.91 + abs(vSd))).r * 0.35;
             a *= smoothstep(0.0, 1.0, vTip + (tn - 0.5) * 1.7 - v * v * 0.3) * smoothstep(0.0, 0.3, vTip);
           }
           if (uFilm < 0.5) {
@@ -451,12 +464,12 @@
             a = 1.0 - pow(1.0 - min(a, 0.96), max(part, 0.0));
           }
           if (a < mix(0.0012, 0.008, uFilm)) discard;
-          vec3 nrm = normalize(vSide + vView * sqrt(max(0.0, 1.0 - v * v)) + (n - 0.5) * vec3(0.8, 1.9, 0.6) * uFilm);
+          vec3 nrm = normalize(vSide + vView * sqrt(max(0.0, 1.0 - v * v)) + (n - 0.5) * vec3(0.8, 1.9, 0.6) * max(uFilm, isArrow * 0.55));
           a = min(a, 0.96);
           vec3 col = smokeColorS(nrm, mix(0.5 + cl * 0.6, n, uFilm), vS.w, 0.0, 1.0);
           // Объём: освещённый солнцем бок и верх клубов белее, теневая сторона чуть голубовато-серая
-          float sunK = dot(vSide, uHazeSunDir) * 0.9 + cl * 1.1;
-          col *= mix(vec3(1.0), mix(vec3(0.80, 0.84, 0.92), vec3(1.03, 1.02, 1.0), smoothstep(-0.6, 0.6, sunK)), (1.0 - uFilm) * smoothstep(1.5, 5.0, vPx) * (1.0 - vHaze));
+          float sunK = dot(vSide, uHazeSunDir) * 0.9 + cl * mix(1.1, 1.45, isArrow);
+          col *= mix(vec3(1.0), mix(mix(vec3(0.80, 0.84, 0.92), vec3(0.75, 0.80, 0.90), isArrow), vec3(1.03, 1.02, 1.0), smoothstep(-0.6, 0.6, sunK)), (1.0 - uFilm) * smoothstep(1.5, 5.0, vPx) * (1.0 - vHaze));
           // Долгий шлейф с возрастом подмешивается к небу, а в сумерках и ночью гаснет вместе с ним
           float day = smoothstep(-0.12, 0.18, uHazeSunDir.y);
           col = mix(col, hazeAirColor(vRay, uHazeSunDir), uTrB.z * smoothstep(0.08, 0.95, vOld.x));
@@ -848,7 +861,8 @@
       this._put(this.rib, i, 'iTA', a.dx, a.dy, a.dz, a.s);
       this._put(this.rib, i, 'iTB', b.dx, b.dy, b.dz, b.s);
       this._put(this.rib, i, 'iP', K.r0, K.r1, st.life * (K.small ? -1 : 1), Math.round(K.alpha * 100) + (K.liquid ? 200 : 0) + (K.long && this.long ? 400 : 0) + K.rag * 0.95);
-      this._put(this.rib, i, 'iK', a.q, b.q, st.kind === 'tamir' ? 1 + (st.seed % 1) : st.kind === 'rocket' ? 3 + (st.seed % 1) : 0, 0);
+      const isArrow = st.kind === 'arrow2' || st.kind === 'arrow3';
+      this._put(this.rib, i, 'iK', a.q, b.q, st.kind === 'tamir' ? 1 + (st.seed % 1) : st.kind === 'rocket' ? 3 + (st.seed % 1) : isArrow ? -(1 + (st.seed % 1)) : 0, 0);
       const w = st.unit;
       this._put(this.rib, i, 'iU', w ? w.x : 0, w ? w.y : 0, w ? w.z : 0, w ? w.r : 0);
       this.lastDeath = Math.max(this.lastDeath, b.t + st.life);
@@ -1263,8 +1277,9 @@
       if (L < 1e-9) return;
       const thin = 1 + now.y / 0.25 / 9;
       const seg = K.seg * thin * M;
+      const isArrow = st.kind === 'arrow2' || st.kind === 'arrow3';
       const bend = Math.acos(Math.max(-1, Math.min(1, was.dx * now.dx + was.dy * now.dy + was.dz * now.dz)));
-      const n = Math.min(60, Math.max(1, Math.ceil(Math.max((L * end) / seg, bend / 0.07))));
+      const n = Math.min(60, Math.max(1, Math.ceil(Math.max((L * end) / seg, bend / (isArrow ? 0.028 : 0.07)))));
       let prev = was;
       for (let i = 1; i <= n; i++) {
         const cur = i === n && end === 1 ? now : this._curve(was, now, L, (i / n) * end, dt);
@@ -1272,7 +1287,7 @@
         prev = cur;
       }
       this._puffsAlong(st, was, now, L, end, dt, thin);
-      if (st.kind === 'tamir' || st.kind === 'rocket') this._bendPuffs(st, was, now, L, end, dt);
+      if (st.kind === 'tamir' || st.kind === 'rocket' || isArrow) this._bendPuffs(st, was, now, L, end, dt);
       if (!emit) st.open = -1;
       if (hit && this.e._simFxOn()) this._markTip(st, prev); // prev — где дым реально кончился
     }
@@ -1312,7 +1327,8 @@
       }
       const a = st.a;
       this._segment(st.open, a, to, st);
-      if (to.s - a.s > seg / M || a.dx * to.dx + a.dy * to.dy + a.dz * to.dz < 0.9975) {
+      const dotLim = st.kind === 'arrow2' || st.kind === 'arrow3' ? 0.9994 : 0.9975;
+      if (to.s - a.s > seg / M || a.dx * to.dx + a.dy * to.dy + a.dz * to.dz < dotLim) {
         st.open = this._next(this.rib);
         st.a = to;
         this._segment(st.open, to, to, st);

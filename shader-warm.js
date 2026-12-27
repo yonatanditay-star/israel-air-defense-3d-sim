@@ -9,6 +9,7 @@
   class ShaderWarm {
     constructor(renderer) {
       this.r = renderer;
+      renderer.shaderWarm = this;
       this.gl = renderer.getContext();
       this.ext = this.gl.getExtension('KHR_parallel_shader_compile');
       this.pending = new Map(); // программа three.js → материалы, которым нужны её uniform
@@ -64,6 +65,25 @@
         if (s.currentProgram === p) s.uniformsList = Uniforms.seqWithValue(u.seq, s.uniforms);
       }
       return u;
+    }
+
+    // Сотни плиток карты с одним шейдером отправляли видеокарте одни и те же общие значения. Полный список идёт с первой
+    // плиткой кадра, у остальных — только собственные значения (own) и текстуры
+    share(m, own) {
+      const s = this.r.properties.get(m), info = this.r.info.render;
+      if (s.__shared) return;
+      let full = s.uniformsList, short = null;
+      Object.defineProperty(s, 'uniformsList', {
+        configurable: true, enumerable: true,
+        set(v) { full = v; short = null; },
+        get() {
+          const p = s.currentProgram;
+          if (!full || !p) return full;
+          if (p.__sharedFrame !== info.frame) { p.__sharedFrame = info.frame; return full; }
+          return short || (short = full.filter((u) => { const v = s.uniforms[u.id].value; return own.has(u.id) || (v && v.isTexture) || v === null; }));
+        }
+      });
+      s.__shared = true;
     }
   }
 

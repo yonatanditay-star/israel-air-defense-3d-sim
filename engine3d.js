@@ -2285,8 +2285,9 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       const sandLightPBR = makeWeatheredSandPBR(0xd8c39b, 1.0);
       const sandDarkPBR = makeWeatheredSandPBR(0xb29c73, 1.25);
       const assets = {
-        sandLightM: new THREE.MeshStandardMaterial({ color: 0xffffff, map: sandLightPBR.map, bumpMap: sandLightPBR.bumpMap, bumpScale: 0.018, roughness: 0.72, metalness: 0.16, transparent: true, opacity: 1 }),
-        sandDarkM: new THREE.MeshStandardMaterial({ color: 0xffffff, map: sandDarkPBR.map, bumpMap: sandDarkPBR.bumpMap, bumpScale: 0.022, roughness: 0.78, metalness: 0.22, transparent: true, opacity: 1 }),
+        // bumpScale задаётся в единицах сцены, а установка уменьшена в 0,0012 раза: без множителя рельеф превращается в чёрно-белую рябь
+        sandLightM: new THREE.MeshStandardMaterial({ color: 0xffffff, map: sandLightPBR.map, bumpMap: sandLightPBR.bumpMap, bumpScale: 0.018 * 0.0012, roughness: 0.72, metalness: 0.16, transparent: true, opacity: 1 }),
+        sandDarkM: new THREE.MeshStandardMaterial({ color: 0xffffff, map: sandDarkPBR.map, bumpMap: sandDarkPBR.bumpMap, bumpScale: 0.022 * 0.0012, roughness: 0.78, metalness: 0.22, transparent: true, opacity: 1 }),
         darkSteelM: new THREE.MeshStandardMaterial({ color: 0x1b1f25, roughness: 0.58, metalness: 0.54, transparent: true, opacity: 1 }),
         gunmetalM: new THREE.MeshStandardMaterial({ color: 0x333840, roughness: 0.52, metalness: 0.62, transparent: true, opacity: 1 }),
         tireM: new THREE.MeshStandardMaterial({ color: 0xffffff, map: makeTireTex(), roughness: 0.90, metalness: 0.04, transparent: true, opacity: 1 }),
@@ -2299,7 +2300,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
         serialPlateM: makeSerialMat(),
         numMats: { '1': makeNumMat('1'), '2': makeNumMat('2'), '5': makeNumMat('5'), '6': makeNumMat('6') },
         canMats: ['34121', '30215', '32814', '31904', '33508', '34012'].map(
-          (s) => new THREE.MeshStandardMaterial({ color: 0xffffff, map: makeCanTex(s), bumpMap: sandLightPBR.bumpMap, bumpScale: 0.014, roughness: 0.66, metalness: 0.16, transparent: true, opacity: 1 })
+          (s) => new THREE.MeshStandardMaterial({ color: 0xffffff, map: makeCanTex(s), bumpMap: sandLightPBR.bumpMap, bumpScale: 0.014 * 0.0012, roughness: 0.66, metalness: 0.16, transparent: true, opacity: 1 })
         )
       };
       this._arrowLauncherAssets = assets;

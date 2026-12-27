@@ -14,12 +14,14 @@
 
   // ==================== ПЕРЕВОД ====================
   const EN = {
+    'Выдвинуть или спрятать кнопку интерфейса': 'Show or tuck away the interface button',
     'Слои': 'Layers', 'ПВО': 'Defense', 'Угрозы': 'Threats', 'Сценарии': 'Scenarios', 'Кино': 'Cinema', 'Камера': 'Camera',
     'Звук': 'Sound', 'Справка': 'Help', 'Меню': 'Menu', 'Язык: русский или английский': 'Language: Russian or English',
     'Разделы': 'Sections', 'Закрыть': 'Close',
     'Спутник': 'Satellite', 'Тактическая': 'Tactical', 'Стиль карты': 'Map style', 'Природа': 'Nature', 'Обстановка': 'On the map',
-    'Атмосфера': 'Atmosphere', 'Облака': 'Clouds', 'Облачность': 'Cloud cover', 'Дымка': 'Haze', '3D-горы': '3D terrain',
-    'Границы': 'Borders', 'Купола': 'Domes', 'Шлейфы': 'Trails', 'Точки целей': 'Target dots', 'Подписи': 'Labels',
+    'Атмосфера': 'Atmosphere', 'Облака 2': 'Clouds 2', 'Объёмные кучевые облака с тенями, стоят на месте над картой.': 'Volumetric cumulus with shading, fixed in place over the map.', 'Облака': 'Clouds', 'Облачность': 'Cloud cover', 'Дымка': 'Haze', '3D-горы': '3D terrain',
+    'Границы': 'Borders', 'Купола': 'Domes', 'Шлейфы': 'Trails', 'Боевые цели': 'Live targets', 'Обломки': 'Debris', 'Отметки': 'Markers',
+    'Светло-серые точки на падающих ступенях ракет. По умолчанию скрыты, чтобы не путать их с боевыми целями.': 'Light grey dots on falling rocket stages. Hidden by default so you don\'t confuse them with live targets.', 'Подписи': 'Labels',
     'Зерно плёнки': 'Film grain', 'Нет': 'Off', 'Лёгкое': 'Light', 'Сильное': 'Strong',
     'Батареи ПВО': 'Defense batteries', 'Поставить ПВО': 'Place battery', 'Выключить все': 'Turn all off', 'Включить все': 'Turn all on',
     'Шанс перехвата': 'Intercept chance', 'Все комплексы': 'All systems', 'Железный купол': 'Iron Dome', 'Праща Давида': "David's Sling",
@@ -39,15 +41,15 @@
     'Передача между эшелонами': 'Handoff between layers', 'проверка': 'Test',
     '«Хец-3» выключается, и «Шахаб-3» должны сбить «Хец-2» или «Праща Давида».': "Arrow 3 is turned off, so Arrow 2 or David's Sling has to stop the Shahab-3.",
     '«Шахаб-3» против «Хец-3»': 'Shahab-3 vs. Arrow 3', '«Гадр» против «Хец-2»': 'Ghadr vs. Arrow 2',
-    'РСЗО против «Железного купола»': 'Rockets vs. Iron Dome', 'Хайфа, дневной залп': 'Haifa, daytime barrage',
+    'РСЗО против «Железного купола»': 'Rockets vs. Iron Dome', '«Шахаб-3» без перехвата': 'Shahab-3, no intercept', 'Хайфа, дневной залп': 'Haifa, daytime barrage',
     'Залп и перехваты': 'Barrage and intercepts', 'Трейлер': 'Trailer', 'Шесть глав, все системы': 'Six chapters, every system',
     'Очистить небо': 'Clear the sky', 'Сбросить счёт': 'Reset stats',
     'Идёт ролик': 'Film is playing', 'Остановить': 'Stop',
     'Пока пусто': 'Nothing here yet', 'Здесь будут фильмы, которые вы запишете сами.': 'Films you record yourself will appear here.',
-    'Обзор': 'Overview', 'Сверху': 'From above', 'Вид': 'View', 'Подлетать к пусковой': 'Fly to launch site', 'Картинка': 'Picture',
+    'Вращение вокруг точки': 'Circle around a point', 'Включено: мышь двигает камеру по кругу вокруг того, на что вы смотрите. Выключено: камера стоит на месте и только поворачивается.': 'On: the mouse moves the camera in a circle around what you are looking at. Off: the camera stays put and only turns.', 'Обзор': 'Overview', 'Сверху': 'From above', 'Вид': 'View', 'Подлетать к пусковой': 'Fly to launch site', 'Картинка': 'Picture',
     'Чувствительность': 'Sensitivity', 'Осмотр': 'Look around', 'Движение': 'Movement', 'Зум': 'Zoom', 'Плавность': 'Smoothness',
     'Инверсия по горизонтали': 'Invert horizontal', 'Инверсия по вертикали': 'Invert vertical', 'Чистый экран': 'Hide interface', 'Сбросить': 'Reset',
-    'Громкость': 'Volume', 'Звук включён': 'Sound on', 'Задержка звука': 'Sound delay', 'Проверить взрыв на расстоянии': 'Test an explosion at a distance',
+    'Громкость': 'Volume', 'Звук включён': 'Sound on', 'Задержка звука': 'Sound delay', 'Атмосфера / Шум ветра': 'Atmosphere / wind noise', 'Громкость ветра': 'Wind volume', 'Тихий шум воздуха: лёгкий бриз у земли, ветер на высоте, тишина в космосе. Пуски и взрывы его приглушают.': 'Quiet air noise: a light breeze near the ground, wind at altitude, silence in space. Launches and explosions turn it down.', 'Проверить взрыв на расстоянии': 'Test an explosion at a distance',
     '0.3 км': '0.3 km', '1.5 км': '1.5 km', '5 км': '5 km', '12 км': '12 km',
     'Выберите угрозу внизу и нажмите «Пуск».': 'Pick a threat at the bottom and press Launch.',
     'Следите за перехватом, замедлите время справа вверху.': 'Watch the intercept. Slow down time at the top right.',
@@ -85,7 +87,7 @@
     'Лёгкий туман вдали: далёкая земля светлеет и размывается, как в жизни.': 'A light mist in the distance: faraway land looks paler and softer, as in real life.',
     'Горы и холмы поднимаются над картой. Если выключить, земля станет плоской.': 'Mountains and hills rise above the map. Turn it off and the ground becomes flat.',
     'Линии границ между странами.': 'Border lines between countries.',
-    'Прозрачные купола показывают, какую зону защищает каждая батарея.': 'Transparent domes show the area each battery protects.',
+    'Купол показывает, где батарея может сбить цель: край — предельная дальность перехвата, верх — предельная высота. Это не дальность радара.': 'A dome shows where the battery can hit a target: the edge is the maximum intercept range, the top is the maximum altitude. It is not the radar range.',
     'Линии за ракетами, по которым виден их путь.': 'Lines behind missiles that show their path.',
     'Яркие метки на ракетах, чтобы не терять их издалека. Без них видны только настоящие огни.': "Bright markers on missiles so you don't lose them from far away. Without them you see only the real lights.",
     'Названия городов и стран на карте.': 'Names of cities and countries on the map.',
@@ -236,12 +238,14 @@
   const LAYERS = {
     atmo: ['Атмосфера', () => engine.showAtmosphere, 'btnAtmosphere', 'Голубое свечение воздуха вокруг Земли. Чем выше камера, тем темнее небо, вплоть до космоса.'],
     clouds: ['Облака', () => engine.showClouds, 'btnClouds', 'Объёмные облака над картой. Сколько их, задаёт «Облачность».'],
+    clouds2: ['Облака 2', () => engine.showClouds2, 'btnClouds2', 'Объёмные кучевые облака с тенями, стоят на месте над картой.'],
     haze: ['Дымка', () => engine.showHaze, 'btnHaze', 'Лёгкий туман вдали: далёкая земля светлеет и размывается, как в жизни.'],
     terrain: ['3D-горы', () => engine.showTerrain3D, 'btnTerrain3D', 'Горы и холмы поднимаются над картой. Если выключить, земля станет плоской.'],
     borders: ['Границы', () => engine.showBorders, 'btnBorders', 'Линии границ между странами.'],
-    domes: ['Купола', () => engine.showDomes, 'btnDomes', 'Прозрачные купола показывают, какую зону защищает каждая батарея.'],
+    domes: ['Купола', () => engine.showDomes, 'btnDomes', 'Купол показывает, где батарея может сбить цель: край — предельная дальность перехвата, верх — предельная высота. Это не дальность радара.'],
     trails: ['Шлейфы', () => engine.showTrails, 'btnTrails', 'Линии за ракетами, по которым виден их путь.'],
-    dots: ['Точки целей', () => engine.showDots, 'btnDots', 'Яркие метки на ракетах, чтобы не терять их издалека. Без них видны только настоящие огни.'],
+    dots: ['Боевые цели', () => engine.showDots, 'btnDots', 'Яркие метки на ракетах, чтобы не терять их издалека. Без них видны только настоящие огни.'],
+    debris: ['Обломки', () => engine.showDebris, 'btnDebris', 'Светло-серые точки на падающих ступенях ракет. По умолчанию скрыты, чтобы не путать их с боевыми целями.'],
     labels: ['Подписи', () => engine.showLabels, 'btnLabels', 'Названия городов и стран на карте.']
   };
   const layer = (k) => { const [ru, get, id, about] = LAYERS[k]; return toggle(ru, get, press(id), about); };
@@ -286,7 +290,7 @@
   if (makeOut && !engine.audioCtx) {
     engine._makeAudioOut = (ctx) => {
       plugVolume(ctx);
-      return makeOut.call(engine, { createGain: () => ctx.createGain(), createWaveShaper: () => ctx.createWaveShaper(), destination: volume.node });
+      return makeOut.call(engine, { createGain: () => ctx.createGain(), createWaveShaper: () => ctx.createWaveShaper(), createDynamicsCompressor: () => ctx.createDynamicsCompressor(), destination: volume.node });
     };
   }
   const volumeRow = (icon) => slider('Громкость', volume, () => `${volume.value}%`, { icon });
@@ -301,6 +305,16 @@
       add(box, slider(ru, document.querySelector(`[data-pk-sys="${id}"]`), document.querySelector(`[data-pk-val="${id}"]`), { color: COLORS[id] })));
     return box;
   };
+
+  const amb = window.AmbientSettings;
+  const ambVolume = amb && {
+    get value() { return String(amb.volume); }, set value(v) { amb.setVolume(v); }, min: '0', max: '100', step: '1'
+  };
+  const ambRows = () => (amb ? [
+    toggle('Атмосфера / Шум ветра', () => amb.on, () => { amb.setOn(!amb.on); if (amb.on) engine._ensureRocketAudio(); },
+      'Тихий шум воздуха: лёгкий бриз у земли, ветер на высоте, тишина в космосе. Пуски и взрывы его приглушают.'),
+    slider('Громкость ветра', ambVolume, () => `${amb.volume}%`)
+  ] : []);
 
   // ==================== ЛЕВАЯ КОЛОНКА И РАЗДЕЛЫ ====================
   const ui = el('div', 'u-root');
@@ -337,8 +351,8 @@
   const pair = (...b) => add(el('div', 'u-pair'), ...b);
 
   // --- Слои
-  add(rail, section('layers', 'lay', 'Слои', 'Слои', [mapStyle(), caption('Природа'), layer('atmo'), layer('clouds'), cloudCover(), layer('haze'), layer('terrain'),
-    caption('Обстановка'), layer('borders'), layer('domes'), layer('trails'), layer('dots'), layer('labels')], { width: 268 }));
+  add(rail, section('layers', 'lay', 'Слои', 'Слои', [mapStyle(), caption('Природа'), layer('atmo'), layer('clouds2'), layer('clouds'), cloudCover(), layer('haze'), layer('terrain'),
+    caption('Обстановка'), layer('borders'), layer('domes'), layer('trails'), layer('labels'), caption('Отметки'), layer('dots'), layer('debris')], { width: 268 }));
 
   // --- ПВО: готовый список и карточка комплекса из прежней левой панели
   const defCount = el('span', 'u-dim');
@@ -412,7 +426,7 @@
   }
   const films = el('div', 'u-films');
   [['1', 'Power 1', '«Шахаб-3» против «Хец-3»'], ['2', 'Power 2', '«Гадр» против «Хец-2»'], ['3', 'Power 3', 'РСЗО против «Железного купола»'],
-    ['4', 'Power 4', 'Хайфа, дневной залп'], ['5', 'Power 5', 'Залп и перехваты'], ['t', 'Трейлер', 'Шесть глав, все системы']].forEach(([id, name, about]) => {
+    ['4', 'Power 4', 'Хайфа, дневной залп'], ['5', 'Power 5', 'Залп и перехваты'], ['6', 'Power 6', '«Шахаб-3» без перехвата'], ['t', 'Трейлер', 'Шесть глав, все системы']].forEach(([id, name, about]) => {
     const src = id === 't' ? $('btnTrailer') : document.querySelector(`.power-opt[data-power="${id}"]`);
     if (!src) return;
     const b = el('button', 'u-film');
@@ -435,6 +449,7 @@
   const preset = (k) => document.querySelector(`.cam-btn[data-preset="${k}"]`);
   add(rail, section('camera', 'cam', 'Камера', 'Камера', [
     segment('Вид', [['iso', 'Обзор'], ['top', 'Сверху']], () => (preset('top').classList.contains('active') ? 'top' : preset('iso').classList.contains('active') ? 'iso' : ''), (k) => preset(k).click()),
+    toggle('Вращение вокруг точки', () => engine.getCameraControls().orbitDrag, () => engine.setCameraControls({ orbitDrag: !engine.getCameraControls().orbitDrag }), 'Включено: мышь двигает камеру по кругу вокруг того, на что вы смотрите. Выключено: камера стоит на месте и только поворачивается.'),
     toggle('Подлетать к пусковой', () => engine.autoFlyToLauncher, press('btnAutoFly'), 'При каждом пуске камера сама перелетает к пусковой установке.'),
     engine.filmGrain && caption('Картинка'), grain(),
     caption('Чувствительность'), camSlider('Осмотр', 'lookSensitivity'), camSlider('Движение', 'moveSensitivity'), camSlider('Зум', 'zoomSensitivity'), camSlider('Плавность', 'damping'),
@@ -446,7 +461,7 @@
 
   // --- Звук
   const soundOn = toggle('Звук включён', () => engine.soundEnabled, press('btnSound'));
-  add(rail, section('sound', 'so', 'Звук', 'Звук', [volumeRow('so'), soundOn, soundDelay(), caption('Проверить взрыв на расстоянии'),
+  add(rail, section('sound', 'so', 'Звук', 'Звук', [volumeRow('so'), soundOn, soundDelay(), ...ambRows(), caption('Проверить взрыв на расстоянии'),
     pair(...[['0.3', '0.3 км'], ['1.5', '1.5 км'], ['5', '5 км'], ['12', '12 км']].map(([km, ru]) => button(ru, '', () => window.testInterceptSound(Number(km)))))], { low: true, width: 304 }));
   let soundIcon = '';
   syncs.push(() => {
@@ -501,7 +516,7 @@
   text(pauseBtn, 'Пауза', 'aria-label');
   add(timeBox, stats, add(el('div', 'u-speeds'), speed(0.1, 'Медленно'), speed(0.5, 'Замедлить'), speed(1, 'Обычно'), pauseBtn),
     add(el('div', 'u-fast'), span('Ускорить', 'u-dim'), speed(5), speed(10), speed(50), speed(100)),
-    toggle('Замедлять при перехвате', () => engine.cinematicIntercept, press('btnSlowMo')));
+    toggle('Замедлять при перехвате', () => engine.cinematicIntercept, press('btnSlowMo')), grain());
 
   // ==================== ЦЕЛИ И ЖУРНАЛ ====================
   const fight = el('div', 'u-fight u-glass');
@@ -606,6 +621,9 @@ const short = (s) => (s === 'БПЛА' ? t(s) : tr(s)).replace(/ \((?:космо
     [/^(ХЕЦ-[23]) · ОТДЕЛЕНИЕ 1-Й СТУПЕНИ$/, 'note', 'Отделилась первая ступень'],
     [/^(ХЕЦ-3) · KILL VEHICLE В КОСМОСЕ$/, 'note', 'Боевая часть в космосе'],
     [/^(СТАННЕР) · ОТДЕЛЕНИЕ УСКОРИТЕЛЯ$/, 'note', 'Отделился ускоритель'],
+    [/^(ХЕЦ-2) · ТОПЛИВО ВЫРАБОТАНО$/, 'note', 'Топливо кончилось'],
+    [/^(ХЕЦ-2) · НЕКОНТАКТНЫЙ ПОДРЫВ$/, 'note', 'Подрыв рядом с целью'],
+    [/^СТУПЕНЬ СГОРЕЛА \[(.+)\]$/, 'note', 'Ступень сгорела'],
     [/^ФИЛЬТР ЖК · ПРОПУСК \[(.+)\]$/, 'note', 'Не опасна', 'Летит в пустое место, перехватчик не нужен.'],
     [/^ПАДЕНИЕ В ПУСТУЮ ЗОНУ$/, 'note', 'Упала в пустом месте'],
     [/^НЕТ ЦЕЛИ \[(.+)\]$/, 'warn', 'Нет цели', 'Укажите цель пусковой в разделе «Угрозы».'],
@@ -792,8 +810,8 @@ const short = (s) => (s === 'БПЛА' ? t(s) : tr(s)).replace(/ \((?:космо
     set(start, t(started ? 'Начать заново' : 'Начать симуляцию'));
   });
   const colMap = add(el('div'), span('Карта и слои', 'u-h', 'b'), mapStyle(),
-    add(el('div', 'u-grid2'), ...['atmo', 'borders', 'clouds', 'domes', 'haze', 'trails', 'terrain', 'dots', 'labels'].map(layer)), cloudCover(), grain());
-  const colSound = add(el('div'), span('Звук', 'u-h', 'b'), volumeRow(), soundDelay(), span('Шанс перехвата', 'u-h', 'b'), chance(true));
+    add(el('div', 'u-grid2'), ...['atmo', 'borders', 'clouds2', 'clouds', 'domes', 'haze', 'trails', 'terrain', 'dots', 'debris', 'labels'].map(layer)), cloudCover(), grain());
+  const colSound = add(el('div'), span('Звук', 'u-h', 'b'), volumeRow(), soundDelay(), ...ambRows(), span('Шанс перехвата', 'u-h', 'b'), chance(true));
   add(menu, add(el('div', 'u-menu-head'), add(el('div'), span('Настройка симуляции', '', 'h2'), span('Изменения сразу видны на карте за окном', 'u-dim')), add(el('div', 'u-menu-tools'), langButton(), x)),
     add(el('div', 'u-menu-scroll'), cards, add(el('div', 'u-cols'), colMap, colSound)), hintCard(menu), add(el('div', 'u-menu-foot'), resume, start));
   add(veil, menu);
@@ -811,6 +829,58 @@ const short = (s) => (s === 'БПЛА' ? t(s) : tr(s)).replace(/ \((?:космо
   // ==================== ОБЩЕЕ ====================
   function sync() { syncs.forEach((f) => f()); }
   viewport.appendChild(veil);
+  // ==================== ЧИСТЫЙ ЭКРАН (H) ====================
+  // Кнопка возврата маленькая и спрятана за правый край, выдвигается стрелкой; сама стрелка гаснет, когда мышь не двигают.
+  const restore = $('btnRestoreHud');
+  const peek = el('div', 'u-peek');
+  const arrow = text(el('button', 'u-peek-arrow'), 'Выдвинуть или спрятать кнопку интерфейса', 'aria-label');
+  const slot = add(el('div', 'u-peek-slot'), restore);
+  add(peek, arrow, slot);
+  viewport.appendChild(peek);
+  let peekOpen = false, peekTimer = 0;
+  const wake = () => {
+    peek.classList.remove('idle');
+    clearTimeout(peekTimer);
+    peekTimer = setTimeout(() => { if (!peekOpen) peek.classList.add('idle'); }, 2000);
+  };
+  const drawPeek = () => {
+    // во время роликов app.js прячет кнопку возврата: тогда нет и стрелки
+    const on = body.classList.contains('hud-hidden') && !body.classList.contains('trailer-active') && restore.style.display !== 'none';
+    if (!on) peekOpen = false;
+    if (on && peek.hidden) wake();
+    peek.hidden = !on;
+    peek.classList.toggle('open', peekOpen);
+    body.classList.toggle('hud-peek', peekOpen); // вместе с кнопкой показываем и подпись об источниках карты
+    slot.inert = !peekOpen;
+    arrow.setAttribute('aria-expanded', String(peekOpen));
+    set(arrow, peekOpen ? '›' : '‹');
+  };
+  arrow.addEventListener('click', () => { peekOpen = !peekOpen; drawPeek(); wake(); arrow.blur(); });
+  peek.hidden = true;
+  document.addEventListener('pointermove', () => { if (!peek.hidden) wake(); });
+  new MutationObserver(drawPeek).observe(body, { attributes: true, attributeFilter: ['class'] });
+  new MutationObserver(drawPeek).observe(restore, { attributes: true, attributeFilter: ['style'] });
+  drawPeek();
+
+  // Подписи внутри самой 3D-сцены (названия, метки целей и батарей) на чистом экране не рисуются.
+  // Прячем их только на время кадра: настройки «Подписи» и «Метки» не меняются.
+  const rawRender = engine.renderer.render.bind(engine.renderer);
+  const masked = [];
+  const mask = (o) => { if (o && o.visible) { o.visible = false; masked.push(o); } };
+  const maskLabel = (o) => { if (o.isSprite && o.userData.label) mask(o); };
+  engine.renderer.render = (scene, camera) => {
+    if (scene !== engine.scene || !body.classList.contains('hud-hidden')) return rawRender(scene, camera);
+    mask(engine.labelGroup5);
+    mask(engine.dynamicLabelGroup);
+    scene.traverseVisible(maskLabel);
+    try {
+      rawRender(scene, camera);
+    } finally {
+      for (let i = 0; i < masked.length; i++) masked[i].visible = true;
+      masked.length = 0;
+    }
+  };
+
   showMenu();
 
   window.addEventListener('keydown', (e) => {
@@ -825,7 +895,7 @@ const short = (s) => (s === 'БПЛА' ? t(s) : tr(s)).replace(/ \((?:космо
   document.addEventListener('pointerup', (e) => {
     if (e.pointerType !== 'mouse') return;
     const a = document.activeElement;
-    if (a && (ui.contains(a) || veil.contains(a))) setTimeout(() => a.blur(), 0);
+    if (a && (ui.contains(a) || veil.contains(a) || peek.contains(a))) setTimeout(() => a.blur(), 0);
   });
   document.addEventListener('pointerdown', (e) => { if (picking && !dock.contains(e.target)) { picking = false; sync(); } });
   document.querySelectorAll('[data-place-threat], [data-place-type]').forEach((b) => b.addEventListener('click', sync));

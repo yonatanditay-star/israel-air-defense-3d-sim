@@ -86,6 +86,37 @@
     done('whistle', loop(6.1, hiss));
   }
 
+  // Запаздывание по скорости звука для протяжных звуков (рёв, свист, мотор): помнит путь источника и отвечает,
+  // откуда долетел звук, который камера слышит сейчас. Сверхзвуковой источник до прихода конуса Маха молчит сам собой
+  class SoundTrail {
+    constructor(owner, keepSec = 30) { this.owner = owner; this.keep = keepSec; this.step = Math.max(0.05, keepSec / 400); this.p = []; this.live = null; this.on = true; }
+    push(sec, x, y, z, speed, extra = 0) {
+      const p = this.p, n = p.length;
+      this.live = { sec, x, y, z, speed, extra };
+      if (n > 1 && sec - p[n - 2].sec < this.step) p[n - 1] = this.live; else p.push(this.live);
+      if (p.length > 40 && sec - p[20].sec > this.keep) p.splice(0, 20);
+    }
+    // cam — камера, now — часы симуляции; null — звук ещё не дошёл или уже отзвучал. this.over — больше ничего не придёт
+    hear(cam, now, unit) {
+      const mean = window.interceptAudioMath.meanSoundKmS, h = Math.max(0, cam.y / unit), p = this.p;
+      const at = (q) => q.sec + Math.hypot(q.x - cam.x, q.y - cam.y, q.z - cam.z) / unit / mean(Math.max(0, q.y / unit), h);
+      let i = p.length - 1;
+      if (i < 0) return null;
+      let b = at(p[i]);
+      if (b <= now) { this.over = !this.on; return this.on ? p[i] : null; }
+      for (i--; i >= 0; i--) {
+        const a = at(p[i]);
+        if (a <= now) {
+          const q = p[i], r = p[i + 1], k = (now - a) / (b - a), m = (n) => q[n] + (r[n] - q[n]) * k;
+          return { sec: m('sec'), x: m('x'), y: m('y'), z: m('z'), speed: m('speed'), extra: m('extra') };
+        }
+        b = a;
+      }
+      return null;
+    }
+  }
+  window.SoundTrail = SoundTrail;
+
   class ReentrySound {
     constructor(ctx, destination, inBackground = true) {
       this.ctx = ctx;

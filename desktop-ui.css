@@ -299,3 +299,39 @@ body.hud-hidden .map-attribution, body.trailer-active .map-attribution { left: 0
   body .u-panel { z-index: 1; }
 }
 @media (max-width: 760px) { .u-modes, .u-cols { grid-template-columns: 1fr; gap: 10px; } }
+
+/* ---- Пуск прямо в строке списка и карточка установки на карте ---- */
+.u-root .la-fire, .la-fire { flex: none; margin: 0 6px 0 auto; padding: 6px 9px; border: 0; border-radius: 8px; background: #2f7fb8; color: #fff; font: 600 12px var(--font-ui); white-space: nowrap; cursor: pointer; }
+.u-root .la-fire:hover, .la-fire:hover { background: #3a8fcb; }
+.la-fire:disabled { opacity: .45; cursor: default; }
+html:not(.ui2) .la-fire { display: none; }
+.u-card { position: absolute; left: 0; top: 0; z-index: 5; width: 280px; padding: 12px; border-radius: 12px; background: var(--glass); color: var(--text); font: 13px/1.35 var(--font-ui); box-shadow: 0 10px 30px #0008; }
+.u-card[hidden] { display: none; }
+.u-card-head { display: flex; align-items: center; gap: 8px; }
+.u-card-head i { width: 8px; height: 8px; border-radius: 50%; flex: none; }
+.u-card-head b { flex: 1; font-size: 14px; font-weight: 600; }
+.u-card-x { border: 0; background: none; color: var(--text-muted); cursor: pointer; font-size: 13px; padding: 2px 4px; }
+.u-card-sub { color: var(--text-muted); margin: 2px 0 8px; }
+.u-card-cells { display: flex; gap: 6px; margin-bottom: 8px; }
+.u-card-cells > div { flex: 1; min-width: 0; background: var(--field); border-radius: 8px; padding: 5px 9px; }
+.u-card-cells span { display: block; color: var(--text-muted); font-size: 11px; }
+.u-card-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.u-card-btn { border: 0; border-radius: 8px; padding: 8px 6px; background: var(--btn); color: var(--text); font: 500 13px var(--font-ui); cursor: pointer; }
+.u-card-btn:hover { background: var(--btn-hover); }
+.u-card-btn.main { background: #2f7fb8; color: #fff; }
+.u-card-btn.main:hover { background: #3a8fcb; }
+.u-card-btn:disabled { opacity: .45; cursor: default; }
+.u-card-btn.danger { grid-column: 1 / -1; color: #ff8f9b; }
+
+/* ---- Чистый экран (H): ни одной надписи, кнопка возврата за краем ---- */
+.ui2 body.hud-hidden :is(.u-card, .toast-stack, .placement-banner, .stage-follow-btn, #aarModal),
+.ui2 body.hud-hidden:not(.hud-peek) .map-attribution { display: none !important; }
+.u-peek { position: absolute; top: 14px; right: 0; z-index: 42; display: flex; align-items: stretch; transition: opacity .4s; }
+.u-peek[hidden] { display: none; }
+.u-peek.idle { opacity: 0; }
+.u-peek:hover, .u-peek:focus-within { opacity: 1; }
+.u-peek-arrow { width: 16px; min-height: 30px; padding: 0; border: 0; border-radius: 8px 0 0 8px; background: #10151b99; color: #c9d2da; font: 400 16px/1 var(--font-ui, sans-serif); cursor: pointer; }
+.u-peek.open .u-peek-arrow { background: #10151bf0; }
+.u-peek-slot { display: flex; max-width: 0; overflow: hidden; transition: max-width .25s; }
+.u-peek.open .u-peek-slot { max-width: 260px; }
+.ui2 .u-peek .restore-hud-btn { position: static; white-space: nowrap; padding: 5px 9px; gap: 6px; font-size: 11px; border-radius: 0; box-shadow: none; }

@@ -34,6 +34,7 @@
   const btnTrails = document.getElementById('btnTrails');
   const btnAutoFly = document.getElementById('btnAutoFly');
   const btnDots = document.getElementById('btnDots');
+  const btnDebris = document.getElementById('btnDebris');
   const btnLabels = document.getElementById('btnLabels');
   const btnSound = document.getElementById('btnSound');
   const btnTrailer = document.getElementById('btnTrailer');
@@ -765,7 +766,7 @@
     stageFollowBtn.hidden = !show;
     if (!show) return;
     const wait = !onStage && item.stageState === 'wait';
-    const text = onStage ? 'Вернуться к боеголовке' : wait ? STAGE_WAIT : 'Следить за ступенью';
+    const text = onStage ? (item.pvo ? 'Вернуться к перехватчику' : 'Вернуться к боеголовке') : wait ? STAGE_WAIT : 'Следить за ступенью';
     stageFollowBtn.disabled = wait;
     stageFollowBtn.classList.toggle('ready', !onStage && !wait);
     const label = stageFollowBtn.firstElementChild;
@@ -844,7 +845,7 @@
           </div>
           <button class="mini-btn" id="btnCardUnfollow" title="Открепить камеру (ESC)">✕</button>
         </div>
-        ${item.hasWarhead ? stageToggleHtml('Вернуться к боеголовке (B)') : ''}
+        ${item.hasWarhead ? stageToggleHtml(item.pvo ? 'Вернуться к перехватчику (B)' : 'Вернуться к боеголовке (B)') : ''}
 
         <div class="spec-grid">
           <div class="spec-cell">
@@ -871,6 +872,7 @@
           </div>
           <button class="mini-btn" id="btnCardUnfollow" title="Открепить камеру (ESC)">✕</button>
         </div>
+        ${item.stageState === 'ready' ? stageToggleHtml('Следить за ступенью (B)') : item.stageState ? stageToggleHtml(STAGE_WAIT, true) : ''}
 
         <div class="spec-grid">
           <div class="spec-cell">
@@ -1001,8 +1003,14 @@
           </div>
           <div class="layer-meta">${item.locationName}${item.hasTarget ? ` → ${item.targetName}` : ' · не стреляет'}</div>
         </div>
+        <button type="button" class="la-fire" ${item.hasTarget ? '' : 'disabled title="Сначала укажите цель"'}>▶ Пуск</button>
         <span class="layer-chevron" aria-hidden="true">›</span>
       `;
+      // пуск прямо из списка, без захода в настройки установки
+      row.querySelector('.la-fire').addEventListener('click', (e) => {
+        e.stopPropagation();
+        engine.launchFromThreatLauncher(item.id);
+      });
       row.addEventListener('click', () => {
         selectedLauncherId = item.id;
         renderLauncherEditor();
@@ -1134,6 +1142,10 @@
     btnDots.classList.toggle('active', next);
   }
   if (btnDots) btnDots.addEventListener('click', toggleDots);
+  if (btnDebris) btnDebris.addEventListener('click', () => {
+    engine.setShowDebris(!engine.showDebris);
+    btnDebris.classList.toggle('active', engine.showDebris);
+  });
 
   btnLabels.addEventListener('click', () => {
     const next = !engine.showLabels;
@@ -1182,6 +1194,18 @@
 
 
   // Звук перехвата: переключатель задержки, строка о последнем перехвате и пробные взрывы
+  window.getInterceptAudioStatus = () => {
+    const a = engine.interceptAudio;
+    return {
+      context: engine.audioCtx ? engine.audioCtx.state : 'none',
+      soundEnabled: engine.soundEnabled,
+      lastIntercept: a ? a.lastStatus : '',
+      activeVoices: a ? a.voices.length : 0,
+      pendingFronts: a ? a.pool.filter((p) => p.on).length : 0,
+      samples: a ? Object.keys(a.samples) : [],
+      ambience: engine.ambient ? engine.ambient.status() : null
+    };
+  };
   window.testInterceptSound = (distKm = 0.4, classType = 'iron-dome', pan = 0) => {
     if (!engine.soundEnabled || !engine._ensureRocketAudio()) return;
     engine.interceptAudio.play(distKm, classType, pan);
@@ -1195,7 +1219,17 @@
     box.innerHTML = '<label style="display:flex;gap:6px;align-items:center"><input type="checkbox" checked> Задержка звука (скорость звука)</label>' +
       '<div style="color:#94a3b8">Перехватов ещё не было</div><div style="display:flex;gap:4px">' +
       [0.3, 1.5, 5, 12].map((d) => `<button class="cam-btn" data-km="${d}">${d} км</button>`).join('') + '</div>';
+    const amb = window.AmbientSettings;
+    if (amb) box.insertAdjacentHTML('beforeend', '<label style="display:flex;gap:6px;align-items:center"><input type="checkbox" data-amb="on"> Атмосфера / Шум ветра</label>' +
+      '<input type="range" min="0" max="100" step="1" data-amb="volume" aria-label="Громкость ветра">');
     document.body.appendChild(box);
+    if (amb) {
+      const on = box.querySelector('[data-amb="on"]'), level = box.querySelector('[data-amb="volume"]');
+      on.checked = amb.on;
+      level.value = amb.volume;
+      on.addEventListener('change', () => { amb.setOn(on.checked); if (on.checked) engine._ensureRocketAudio(); });
+      level.addEventListener('input', () => amb.setVolume(level.value));
+    }
     const check = box.querySelector('input');
     const status = box.children[1];
     check.addEventListener('change', () => { window.INTERCEPT_AUDIO_CONFIG.speedOfSoundEnabled = check.checked; });
@@ -1676,7 +1710,18 @@
     });
   }
 
+  // «Облака 2»: свой переключатель, не связанный с прежними облаками
+  const btnClouds2 = document.getElementById('btnClouds2');
+  const smToggleClouds2 = document.getElementById('smToggleClouds2');
+  if (btnClouds2) btnClouds2.addEventListener('click', () => { engine.setShowClouds2(!engine.showClouds2); syncVisualToggles(); });
+  if (smToggleClouds2) smToggleClouds2.addEventListener('change', () => { engine.setShowClouds2(smToggleClouds2.checked); syncVisualToggles(); });
+
   function syncVisualToggles() {
+    if (btnClouds2) btnClouds2.classList.toggle('active', !!engine.showClouds2);
+    if (smToggleClouds2) smToggleClouds2.checked = !!engine.showClouds2;
+    const c2Label = document.getElementById('smVisClouds2Label'), c2State = document.getElementById('smClouds2State');
+    if (c2Label) c2Label.classList.toggle('active', !!engine.showClouds2);
+    if (c2State) c2State.textContent = engine.showClouds2 ? 'ВКЛ' : 'ВЫКЛ';
     if (btnAtmosphereTop) btnAtmosphereTop.classList.toggle('active', !!engine.showAtmosphere);
     if (btnCloudsTop) btnCloudsTop.classList.toggle('active', !!engine.showClouds);
     if (btnTerrain3D) btnTerrain3D.classList.toggle('active', !!engine.showTerrain3D);

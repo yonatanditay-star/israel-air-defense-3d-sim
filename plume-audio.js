@@ -10,8 +10,10 @@
     cinematicLagK: 0.05,
     historySize: 220,              // точек на ракету; кончилось место — прореживаем вдвое и удваиваем шаг
     historyStepSec: 0.06,
-    trackSlots: 96,           // по одной на каждую ракету в небе: при нехватке история звука стиралась и ракета немела
-    voices: 12,   
+    trackSlots: 384,          // по одной на каждую ракету в небе: при нехватке история звука стиралась и ракета немела
+    voices: 16, filmVoices: 12,
+    hearEverySec: 0.066,      // в большом залпе дальние ракеты пересчитываются 15 раз в секунду, ближние и под камерой — каждый кадр
+    stealRatio: 1.3,          // во столько раз ждущая ракета должна быть громче, чтобы забрать канал
     maxDistKm: 40,
     distK: 0.85,                   // громкость 1 / (1 + d·distK)
     masterGain: 0.5,
@@ -21,7 +23,7 @@
     // gain — сила по классам, riseSec — нарастание, holdSec — ровный участок, tauSec — спад (дальше только физика)
     bridge: { riseSec: 0.9, holdSec: 3.5, tauSec: 6, gain: { 'arrow-2': 1.0, 'arrow-3': 1.0 } },
     loudDrive: 1.6, loudGain: 0.52, // шина пуска баллистики и «Хецев»: разгон в мягкий ограничитель
-    launchVoices: 10,
+    launchVoices: 16, filmLaunchVoices: 10,
     // Камера следит за ракетой (или ближе nearKm к баллистике, «Хецу», «Праще»): мотор слышен сразу, без задержки и Доплера, и в космосе тоже.
     // В разрежённом воздухе остаётся глухой низкий рокот «через корпус» (hullHz), без треска, шипения и свиста.
     nearKm: 5, followMaxKm: 2, nearFadeKm: 1.5, // РСЗО и «Тамир» без слежения — только по физике задержки
@@ -37,6 +39,9 @@
       'iron-dome':      { gain: 1.0,  maxDist: 40, crackle: 1.0,  crackHz: 2300, roar: 0.6,  roarHz: 470, roarQ: 1.05, sub: 0.45, subHz: 190, sizzle: 0.6,  sizzleHz: 1600, whistle: 0,    whistleHz: 1500, whistleQ: 3,   wob: 0,   rate: 1.08, turb: 0.34, echo: 1 },
       // РСЗО снова звучит как до разведения по классам: эта ракета и «Тамир» вместе и есть звук сцены «Купола»
       'rocket':         { gain: 1.0,  maxDist: 40, crackle: 0.9,  crackHz: 1900, roar: 0.62, roarHz: 390, roarQ: 1.0,  sub: 0.55, subHz: 185, sizzle: 0.45, sizzleHz: 1600, whistle: 0,    whistleHz: 1500, whistleQ: 3,   wob: 0,   rate: 0.98, turb: 0.34, echo: 1 },
+      // Стартовые ускорители БПЛА и крылатой ракеты: небольшой резкий и большой низкий твердотопливный двигатель
+      'uav-rato':       { gain: 2.1, maxDist: 40, crackle: 0.85, crackHz: 1750, roar: 0.8,  roarHz: 430, roarQ: 0.9,  sub: 0.6,  subHz: 180, sizzle: 0.55, sizzleHz: 1700, whistle: 0,    whistleHz: 1500, whistleQ: 3,   wob: 0,   rate: 1.0,  turb: 0.4,  echo: 1 },
+      'cruise-rato':    { gain: 1.75, maxDist: 60, crackle: 0.6,  crackHz: 1150, roar: 1.0,  roarHz: 290, roarQ: 0.8,  sub: 1.0,  subHz: 160, sizzle: 0.34, sizzleHz: 1600, whistle: 0,    whistleHz: 1500, whistleQ: 3,   wob: 0,   rate: 0.84, turb: 0.45, echo: 1 },
       'ballisticMid':   { gain: 1.95, maxDist: 70, crackle: 0.24, crackHz: 720,  roar: 1.1,  roarHz: 220, roarQ: 0.75, sub: 1.18, subHz: 158, sizzle: 0.18, sizzleHz: 1500, whistle: 0,    whistleHz: 900,  whistleQ: 3,   wob: 0,   rate: 0.72, turb: 0.55, echo: 1.2 },
       'ballisticSpace': { gain: 2.1,  maxDist: 80, crackle: 0.2,  crackHz: 580,  roar: 1.18, roarHz: 170, roarQ: 0.75, sub: 1.35, subHz: 137, sizzle: 0.13, sizzleHz: 1500, whistle: 0,    whistleHz: 900,  whistleQ: 3,   wob: 0,   rate: 0.64, turb: 0.62, echo: 1.45 },
       'arrow-2':        { gain: 1.6,  maxDist: 65, crackle: 0.45, crackHz: 1300, roar: 0.98, roarHz: 330, roarQ: 0.85, sub: 0.98, subHz: 160, sizzle: 0.36, sizzleHz: 1700, whistle: 0.35, whistleHz: 780,  whistleQ: 3,   wob: 90,  rate: 0.86, turb: 0.42, echo: 1.1 },
@@ -56,11 +61,31 @@
     // tear — треск [уровень, Гц0, Гц1, с]; flutter — неровность пламени (доля); саб только поддерживает, без «барабана»
     // «Тамир»: тот же характер, что у «Хец-3», но тише и короче (по просьбе пользователя)
     'iron-dome':      { gain: 0.75, maxDist: 40, loud: true, crack: [1.4, 800, 0.1], tear: [1.35, 1500, 650, 1.7], blast: [1.85, 1900, 420, 0.04, 2.0], sub: [0.6, 80, 36, 1.0], flutter: 0.45, echo: 1.1 },
+    'uav-rato':       { gain: 1.1, maxDist: 40, loud: true, crack: [1.6, 1150, 0.09], tear: [1.4, 1900, 800, 2.3], blast: [1.6, 2200, 520, 0.03, 2.4], sub: [0.55, 88, 42, 0.8], flutter: 0.5, echo: 1.1 },
+    'cruise-rato':    { gain: 2.6, maxDist: 60, loud: true, crack: [1.5, 850, 0.11], tear: [1.4, 1500, 600, 4.0], blast: [1.8, 1900, 400, 0.05, 4.3], sub: [0.6, 78, 34, 1.5], flutter: 0.45, echo: 1.1 },
     'arrow-2':        { gain: 5.2, maxDist: 100, loud: true, crack: [1.5, 850, 0.11], tear: [1.5, 1700, 650, 3.4], blast: [1.7, 2100, 420, 0.05, 3.6], sub: [0.55, 78, 32, 1.6], flutter: 0.45, echo: 1.1 },
     'arrow-3':        { gain: 5.2, maxDist: 100, loud: true, crack: [1.4, 700, 0.12], tear: [1.35, 1350, 500, 3.8], blast: [1.85, 1700, 340, 0.06, 4.2], sub: [0.65, 70, 27, 1.9], flutter: 0.45, echo: 1.1 },
     'davids-sling':   { gain: 1.5,  maxDist: 45, crack: [1.0, 1150, 0.18], sweep: [1.9, 1100, 2100, 2000, 0.45, 2.8] }
   };
 
+  // Дальность по мощности ракеты: km — дальше не слышно, dk — спад 1 / (1 + d·dk).
+  // Лёгкие на 10 км почти не слышны, средние слышны заметно дальше, тяжёлые — дальше всех.
+  // Не действует в «Power» и трейлере: там звук сведён отдельно.
+  const RANGE = {
+    'iron-dome': { km: 12, dk: 0.85 }, 'rocket': { km: 12, dk: 0.85 },
+    'uav-rato': { km: 14, dk: 0.8 }, 'cruise-rato': { km: 40, dk: 0.4 },
+    'davids-sling': { km: 45, dk: 0.3 },
+    'arrow-2': { km: 110, dk: 0.26 }, 'arrow-3': { km: 110, dk: 0.26 },
+    'ballisticMid': { km: 130, dk: 0.24 }, 'ballisticSpace': { km: 130, dk: 0.24 }
+  };
+  const rolloff = (cls, d) => {
+    const r = RANGE[cls] || RANGE.ballisticMid, x = d / r.km;
+    if (x >= 1) return 0;
+    const f = 1 - x * x;
+    return (f * f) / (1 + d * r.dk);
+  };
+
+  const SOUND_MS = 343; // м/с: быстрее этой скорости ракета обгоняет собственный звук
   const SMALL = { 'iron-dome': true, 'rocket': true }; // малые ракеты: пуск — прежний удар зажигания внутри шлейфа
 
   const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
@@ -216,7 +241,7 @@
       // стартовые хлопки: постоянные источники, пуск — только автоматизация громкости и частот
       this.launchers = [];
       for (let i = 0; i < CFG.launchVoices; i++) {
-        const L = { pan: ctx.createStereoPanner(), air: filter('lowpass', 8000, 0.5), echo: gain(0), busyUntil: 0 };
+        const L = { pan: ctx.createStereoPanner(), air: filter('lowpass', 8000, 0.5), echo: gain(0), busyUntil: 0, amp: 0, len: 1 };
         L.toMix = gain(1); L.toLoud = gain(0);
         L.air.connect(L.pan);
         L.pan.connect(L.toMix).connect(comp);
@@ -247,7 +272,7 @@
       this.tracks = [];
       for (let i = 0; i < CFG.trackSlots; i++) {
         this.tracks.push({
-          owner: null, n: 0, step: CFG.historyStepSec, lastT: 0, seen: 0, voice: -1, cls: 'ballisticMid',
+          owner: null, sup: false, known: false, vx: 0, vy: 0, vz: 0, vt: 0, n: 0, step: CFG.historyStepSec, lastT: 0, seen: 0, voice: -1, cls: 'ballisticMid',
           t: new Float64Array(N), x: new Float32Array(N), y: new Float32Array(N), z: new Float32Array(N), p: new Float32Array(N),
           boomDone: false, igniteDone: false, heard: false, dead: false, deadT: 0, deadX: 0, deadY: 0, deadZ: 0,
           hVol: 0, hDist: 0, hPan: 0, hDoppler: 1, hAlt: 0, hPow: 0, boom: 0, ignite: 0, launched: false, launchAt: -1
@@ -266,22 +291,31 @@
 
     // Живая ракета в этом кадре: позиция в единицах сцены, power 0…1 — тяга
     feed(owner, x, y, z, cls, power, followed = false, camPos = null, kmToUnits = 1) {
-      let tr = null, free = null, oldest = null;
-      for (let i = 0; i < this.tracks.length; i++) {
-        const q = this.tracks[i];
-        if (q.owner === owner) { tr = q; break; }
-        if (!q.owner) { if (!free) free = q; } else if (!oldest || q.seen < oldest.seen) oldest = q;
+      let tr = owner._plumeTrack;
+      if (!tr || tr.owner !== owner) {
+        tr = this._slot(x, y, z, followed, camPos);
+        if (!tr) return; // все слоты заняты более близкими
+        const again = owner._plumeTrack !== undefined; // ракета уже была в небе: пуск второй раз не играется
+        owner._plumeTrack = tr;
+        tr.owner = owner; tr.n = 0; tr.step = CFG.historyStepSec; tr.voice = -1; tr.hVol = 0;
+        tr.sup = false; tr.known = false; tr.vx = 0; tr.vy = 0; tr.vz = 0;
+        tr.boomDone = again; tr.igniteDone = again; tr.heard = false; tr.dead = false; tr.launched = again; tr.launchAt = -1;
       }
-      if (!tr) {
-        tr = free || oldest;
-        tr.owner = owner; tr.n = 0; tr.step = CFG.historyStepSec; tr.voice = -1;
-        tr.boomDone = false; tr.igniteDone = false; tr.heard = false; tr.dead = false; tr.launched = false; tr.launchAt = -1;
+      // скорость по соседним кадрам, м/с (без новых объектов)
+      else if (this.now > tr.vt) {
+        const k = 1000 / (kmToUnits * (this.now - tr.vt));
+        tr.vx = (x - tr.cx) * k; tr.vy = (y - tr.cy) * k; tr.vz = (z - tr.cz) * k;
+        tr.known = true;
+        if (tr.vx * tr.vx + tr.vy * tr.vy + tr.vz * tr.vz > SOUND_MS * SOUND_MS) tr.sup = true; // раз стала сверхзвуковой — дальше только по физике задержки
       }
+      tr.vt = this.now;
       tr.seen = this.frame;
       tr.cls = CFG.classes[cls] ? cls : 'ballisticMid';
       tr.cx = x; tr.cy = y; tr.cz = z; tr.cp = power;
       tr.followed = followed;
-      tr.near = followed || (!!camPos && !SMALL[tr.cls] && Math.hypot(x - camPos.x, y - camPos.y, z - camPos.z) < CFG.nearKm * kmToUnits);
+      // сверхзвуковую (и пока скорость неизвестна) без слежения «вблизи без задержки» не слышно
+      // с задержкой звука пуск тяжёлой ракеты рядом тоже слышен по расстоянию; сразу — только та, за которой летит камера
+      tr.near = followed || (!!camPos && !this._delayOn() && !SMALL[tr.cls] && Math.hypot(x - camPos.x, y - camPos.y, z - camPos.z) < CFG.nearKm * kmToUnits);
       if (tr.n && this.now - tr.lastT < tr.step) return;
       if (tr.n >= CFG.historySize) { // прореживаем: история от самого старта сохраняется
         let k = 0;
@@ -293,7 +327,35 @@
       tr.lastT = this.now;
     }
 
+    // «Sound delay» включён и это обычная игра (кино-сцены звучат по-прежнему)
+    _delayOn() {
+      const C = window.INTERCEPT_AUDIO_CONFIG;
+      return !this.film && !(C && !C.speedOfSoundEnabled);
+    }
+
+    // Свободный слот; если их нет — давно не обновлявшийся, затем самый дальний от камеры (никогда не тот, за кем следят)
+    _slot(x, y, z, followed, camPos) {
+      let stale = null, far = null, farD = -1;
+      for (let i = 0; i < this.tracks.length; i++) {
+        const q = this.tracks[i];
+        if (!q.owner) return q;
+        if (q.seen < this.frame - 1) { if (!stale || q.hVol < stale.hVol) stale = q; }
+        else if (!q.followed && camPos) {
+          const d = (q.cx - camPos.x) ** 2 + (q.cy - camPos.y) ** 2 + (q.cz - camPos.z) ** 2;
+          if (d > farD) { farD = d; far = q; }
+        }
+      }
+      if (stale) return stale;
+      if (!far) return null;
+      return followed || (x - camPos.x) ** 2 + (y - camPos.y) ** 2 + (z - camPos.z) ** 2 < farD * 0.64 ? far : null;
+    }
+
     // Ракета взорвалась: мотор замолкает, когда до камеры доходит звук взрыва (в замедлении — сразу)
+    // источник замолчал (двигатель не работает): голос гаснет за ~0,15 с
+    drop(owner) {
+      for (let i = 0; i < this.tracks.length; i++) if (this.tracks[i].owner === owner) this.tracks[i].owner = null;
+    }
+
     kill(owner, x, y, z) {
       for (let i = 0; i < this.tracks.length; i++) {
         const tr = this.tracks[i];
@@ -331,6 +393,13 @@
       let a = this._arrival(tr, 0, c, kmToUnits, camKm, instant);
       const first = a;
       if (!tr.launched && a <= T) { tr.launched = true; if (LAUNCH[tr.cls]) { this._launchFrom(tr, camera, kmToUnits, airK); tr.launchAt = this.ctx.currentTime; } }
+      if (tr.sup && !tr.followed && this._delayOn()) {
+        // конус Маха: пока ракета сближается с камерой быстрее звука, её мотора не слышно; дальше — только дошедший звук
+        const dx = c.x - tr.cx, dy = c.y - tr.cy, dz = c.z - tr.cz;
+        if (tr.vx * dx + tr.vy * dy + tr.vz * dz > SOUND_MS * Math.sqrt(dx * dx + dy * dy + dz * dz)) return;
+        this._hearLagged(tr, camera, kmToUnits, camKm, false, airK, this._arrival(tr, 0, c, kmToUnits, camKm, false)); // и в замедлении с настоящей задержкой
+        return;
+      }
       if (!tr.near) { this._hearLagged(tr, camera, kmToUnits, camKm, instant, airK, first); return; }
       if (tr.followed) { this._hearNear(tr, camera, kmToUnits, airK); return; }
       // без слежения: у края ближней зоны громкость плавно переходит в задержанный звук, без скачка
@@ -387,7 +456,7 @@
       const du = Math.sqrt(dx * dx + dy * dy + dz * dz);
       const dist = du / kmToUnits;
       const k = CFG.classes[tr.cls];
-      if (dist > k.maxDist) return;
+      if (dist > (this.film ? k.maxDist : (RANGE[tr.cls] || RANGE.ballisticMid).km)) return;
       const m = camera.matrixWorld.elements;
       tr.hDist = dist;
       tr.hAlt = Math.max(0, y / kmToUnits);
@@ -395,7 +464,7 @@
       tr.hDoppler = instant ? 1 : clamp(1 / Math.max(0.2, Math.abs(slope)), 0.65, 1.5);
       tr.hPow = tr.p[found];
       const air = airK(tr.hAlt);
-      tr.hVol = (k.gain * tr.hPow * air) / (1 + dist * CFG.distK);
+      tr.hVol = k.gain * tr.hPow * air * (this.film ? 1 / (1 + dist * CFG.distK) : rolloff(tr.cls, dist));
       if (!tr.igniteDone && SMALL[tr.cls] && !LAUNCH[tr.cls] && !(tr.owner && tr.owner.noSmoke)) { // ракета Power 4 уже в полёте: без хлопка зажигания
         if (te - tr.t[0] < 0.5) tr.ignite = 1;
         tr.igniteDone = true;
@@ -434,16 +503,19 @@
       const camKm = Math.max(0, camera.position.y / kmToUnits);
       const cine = instant && CFG.cinematicInstantAudio;
       const lagOff = window.INTERCEPT_AUDIO_CONFIG && !window.INTERCEPT_AUDIO_CONFIG.speedOfSoundEnabled;
+      const full = now - (this.lastHear || 0) >= CFG.hearEverySec;
+      if (full) this.lastHear = now;
       for (let i = 0; i < this.tracks.length; i++) {
         const tr = this.tracks[i];
-        if (tr.owner) this._hear(tr, camera, kmToUnits, camKm, cine || lagOff, airK);
+        if (tr.owner && (full || tr.followed || tr.near || i < 64)) this._hear(tr, camera, kmToUnits, camKm, cine || lagOff, airK);
       }
+      const limit = this.film ? CFG.filmVoices : this.voices.length;
       // свободные голоса — самым громким дорожкам; занятый голос держится за своей ракетой
       for (let i = 0; i < this.voices.length; i++) {
         const v = this.voices[i], tr = v.track;
         if (tr && (!tr.owner || tr.voice !== i || tr.hVol <= 0.002)) { tr.voice = -1; v.track = null; this._quiet(v, now); }
       }
-      for (let i = 0; i < this.voices.length; i++) {
+      for (let i = 0; i < limit; i++) {
         const v = this.voices[i];
         if (v.track) continue;
         let best = null;
@@ -454,12 +526,32 @@
         if (!best) break;
         v.track = best; best.voice = i;
       }
+      // все каналы заняты: заметно более громкая (близкая) ракета забирает самый тихий — не «кто первый взлетел»
+      for (let n = 0; n < 4 && !this.film; n++) {
+        let best = null, q = -1;
+        for (let k = 0; k < this.tracks.length; k++) {
+          const tr = this.tracks[k];
+          if (tr.owner && tr.voice < 0 && tr.hVol > 0.002 && (!best || tr.hVol > best.hVol)) best = tr;
+        }
+        if (!best) break;
+        for (let i = 0; i < limit; i++) {
+          const t = this.voices[i].track;
+          if (t && !t.followed && (q < 0 || t.hVol < this.voices[q].track.hVol)) q = i;
+        }
+        if (q < 0 || best.hVol <= this.voices[q].track.hVol * CFG.stealRatio) break;
+        this.voices[q].track.voice = -1;
+        this.voices[q].track = best; best.voice = q;
+      }
       for (let k = 0; k < this.tracks.length; k++) {
         const tr = this.tracks[k];
         if (!tr.owner || !tr.followed || tr.voice >= 0 || tr.hVol <= 0.002) continue;
         let q = 0;
-        for (let i = 1; i < this.voices.length; i++) if (this.voices[i].track.hVol < this.voices[q].track.hVol) q = i;
-        this.voices[q].track.voice = -1;
+        for (let i = 0; i < limit; i++) {
+          const t = this.voices[i].track;
+          if (!t) { q = i; break; }
+          if (t.hVol < this.voices[q].track.hVol) q = i;
+        }
+        if (this.voices[q].track) this.voices[q].track.voice = -1;
         this.voices[q].track = tr; tr.voice = q;
       }
       for (let i = 0; i < this.voices.length; i++) if (this.voices[i].track) this._drive(this.voices[i], now);
@@ -474,7 +566,8 @@
       // «Праща» после бустера: меньше низа и рёва, свист выше
       const sustain = tr.cls === 'davids-sling' && tr.hPow < 0.9 && !coast ? 1 : 0;
       const cut = airCutHz(tr.hDist) * open + CFG.hullHz * hull;
-      to(v.env.gain, tr.hVol, tr.hVol < v.env.gain.value ? 0.25 : 0.12); // спад мягче подъёма
+      // спад мягче подъёма; дошедший конус Маха открывается за ~45 мс
+      to(v.env.gain, tr.hVol, tr.hVol < v.env.gain.value ? 0.25 : tr.sup && !tr.followed && v.env.gain.value < 0.002 ? 0.015 : 0.12);
       const B = CFG.bridge, age = now - tr.launchAt;
       const br = tr.launchAt >= 0 && B.gain[tr.cls] ? B.gain[tr.cls] * clamp(age / B.riseSec, 0, 1) * Math.exp(-Math.max(0, age - B.holdSec) / B.tauSec) : 0;
       to(v.bridge.gain, br, 0.15);
@@ -537,13 +630,20 @@
 
     playLaunch(cls, distKm, pan = 0, air = 1) {
       const P = LAUNCH[cls];
-      if (!P || distKm > P.maxDist || air <= 0.01) return;
+      if (!P || distKm > (this.film ? P.maxDist : (RANGE[cls] || RANGE.ballisticMid).km) || air <= 0.01) return;
       // Power 5: залп дальних «Тамиров» приходит разом и звучит как взрыв до перехвата — его не играем
       if (cls === 'iron-dome' && distKm > 2 && window.INTERCEPT_AUDIO_CONFIG && window.INTERCEPT_AUDIO_CONFIG.lagMap) return;
       const now = this.ctx.currentTime + 0.005;
-      let L = this.launchers[0];
-      for (let i = 1; i < this.launchers.length; i++) if (this.launchers[i].busyUntil < L.busyUntil) L = this.launchers[i];
-      const a = (P.gain * air) / (1 + distKm * CFG.distK * (P.loud ? 0.45 : 0.7));
+      const a = (cls === 'davids-sling' && !this.film ? 2.2 : 1) * P.gain * air * (this.film ? 1 / (1 + distKm * CFG.distK * (P.loud ? 0.45 : 0.7)) : rolloff(cls, distKm));
+      // свободный канал; если все заняты — вытесняется самый тихий сейчас, а более тихий новый пуск пропускается
+      let L = null, low = Infinity;
+      const count = this.film ? CFG.filmLaunchVoices : this.launchers.length;
+      for (let i = 0; i < count; i++) {
+        const q = this.launchers[i];
+        const left = q.busyUntil > now ? q.amp * (q.busyUntil - now) / q.len : 0;
+        if (left < low) { low = left; L = q; }
+      }
+      if (low > a) return;
       const env = (param, peak, attack, sec) => {
         param.cancelScheduledValues(now);
         param.setValueAtTime(0.0001, now);
@@ -607,7 +707,7 @@
         (P.tear ? hold : env)(L.blastG.gain, a * lvl, attack, sec);
         len = Math.max(len, sec);
       }
-      L.busyUntil = now + len;
+      L.busyUntil = now + len; L.len = Math.max(0.1, len); L.amp = a;
     }
 
     // Проверка из консоли: пуск класса и 4,5 с его шлейфа

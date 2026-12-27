@@ -242,8 +242,8 @@
         e._spawnParticle = (p, v, c, s0, s1, ...q) => Object.getPrototypeOf(e)._spawnParticle.call(e, p, v, c, s0 * CFG.flash, s1 * CFG.flash, ...q);
         try { Object.getPrototypeOf(e)._spawnLaunchFX.apply(e, a); } finally { delete e._spawnParticle; }
       };
-      e._updateClouds3D = (dt) => { // только на время сцены, снимается в stop()
-        Object.getPrototypeOf(e)._updateClouds3D.call(e, dt);
+      e._updateClouds3D = (dt, simDt) => { // только на время сцены, снимается в stop()
+        Object.getPrototypeOf(e)._updateClouds3D.call(e, dt, simDt); // без simDt ветер становился NaN, и после ролика мир чернел
         const u = e.cloudMat && e.cloudMat.uniforms;
         if (!u) return;
         u.uClear.value = 1;

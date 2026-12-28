@@ -37,11 +37,11 @@
     // loose — кг/м² у кувыркающейся пустой трубы: сразу после отделения она ещё летит носом вперёд (beta), затем тормозит сильнее.
     // burnSec — сколько секунд в сопле догорают остатки топлива (stage-fall.js).
     // Новая ступень или перехватчик подключается одной строкой здесь и вызовом stageInterceptor
-    'a2-1': { z: -0.9, tail: -2.3, beta: 900, loose: 250, smokeSec: 4.5, burnSec: 9, name: '1-я ступень «Хец-2»' },
-    'st-1': { z: -1.25, tail: -2.1, beta: 700, loose: 200, smokeSec: 4, name: 'Ускоритель «Станнера»' },
-    'a3-1': { z: -1.1, tail: -2.2, beta: 900, loose: 280, smokeSec: 4.5, burnSec: 13, name: '1-я ступень «Хец-3»' },
+    'a2-1': { z: -0.9, tail: -2.3, beta: 2600, loose: 480, smokeSec: 4.0, burnSec: 1.8, name: '1-я ступень «Хец-2»' },
+    'st-1': { z: -1.25, tail: -2.1, beta: 1600, loose: 320, smokeSec: 3.5, name: 'Ускоритель «Станнера»' },
+    'a3-1': { z: -1.1, tail: -2.2, beta: 2800, loose: 520, smokeSec: 4.5, burnSec: 2.2, name: '1-я ступень «Хец-3»' },
     // burns — только для роликов: в обычной игре вторая ступень раскаляется, но крупной частью долетает до земли
-    'a3-2': { z: 0.6, tail: -0.3, beta: 140, burns: true, name: '2-я ступень «Хец-3»' },
+    'a3-2': { z: 0.6, tail: -0.3, beta: 180, burns: true, name: '2-я ступень «Хец-3»' },
     'a3-fl': { z: 1.8, beta: 30, burns: true, side: 1 },
     'a3-fr': { z: 1.8, beta: 30, burns: true, side: -1 }
   };
@@ -89,7 +89,9 @@
     }
     _heat(rho, v) {
       const ms = (v.length() / this.km) * 1000;
-      return Math.sqrt(clamp01((rho * ms * ms * ms) / CFG.fluxFull));
+      if (ms < 1550) return 0;
+      const gate = clamp01((ms - 1550) / 1050);
+      return Math.sqrt(clamp01((rho * ms * ms * ms) / CFG.fluxFull)) * gate * gate * (3 - 2 * gate);
     }
     // Тёмно-красный → ярко-оранжевый → бело-жёлтый
     _heatColor(h, out) {
@@ -273,7 +275,8 @@
     }
     _icVel(ic, out) {
       const e = this.e;
-      return out.copy(ic.velDir).normalize().multiplyScalar(ic.maxSpeedKmS * e._accelFactor(ic.elapsedSim, ic.boostSec) * this.km);
+      const speedKmS = ic.maxSpeedKmS * e._accelFactor(ic.elapsedSim, ic.burnPlan || ic.boostSec);
+      return out.copy(ic.velDir).normalize().multiplyScalar(speedKmS * this.km);
     }
     _runSequences(simDt) {
       if (!this.sequences.length) return;

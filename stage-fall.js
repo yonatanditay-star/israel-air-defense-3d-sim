@@ -13,8 +13,9 @@
     yawDeg: 2.2,              // увод в сторону
     sampleSec: 0.25,
     tumbleKm: 60,             // ниже начинается хаотичное кувыркание
-    upHotMs: [500, 3000], // нагрев на подъёме: от едва тёплого до полного, м/с
-    fluxHeat: 6.5e7, fluxPlasma: 5e7, // ρ·v³ полного нагрева металла и полной плазмы
+    heatMs: [1550, 2600],     // видимое аэродинамическое накаливание металла только на гиперзвуковом спуске (Мах ~5–8.5+)
+    plasmaMs: [1950, 3000],   // ионизация и плазменный кокон только на реальных скоростях входа в атмосферу (Мах ~6.5–10+)
+    fluxHeat: 9.0e7, fluxPlasma: 7.5e7, // ρ·v³ полного нагрева металла и полной плазмы
     dotColor: 0xb5bdc4, dotOpacity: 0.85, dotSize: 0.9, // светло-серая точка, доля размера белой
     smokeFromKm: 24, smokeSec: 6, smokeAlpha: 0.09, // едва заметный светло-серый след: топлива в ступени давно нет
     fragHazeSec: 1.6, fragHazeAlpha: 0.1,            // слабая дымка у кусков сразу после разрыва, дальше они падают без дыма
@@ -335,12 +336,16 @@
     _freePath(b) {
       const e = this.e, km = KM(), U = km / 1000, P = b.part, dt = CFG.sampleSec, x = b.pos.clone(), v = b.vel.clone(), pts = [x.x, x.y, x.z];
       const age0 = b.age0 || 0;
-      let t = 0, T = 0, down = false;
+      let t = 0, T = 0, tumble = 0;
       while (t < 6000 && !T) {
         const alt = x.y / km, n = alt > 110 ? 1 : 5, h = dt / n; // в пустоте достаточно крупного шага
         for (let k = 0; k < n; k++) {
           const px = this._a.copy(x), ms = v.length() / U, rho = this.m._rho(x.y / km);
-          const loose = P.loose ? clamp01((age0 + t - 0.5) / 3.5) : 0, beta = P.beta + ((P.loose || P.beta) - P.beta) * loose; // раскрутилась — летит боком
+          // Стабилизированная оперением 1-я ступень на сверхзвуковом подъёме держит обтекаемое положение (beta),
+          // а в хаотичное кувыркание боком (loose) переходит по мере замедления / после апогея
+          const wantTumble = P.loose ? ((v.y < 0 || ms < 550) ? 1 : 0.15 * ss(1200, 550, ms)) : 0;
+          tumble += (wantTumble - tumble) * (1 - Math.exp(-h * 0.45));
+          const beta = P.beta + ((P.loose || P.beta) - P.beta) * tumble;
           v.multiplyScalar(1 / (1 + (0.5 * rho * ms * h) / beta));
           x.addScaledVector(v, h); x.y -= 0.5 * 9.81 * U * h * h;
           v.y -= 9.81 * U * h;
@@ -437,13 +442,13 @@
       return c && km > c[3] ? `${Math.round(km)} км от города ${name}` : name;
     }
 
-    // Город или батарея в точке падения; null — открытая местность
+    // Защищаемая зона (город, поселение, военная база ЦАХАЛ) или батарея в точке падения; null — открытая местность
     _zone(p) {
-      const U = KM();
-      for (const c of CITIES) {
-        const q = c.xz || (c.xz = window.latLonToXZ(c[1], c[2]));
-        if (Math.hypot(q.x - p.x, q.z - p.z) / U < c[3]) return c[0];
+      if (this.e && typeof this.e.resolveDefenseZoneAt === 'function') {
+        const dz = this.e.resolveDefenseZoneAt(p.x, p.z);
+        if (dz) return dz.name || dz.nameHe || dz.id;
       }
+      const U = KM();
       for (const s of this.e.systems) {
         const q = s.launcherPos || s.centerXZ;
         if (q && this.e.visibleLayers[s.id] && Math.hypot(q.x - p.x, q.z - p.z) / U < 1.5) return `батарея ${s.name}`;
@@ -567,15 +572,17 @@
       b.age += dt;
       b.pos.copy(f.tgt.currentPos);
       const ms = (b.vel.length() / km) * 1000, rho = m._rho(alt), flux = rho * ms * ms * ms, down = b.vel.y < 0;
-      // Металл греется и остывает не мгновенно; ниже 20 км он уже тёмный
-      // Первые ступени перехватчиков греются сильнее всего не на спуске, а сразу после отделения: внизу воздух плотный,
-      // а скорость 1,5–2,2 км/с. Это считанные секунды, поэтому корпус подгорает, но не обугливается (f.char не выше 0.58)
-      const up = f.own && !down ? ss(CFG.upHotMs[0], CFG.upHotMs[1], ms) : 0;
-      const want = Math.pow(clamp01(flux / CFG.fluxHeat), 0.6) * (down ? ss(15, 27, alt) : up);
-      b.heat += (want - b.heat) * (1 - Math.exp(-dt * (want > b.heat ? 0.3 : 0.32 + 0.35 * (1 - ss(14, 24, alt)))));
-      f.plasma += (Math.pow(clamp01(flux / CFG.fluxPlasma), 0.8) * (down ? ss(450, 1300, ms) : 0.5 * up * up) - f.plasma) * (1 - Math.exp(-dt * 2));
-      // Ступень перехватчика может падать с небольшой высоты: коптит её не высота, а сам нагрев
-      f.char = Math.max(f.char, f.own ? (b.part.burnSec ? Math.min(0.58, Math.max(b.heat * 1.5, 0.5 * clamp01(b.age / b.part.burnSec))) : clamp01(b.heat * 1.8)) : down ? 1 - ss(50, 82, alt) : 0);
+      // Металл накаливается и образует плазму ТОЛЬКО на гиперзвуковом спуске в атмосфере (Мах 5+ для свечения, Мах 6.5–10+ для плазмы).
+      // На подъёме после отделения ступень уходит в более разреженный воздух и тормозит — никакого «мгновенного горения» нет.
+      // 1-я ступень «Хец-2» (~0.4–0.5 км/с на спуске) и 1-я ступень «Хец-3» (~1.2–1.5 км/с на спуске) не набирают скорости для плазмы и сгорания;
+      // реальная плазма возникает только у 2-й ступени «Хец-3» и ступеней БР («Шахаб-3» / «Гадр»), входящих на 2.5–4 км/с.
+      const heatGate = down ? ss(CFG.heatMs[0], CFG.heatMs[1], ms) * ss(15, 27, alt) : 0;
+      const want = Math.pow(clamp01(flux / CFG.fluxHeat), 0.6) * heatGate;
+      b.heat += (want - b.heat) * (1 - Math.exp(-dt * (want > b.heat ? 0.35 : 0.32 + 0.35 * (1 - ss(14, 24, alt)))));
+      const plasmaGate = down ? ss(CFG.plasmaMs[0], CFG.plasmaMs[1], ms) : 0;
+      f.plasma += (Math.pow(clamp01(flux / CFG.fluxPlasma), 0.8) * plasmaGate - f.plasma) * (1 - Math.exp(-dt * 2));
+      // Копоть появляется только от реального аэродинамического нагрева (или высокоскоростного входа ступени БР)
+      f.char = Math.max(f.char, f.own ? clamp01(b.heat * 1.8) : down ? (1 - ss(50, 82, alt)) * ss(1400, 2200, ms) : 0);
       if (b.smokeSec) m._residualSmoke(b, dt);
       if (b.part && b.part.burnSec) this._afterburn(b, f, dt);
 
@@ -597,14 +604,14 @@
       if (wild > 0 && len > 1e-4) q.multiply(this._q.setFromAxisAngle(this._b.copy(f.w).divideScalar(len), len * calm * dt * view));
       q.normalize();
 
-      if (b.heat > 0.1 && dt > 0) this._shed(b, f, dt);
+      if (b.heat > 0.12 && dt > 0) this._shed(b, f, dt);
     }
 
-    // Топливо в пустой ступени догорает ещё несколько секунд: неровный слабеющий огонь из сопла
+    // Короткое догорание остатков РДТТ в сопле (~1.5–2 с) после выключения и отделения ступени
     _afterburn(b, f, dt) {
       const left = 1 - b.age / b.part.burnSec;
-      f.ember = Math.max(0, left > 0 ? 0.35 + 0.65 * left : (f.ember || 0) - dt / 8); // само сопло остывает дольше
-      f.fire = left > 0 ? Math.pow(left, 0.7) * (0.72 + 0.28 * Math.sin(b.age * 9.1 + b.wob) * Math.sin(b.age * 23)) : 0;
+      f.ember = Math.max(0, left > 0 ? 0.35 + 0.65 * left : (f.ember || 0) - dt / 5); // сопло остывает чуть дольше
+      f.fire = left > 0 ? 0.45 * Math.pow(left, 1.4) * (0.72 + 0.28 * Math.sin(b.age * 9.1 + b.wob) * Math.sin(b.age * 23)) : 0;
     }
 
     // Язык пламени у сопла: мягкие светящиеся пятна, снос по ветру. Живёт в осях ступени, поэтому не отстаёт от неё

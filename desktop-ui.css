@@ -305,28 +305,28 @@ body.hud-hidden .map-attribution, body.trailer-active .map-attribution { left: 0
 .u-root .la-fire:hover, .la-fire:hover { background: #3a8fcb; }
 .la-fire:disabled { opacity: .45; cursor: default; }
 html:not(.ui2) .la-fire { display: none; }
-.u-card { position: absolute; left: 0; top: 0; z-index: 5; width: 280px; padding: 12px; border-radius: 12px; background: var(--glass); color: var(--text); font: 13px/1.35 var(--font-ui); box-shadow: 0 10px 30px #0008; }
+.u-card { position: absolute; left: 0; top: 0; z-index: 5; box-sizing: border-box; width: 324px; padding: 12px; overflow-wrap: anywhere; border-radius: 12px; background: var(--glass); color: var(--text); font: 13px/1.35 var(--font-ui); box-shadow: 0 10px 30px #0008; }
 .u-card[hidden] { display: none; }
 .u-card-head { display: flex; align-items: center; gap: 8px; }
 .u-card-head i { width: 8px; height: 8px; border-radius: 50%; flex: none; }
-.u-card-head b { flex: 1; font-size: 14px; font-weight: 600; }
+.u-card-head b { flex: 1; min-width: 0; font-size: 14px; font-weight: 600; }
 .u-card-x { border: 0; background: none; color: var(--text-muted); cursor: pointer; font-size: 13px; padding: 2px 4px; }
 .u-card-sub { color: var(--text-muted); margin: 2px 0 8px; }
 .u-card-cells { display: flex; gap: 6px; margin-bottom: 8px; }
 .u-card-cells > div { flex: 1; min-width: 0; background: var(--field); border-radius: 8px; padding: 5px 9px; }
 .u-card-cells span { display: block; color: var(--text-muted); font-size: 11px; }
 .u-card-live { margin-bottom: 8px; padding-top: 8px; border-top: 1px solid #ffffff1a; }
-.u-card :is(.u-card-live, .u-card-pager, .u-card-live-note)[hidden] { display: none; }
+.u-card-pager[hidden] { display: none; }
 .u-card-live-head { display: flex; align-items: center; gap: 8px; min-height: 24px; margin-bottom: 6px; }
 .u-card-live-head > b { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-weight: 600; }
 .u-card-pager { display: flex; align-items: center; gap: 4px; flex: none; color: var(--text-muted); font-size: 12px; font-variant-numeric: tabular-nums; }
 .u-card-pager button { width: 24px; height: 24px; padding: 0; border: 0; border-radius: 6px; background: var(--btn); color: var(--text); font: 500 15px/1 var(--font-ui); cursor: pointer; }
 .u-card-pager button:hover { background: var(--btn-hover); }
 .u-card-live .u-card-cells { margin-bottom: 0; }
-.u-card-live .u-card-cells > div { padding: 5px 7px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.u-card-live .u-card-cells > div { padding: 5px 8px; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .u-card-live-note { margin-top: 6px; color: var(--text-muted); font-size: 12px; }
 .u-card-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
-.u-card-btn { border: 0; border-radius: 8px; padding: 8px 6px; background: var(--btn); color: var(--text); font: 500 13px var(--font-ui); cursor: pointer; }
+.u-card-btn { min-width: 0; border: 0; border-radius: 8px; padding: 8px 6px; background: var(--btn); color: var(--text); font: 500 13px var(--font-ui); cursor: pointer; }
 .u-card-btn:hover { background: var(--btn-hover); }
 .u-card-btn.main { background: #2f7fb8; color: #fff; }
 .u-card-btn.main:hover { background: #3a8fcb; }

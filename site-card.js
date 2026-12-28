@@ -1,6 +1,6 @@
 // Карточка пусковой или батареи ПВО прямо на карте (новый интерфейс на компьютере).
 // Щелчок по метке или по самой установке: камера подлетает (вблизи остаётся на месте), рядом появляется карточка с кнопками.
-// Если по установке есть работа, в карточке таймеры и расстояние для одной цели; остальные листаются стрелками.
+// Строки у всех установок одни и те же. Таймеры и расстояние — для одной цели, остальные листаются стрелками; без цели прочерки.
 // При сильном отдалении карточка прячется и возвращается, когда камера снова рядом.
 (() => {
   if (!document.documentElement.classList.contains('ui2')) return;
@@ -22,7 +22,7 @@
     'Скрыть зону': 'Hide zone', 'К батарее': 'Fly to battery', 'Удалить батарею': 'Remove battery', 'Закрыть': 'Close', 'км': 'km',
     'м': 'm', 'с': 's', 'До пуска': 'To launch', 'До перехвата': 'To intercept', 'До цели': 'To target', 'До падения': 'To impact',
     'Пущен': 'Launched', 'Не будет': 'None', 'Предыдущая цель': 'Previous target', 'Следующая цель': 'Next target',
-    'Летит на': 'Heading for', 'Сбивает': 'Engaged by', 'Перехват не назначен': 'No interceptor assigned'
+    'Летит на': 'Heading for', 'Сбивает': 'Engaged by', 'никто': 'no one', 'Целей нет': 'No targets', 'Ракет в полёте нет': 'No missiles in flight'
   };
   const lang = () => (window.getLanguage && window.getLanguage() === 'en' ? 'en' : 'ru');
   const t = (ru) => (lang() === 'en' ? EN[ru] || ru : ru);
@@ -252,8 +252,20 @@
 
   function renderLive() {
     const list = targets();
-    live.hidden = !list.length;
-    if (!list.length) { targetId = null; forecasts.clear(); return; }
+    const names = sel.kind === 'pvo' ? ['До пуска', 'До перехвата', 'До цели'] : ['До падения', 'До перехвата', 'До цели'];
+    const fill = (title, count, values, note) => {
+      put(liveName, title);
+      livePager.hidden = !count;
+      put(liveNum, count);
+      names.forEach((k, n) => { put(cell[n].k, t(k)); put(cell[n].val, values[n]); });
+      put(liveNote, note);
+    };
+    if (!list.length) {
+      targetId = null;
+      forecasts.clear();
+      fill(t(sel.kind === 'pvo' ? 'Целей нет' : 'Ракет в полёте нет'), '', ['—', '—', '—'], `${t(sel.kind === 'pvo' ? 'Летит на' : 'Сбивает')}: —`);
+      return;
+    }
     let i = list.findIndex((th) => th.id === targetId);
     if (i < 0) { i = 0; targetId = list[0].id; }
     const th = list[i];
@@ -261,24 +273,19 @@
     const ic = interceptorOf(th);
     const f = ic && sel.kind === 'pvo' ? null : forecast(th); // перехватчик уже летит: время даёт он сам
     const hit = ic ? engine._estimateTimeToIntercept(ic) : f.hit;
-    put(liveName, tr(th.label));
-    livePager.hidden = list.length < 2;
-    put(liveNum, `${i + 1}/${list.length}`);
-    let rows;
-    let note = '';
+    let values;
+    let note;
     if (sel.kind === 'pvo') {
       const from = ic ? ic.pos : system(sel.id).launcherPos;
-      rows = [['До пуска', ic ? t('Пущен') : f.launch === null ? t('Не будет') : time(f.launch)], ['До перехвата', time(hit)], ['До цели', range(from, pos)]];
-      note = th.impactArea ? `${t('Летит на')}: ${tr(th.impactArea)}` : '';
+      values = [ic ? t('Пущен') : f.launch === null ? t('Не будет') : time(f.launch), time(hit), range(from, pos)];
+      note = `${t('Летит на')}: ${th.impactArea ? tr(th.impactArea) : '—'}`;
     } else {
       const by = ic ? ic.system : f.hit !== null ? th.assignedSystem : null;
       v.set(th.target.x, th.target.y || 0, th.target.z);
-      rows = [['До падения', time(f.impact)], ['До цели', range(pos, v)], ['До перехвата', time(hit)]];
-      note = by ? `${t('Сбивает')}: ${tr(by.name)}` : t('Перехват не назначен');
+      values = [time(f.impact), time(hit), range(pos, v)];
+      note = `${t('Сбивает')}: ${by ? tr(by.name) : t('никто')}`;
     }
-    rows.forEach(([k, val], n) => { put(cell[n].k, t(k)); put(cell[n].val, val); });
-    put(liveNote, note);
-    liveNote.hidden = !note;
+    fill(tr(th.label), list.length > 1 ? `${i + 1}/${list.length}` : '', values, note);
     livePrev.setAttribute('aria-label', t('Предыдущая цель'));
     liveNext.setAttribute('aria-label', t('Следующая цель'));
   }

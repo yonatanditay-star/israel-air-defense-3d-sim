@@ -2390,6 +2390,266 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       return tex;
     }
 
+    // Кэшированный набор PBR-материалов и маркировок пусковой установки «Железный купол» (MFU v6)
+    _getIronDomeV6Assets() {
+      if (this._ironDomeV6Assets) return this._ironDomeV6Assets;
+      const makeSandTex = (hexStr, seed0) => {
+        const S = 256;
+        const c = document.createElement('canvas'); c.width = S; c.height = S;
+        const b = document.createElement('canvas'); b.width = S; b.height = S;
+        const cx = c.getContext('2d'), bx = b.getContext('2d');
+        const col = new THREE.Color(hexStr);
+        const r0 = Math.round(col.r * 255), g0 = Math.round(col.g * 255), b0 = Math.round(col.b * 255);
+        const img = cx.createImageData(S, S), bImg = bx.createImageData(S, S);
+        let s = seed0;
+        const rn = () => { s = (s * 1664525 + 1013904223) >>> 0; return s / 4294967296; };
+        for (let i = 0; i < S * S; i++) {
+          const idx = i * 4, n = (rn() - 0.5) * 12;
+          img.data[idx] = Math.max(0, Math.min(255, Math.round(r0 + n)));
+          img.data[idx + 1] = Math.max(0, Math.min(255, Math.round(g0 + n)));
+          img.data[idx + 2] = Math.max(0, Math.min(255, Math.round(b0 + n)));
+          img.data[idx + 3] = 255;
+          const bv = Math.max(0, Math.min(255, Math.round(128 + n * 2.5)));
+          bImg.data[idx] = bImg.data[idx + 1] = bImg.data[idx + 2] = bv; bImg.data[idx + 3] = 255;
+        }
+        cx.putImageData(img, 0, 0); bx.putImageData(bImg, 0, 0);
+        for (let i = 0; i < 24; i++) {
+          const rx = rn() * S, ry = rn() * S * 0.5, lh = 25 + rn() * 90;
+          const lg = cx.createLinearGradient(rx, ry, rx, ry + lh);
+          lg.addColorStop(0, 'rgba(55,48,34,0.11)'); lg.addColorStop(1, 'rgba(55,48,34,0)');
+          cx.fillStyle = lg; cx.fillRect(rx, ry, 1 + rn() * 3, lh);
+        }
+        const map = new THREE.CanvasTexture(c); map.encoding = THREE.sRGBEncoding; map.wrapS = map.wrapT = THREE.RepeatWrapping;
+        const bumpMap = new THREE.CanvasTexture(b); bumpMap.wrapS = bumpMap.wrapT = THREE.RepeatWrapping;
+        return { map, bumpMap };
+      };
+      const makeCanisterSideTex = () => {
+        const c = document.createElement('canvas'); c.width = 256; c.height = 1024;
+        const cx = c.getContext('2d');
+        cx.fillStyle = '#a89972'; cx.fillRect(0, 0, 256, 1024);
+        let s = 3319; const rn = () => { s = (s * 1664525 + 1013904223) >>> 0; return s / 4294967296; };
+        for (let i = 0; i < 4000; i++) {
+          cx.fillStyle = rn() > 0.5 ? 'rgba(210,196,162,0.12)' : 'rgba(58,50,34,0.13)';
+          cx.fillRect(rn() * 256, rn() * 1024, 2, 2);
+        }
+        cx.strokeStyle = 'rgba(42,38,28,0.38)'; cx.lineWidth = 4; cx.strokeRect(4, 4, 248, 1016);
+        cx.fillStyle = '#2d4e2e'; cx.fillRect(156, 62, 52, 92);
+        cx.fillStyle = '#1d201c'; cx.fillRect(88, 95, 14, 62);
+        cx.beginPath(); cx.moveTo(95, 60); cx.lineTo(118, 98); cx.lineTo(72, 98); cx.closePath(); cx.fill();
+        cx.save(); cx.translate(128, 270); cx.rotate(-Math.PI / 2);
+        cx.fillStyle = '#242926'; cx.font = 'bold 34px sans-serif'; cx.textAlign = 'center'; cx.textBaseline = 'middle';
+        cx.fillText('RAFAEL', 0, 0); cx.restore();
+        cx.fillStyle = '#25557d'; cx.fillRect(0, 342, 256, 30); cx.fillRect(0, 845, 256, 26);
+        cx.fillStyle = 'rgba(28,25,18,0.45)'; cx.fillRect(0, 372, 256, 10); cx.fillRect(0, 680, 256, 12);
+        cx.save(); cx.translate(110, 520); cx.rotate(-Math.PI / 2);
+        cx.fillStyle = '#262824'; cx.font = 'bold 17px monospace'; cx.textAlign = 'center';
+        cx.fillText('CLUSTER  TAMIR-20', 0, -14); cx.font = '14px monospace'; cx.fillText('MAX WEIGHT 970 KG', 0, 10); cx.restore();
+        cx.fillStyle = '#1a1b19'; cx.fillRect(96, 755, 64, 96);
+        cx.save(); cx.translate(128, 803); cx.rotate(-Math.PI / 2);
+        cx.fillStyle = '#e6c229'; cx.font = 'bold 28px monospace'; cx.textAlign = 'center'; cx.textBaseline = 'middle';
+        cx.fillText('1.1E', 0, 0); cx.restore();
+        cx.save(); cx.translate(128, 922); cx.rotate(Math.PI / 4);
+        cx.fillStyle = '#d9691e'; cx.fillRect(-30, -30, 60, 60);
+        cx.strokeStyle = '#1b1b1b'; cx.lineWidth = 3; cx.strokeRect(-26, -26, 52, 52); cx.restore();
+        const tex = new THREE.CanvasTexture(c); tex.encoding = THREE.sRGBEncoding; return tex;
+      };
+      const makeCabinetLouverTex = () => {
+        const c = document.createElement('canvas'); c.width = 256; c.height = 512;
+        const cx = c.getContext('2d');
+        cx.fillStyle = '#a49570'; cx.fillRect(0, 0, 256, 512);
+        cx.strokeStyle = '#5e553e'; cx.lineWidth = 4; cx.strokeRect(8, 8, 240, 496);
+        for (let y = 76; y < 310; y += 14) {
+          cx.fillStyle = '#3a3426'; cx.fillRect(46, y, 70, 5); cx.fillRect(140, y, 70, 5);
+          cx.fillStyle = '#bfb08a'; cx.fillRect(46, y + 5, 70, 3); cx.fillRect(140, y + 5, 70, 3);
+        }
+        cx.fillStyle = '#6c644f'; cx.fillRect(72, 355, 112, 92);
+        cx.strokeStyle = '#2a261e'; cx.lineWidth = 5; cx.strokeRect(72, 355, 112, 92);
+        const tex = new THREE.CanvasTexture(c); tex.encoding = THREE.sRGBEncoding; return tex;
+      };
+      const makeTagTex = () => {
+        const c = document.createElement('canvas'); c.width = 128; c.height = 64;
+        const cx = c.getContext('2d');
+        cx.fillStyle = '#ecebe6'; cx.fillRect(0, 0, 128, 64);
+        cx.fillStyle = '#b91c1c'; cx.font = 'bold 42px monospace'; cx.textAlign = 'center'; cx.textBaseline = 'middle';
+        cx.fillText('379', 64, 34);
+        const tex = new THREE.CanvasTexture(c); tex.encoding = THREE.sRGBEncoding; return tex;
+      };
+      const makeScorchedCapTex = () => {
+        const c = document.createElement('canvas'); c.width = 128; c.height = 128;
+        const cx = c.getContext('2d');
+        cx.fillStyle = '#1b1d1e'; cx.fillRect(0, 0, 128, 128);
+        cx.strokeStyle = '#404446'; cx.lineWidth = 5; cx.strokeRect(5, 5, 118, 118);
+        cx.strokeStyle = '#2f3336'; cx.lineWidth = 3;
+        cx.beginPath(); cx.moveTo(10, 10); cx.lineTo(118, 118); cx.moveTo(118, 10); cx.lineTo(10, 118); cx.stroke();
+        const tex = new THREE.CanvasTexture(c); tex.encoding = THREE.sRGBEncoding; return tex;
+      };
+      const pSand = makeSandTex('#a79873', 11923);
+      const pDarkSand = makeSandTex('#8d7f5e', 44121);
+      const mk = (o) => new THREE.MeshStandardMaterial(Object.assign({ transparent: true, opacity: 1 }, o));
+      this._ironDomeV6Assets = {
+        sandM: mk({ map: pSand.map, bumpMap: pSand.bumpMap, bumpScale: 0.012, roughness: 0.80, metalness: 0.16 }),
+        darkSandM: mk({ map: pDarkSand.map, bumpMap: pDarkSand.bumpMap, bumpScale: 0.014, roughness: 0.84, metalness: 0.22 }),
+        canSideM: mk({ map: makeCanisterSideTex(), roughness: 0.76, metalness: 0.15 }),
+        cabLouverM: mk({ map: makeCabinetLouverTex(), roughness: 0.78, metalness: 0.18 }),
+        capM: mk({ map: makeScorchedCapTex(), roughness: 0.88, metalness: 0.12 }),
+        tagM: mk({ map: makeTagTex(), roughness: 0.55, metalness: 0.10 }),
+        whiteRadM: mk({ color: 0xeaece8, roughness: 0.36, metalness: 0.12 }),
+        steelM: mk({ color: 0x262a2e, roughness: 0.54, metalness: 0.55 }),
+        chromeM: mk({ color: 0xe2eaf0, roughness: 0.16, metalness: 0.45 }),
+        mastAluM: mk({ color: 0xc8d0d6, roughness: 0.30, metalness: 0.50 }),
+        rubberM: mk({ color: 0x1a1c1d, roughness: 0.92, metalness: 0.05 }),
+        bellowsM: mk({ color: 0x6f6853, roughness: 0.88, metalness: 0.08 }),
+        redM: mk({ color: 0xb91c1c, emissive: 0x350404, roughness: 0.32, metalness: 0.18 }),
+        amberM: mk({ color: 0xd97706, emissive: 0x3a1c00, roughness: 0.28, metalness: 0.15 })
+      };
+      return this._ironDomeV6Assets;
+    }
+
+    // Кэшированный набор PBR-материалов и маркировок пусковой установки «Праща Давида» (TEL v6)
+    _getDavidsSlingV6Assets() {
+      if (this._davidsSlingV6Assets) return this._davidsSlingV6Assets;
+      const makeDesertTanTex = (hexStr, seed0) => {
+        const S = 256;
+        const c = document.createElement('canvas'); c.width = S; c.height = S;
+        const b = document.createElement('canvas'); b.width = S; b.height = S;
+        const cx = c.getContext('2d'), bx = b.getContext('2d');
+        const col = new THREE.Color(hexStr);
+        const r0 = Math.round(col.r * 255), g0 = Math.round(col.g * 255), b0 = Math.round(col.b * 255);
+        const img = cx.createImageData(S, S), bImg = bx.createImageData(S, S);
+        let s = seed0;
+        const rn = () => { s = (s * 1664525 + 1013904223) >>> 0; return s / 4294967296; };
+        for (let i = 0; i < S * S; i++) {
+          const idx = i * 4, n = (rn() - 0.5) * 11;
+          img.data[idx] = Math.max(0, Math.min(255, Math.round(r0 + n)));
+          img.data[idx + 1] = Math.max(0, Math.min(255, Math.round(g0 + n)));
+          img.data[idx + 2] = Math.max(0, Math.min(255, Math.round(b0 + n)));
+          img.data[idx + 3] = 255;
+          const bv = Math.max(0, Math.min(255, Math.round(128 + n * 2.5)));
+          bImg.data[idx] = bImg.data[idx + 1] = bImg.data[idx + 2] = bv; bImg.data[idx + 3] = 255;
+        }
+        cx.putImageData(img, 0, 0); bx.putImageData(bImg, 0, 0);
+        for (let i = 0; i < 24; i++) {
+          const rx = rn() * S, ry = rn() * S * 0.5, lh = 25 + rn() * 90;
+          const lg = cx.createLinearGradient(rx, ry, rx, ry + lh);
+          lg.addColorStop(0, 'rgba(62,48,32,0.11)'); lg.addColorStop(1, 'rgba(62,48,32,0)');
+          cx.fillStyle = lg; cx.fillRect(rx, ry, 1 + rn() * 3, lh);
+        }
+        const map = new THREE.CanvasTexture(c); map.encoding = THREE.sRGBEncoding; map.wrapS = map.wrapT = THREE.RepeatWrapping;
+        const bumpMap = new THREE.CanvasTexture(b); bumpMap.wrapS = bumpMap.wrapT = THREE.RepeatWrapping;
+        return { map, bumpMap };
+      };
+      const makeStunnerCanisterTex = (withStencils) => {
+        const c = document.createElement('canvas'); c.width = 256; c.height = 1024;
+        const cx = c.getContext('2d');
+        cx.fillStyle = '#bca784'; cx.fillRect(0, 0, 256, 1024);
+        let s = 5517; const rn = () => { s = (s * 1664525 + 1013904223) >>> 0; return s / 4294967296; };
+        for (let i = 0; i < 3600; i++) {
+          cx.fillStyle = rn() > 0.5 ? 'rgba(232,216,188,0.12)' : 'rgba(68,54,36,0.11)';
+          cx.fillRect(rn() * 256, rn() * 1024, 2, 2);
+        }
+        cx.fillStyle = 'rgba(38,30,20,0.24)'; cx.fillRect(0, 0, 14, 1024); cx.fillRect(242, 0, 14, 1024);
+        cx.strokeStyle = 'rgba(42,34,22,0.35)'; cx.lineWidth = 2; cx.strokeRect(16, 4, 224, 1016);
+        cx.fillStyle = '#25557d'; cx.fillRect(0, 42, 256, 36); cx.fillRect(0, 882, 256, 36);
+        if (withStencils) {
+          cx.fillStyle = '#1b1d1b'; cx.fillRect(72, 118, 112, 42);
+          cx.fillStyle = '#e5be28'; cx.font = 'bold 28px monospace'; cx.textAlign = 'center'; cx.textBaseline = 'middle';
+          cx.fillText('1.1E', 128, 140);
+          cx.save(); cx.translate(128, 250); cx.scale(1.0, 0.34); cx.rotate(Math.PI / 4);
+          cx.fillStyle = '#d9691e'; cx.fillRect(-34, -34, 68, 68);
+          cx.strokeStyle = '#1b1b1b'; cx.lineWidth = 4; cx.strokeRect(-28, -28, 56, 56); cx.restore();
+          cx.fillStyle = '#242622'; cx.fillRect(52, 428, 152, 4); cx.fillRect(52, 565, 152, 4);
+          cx.save(); cx.translate(128, 495); cx.scale(1.0, 0.36);
+          cx.font = 'bold 34px monospace'; cx.textAlign = 'center'; cx.fillText('STUNNER', 0, -12);
+          cx.font = 'bold 22px monospace'; cx.fillText('RAFAEL · DSWS', 0, 22); cx.restore();
+          cx.fillRect(52, 725, 152, 4); cx.fillRect(52, 832, 152, 4);
+        }
+        const tex = new THREE.CanvasTexture(c); tex.encoding = THREE.sRGBEncoding; return tex;
+      };
+      const makeReflectiveTapeTex = (repX) => {
+        const c = document.createElement('canvas'); c.width = 256; c.height = 16;
+        const cx = c.getContext('2d');
+        for (let i = 0; i < 8; i++) { cx.fillStyle = i % 2 === 0 ? '#c81e1e' : '#f1f5f9'; cx.fillRect(i * 32, 0, 32, 16); }
+        const tex = new THREE.CanvasTexture(c); tex.encoding = THREE.sRGBEncoding;
+        tex.wrapS = tex.wrapT = THREE.RepeatWrapping; tex.repeat.set(repX, 1); return tex;
+      };
+      const makeGenShelterTex = () => {
+        const c = document.createElement('canvas'); c.width = 512; c.height = 384;
+        const cx = c.getContext('2d');
+        cx.fillStyle = '#b9a37e'; cx.fillRect(0, 0, 512, 384);
+        cx.strokeStyle = '#5a4d38'; cx.lineWidth = 5; cx.strokeRect(8, 8, 496, 368);
+        cx.strokeStyle = '#473d2c'; cx.lineWidth = 4;
+        cx.strokeRect(68, 114, 170, 222); cx.strokeRect(256, 114, 170, 222);
+        cx.fillStyle = '#1b1d1e'; cx.fillRect(202, 212, 22, 36); cx.fillRect(390, 212, 22, 36);
+        cx.fillStyle = '#4a402f';
+        for (const hy of [145, 295]) { cx.fillRect(62, hy, 10, 16); cx.fillRect(422, hy, 10, 16); }
+        cx.fillStyle = '#191b1c'; cx.fillRect(268, 22, 212, 76);
+        cx.strokeStyle = '#4d483c'; cx.lineWidth = 2;
+        for (let y = 30; y < 96; y += 7) { cx.beginPath(); cx.moveTo(270, y); cx.lineTo(478, y); cx.stroke(); }
+        for (let x = 288; x < 478; x += 22) { cx.beginPath(); cx.moveTo(x, 24); cx.lineTo(x, 96); cx.stroke(); }
+        cx.fillStyle = '#eab308'; cx.beginPath(); cx.moveTo(290, 220); cx.lineTo(304, 244); cx.lineTo(276, 244); cx.closePath(); cx.fill();
+        cx.fillStyle = '#222420'; cx.font = 'bold 14px monospace'; cx.textAlign = 'center';
+        cx.fillText('MAX WEIGHT 2847 KG', 340, 290);
+        const tex = new THREE.CanvasTexture(c); tex.encoding = THREE.sRGBEncoding; return tex;
+      };
+      const makeRimFaceTex = () => {
+        const S = 256, c = document.createElement('canvas'); c.width = S; c.height = S;
+        const cx = c.getContext('2d');
+        const rg = cx.createRadialGradient(128, 128, 24, 128, 128, 124);
+        rg.addColorStop(0.0, '#8f7b5c'); rg.addColorStop(0.55, '#b69f7b'); rg.addColorStop(0.88, '#917d5d'); rg.addColorStop(1.0, '#4a3f2d');
+        cx.fillStyle = rg; cx.fillRect(0, 0, S, S);
+        cx.fillStyle = '#181512';
+        for (const ang of [0.4, Math.PI + 0.4]) {
+          cx.save(); cx.translate(128, 128); cx.rotate(ang);
+          cx.beginPath(); cx.ellipse(0, -82, 34, 18, 0, 0, Math.PI * 2); cx.fill(); cx.restore();
+        }
+        for (let i = 0; i < 10; i++) {
+          const a = (i / 10) * Math.PI * 2;
+          cx.fillStyle = '#2b241b'; cx.beginPath(); cx.arc(128 + Math.cos(a) * 52, 128 + Math.sin(a) * 52, 6, 0, Math.PI * 2); cx.fill();
+        }
+        cx.fillStyle = '#6c583f'; cx.beginPath(); cx.arc(128, 128, 30, 0, Math.PI * 2); cx.fill();
+        cx.strokeStyle = '#2b241b'; cx.lineWidth = 4; cx.stroke();
+        const tex = new THREE.CanvasTexture(c); tex.encoding = THREE.sRGBEncoding; return tex;
+      };
+      const makePlateTex = (bg, fg, border, txt, font) => {
+        const c = document.createElement('canvas'); c.width = 256; c.height = 64;
+        const cx = c.getContext('2d');
+        cx.fillStyle = bg; cx.fillRect(0, 0, 256, 64);
+        if (border) { cx.strokeStyle = border; cx.lineWidth = 4; cx.strokeRect(4, 4, 248, 56); }
+        cx.fillStyle = fg; cx.font = font; cx.textAlign = 'center'; cx.textBaseline = 'middle';
+        cx.fillText(txt, 128, 34);
+        const tex = new THREE.CanvasTexture(c); tex.encoding = THREE.sRGBEncoding; return tex;
+      };
+      const pTan = makeDesertTanTex('#bca681', 71821);
+      const pDarkTan = makeDesertTanTex('#988462', 33217);
+      const mk = (o) => new THREE.MeshStandardMaterial(Object.assign({ transparent: true, opacity: 1 }, o));
+      this._davidsSlingV6Assets = {
+        tanM: mk({ map: pTan.map, bumpMap: pTan.bumpMap, bumpScale: 0.011, roughness: 0.80, metalness: 0.14 }),
+        darkTanM: mk({ map: pDarkTan.map, bumpMap: pDarkTan.bumpMap, bumpScale: 0.013, roughness: 0.84, metalness: 0.18 }),
+        canM: mk({ map: makeStunnerCanisterTex(true), roughness: 0.74, metalness: 0.15 }),
+        canPlainBlueM: mk({ map: makeStunnerCanisterTex(false), roughness: 0.74, metalness: 0.15 }),
+        genSideM: mk({ map: makeGenShelterTex(), roughness: 0.78, metalness: 0.16 }),
+        rimFaceM: mk({ map: makeRimFaceTex(), roughness: 0.72, metalness: 0.25 }),
+        plateM: mk({ map: makePlateTex('#e8e8e4', '#1e293b', null, '74-309', 'bold 32px monospace'), roughness: 0.5, metalness: 0.1 }),
+        idfPlateM: mk({ map: makePlateTex('#141618', '#f1f5f9', '#cbd5e1', '292921-1', 'bold 34px monospace'), roughness: 0.5, metalness: 0.1 }),
+        tapeLongM: mk({ map: makeReflectiveTapeTex(3), roughness: 0.42, metalness: 0.12 }),
+        tapeShortM: mk({ map: makeReflectiveTapeTex(1), roughness: 0.42, metalness: 0.12 }),
+        steelM: mk({ color: 0x25282c, roughness: 0.52, metalness: 0.55 }),
+        blastSteelM: mk({ color: 0x5c6064, roughness: 0.55, metalness: 0.55 }),
+        blastDarkM: mk({ color: 0x1e2022, roughness: 0.80, metalness: 0.42 }),
+        chromeM: mk({ color: 0xe6eef4, roughness: 0.14, metalness: 0.42 }),
+        bootM: mk({ color: 0x161819, roughness: 0.90, metalness: 0.06 }),
+        burgundyBootM: mk({ color: 0x481418, roughness: 0.90, metalness: 0.05 }),
+        tireM: mk({ color: 0x131414, roughness: 0.96, metalness: 0.02 }),
+        redM: mk({ color: 0xb91c1c, emissive: 0x350404, roughness: 0.34, metalness: 0.16 }),
+        hoseRedM: mk({ color: 0x7f1d1d, roughness: 0.75, metalness: 0.10 }),
+        yellowM: mk({ color: 0xd9a01b, roughness: 0.45, metalness: 0.15 }),
+        capM: mk({ color: 0x9c8c72, roughness: 0.82, metalness: 0.14 }),
+        aluClampM: mk({ color: 0xbcb5a4, roughness: 0.44, metalness: 0.45 }),
+        whiteBoxM: mk({ color: 0xeaece8, roughness: 0.4, metalness: 0.1 })
+      };
+      return this._davidsSlingV6Assets;
+    }
+
     // Кэшированный набор PBR-материалов и маркировок единой пусковой установки Arrow-2 / Arrow-3 v5
     _getArrowLauncherAssets() {
       if (this._arrowLauncherAssets) return this._arrowLauncherAssets;
@@ -8198,281 +8458,468 @@ ${LOG_V}${air}${traj}
 
         sys.launcherPos.set(wx, 2.72 * scale, wz + 1.4 * scale);
       } else if (sid === 'iron-dome') {
-          // Прецизионная 3D-модель пусковой установки «Железный купол» (MFCR) по фото-референсу
-          const idfTan = new THREE.MeshStandardMaterial({ color: 0xffffff, map: this._makeMilitarySurfaceTexture(0xa89d7a, 'armor'), roughness: 0.62, metalness: 0.22, transparent: true, opacity: 1 });
-          const idfDarkTan = new THREE.MeshStandardMaterial({ color: 0xffffff, map: this._makeMilitarySurfaceTexture(0x7c7356, 'armor'), roughness: 0.66, metalness: 0.24, transparent: true, opacity: 1 });
-          const chromeMat = new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.24, metalness: 0.84, transparent: true, opacity: 1 });
-          const redBeaconMat = new THREE.MeshBasicMaterial({ color: 0xef4444, transparent: true, opacity: 1 });
-          const amberBeaconMat = new THREE.MeshBasicMaterial({ color: 0xf59e0b, transparent: true, opacity: 1 });
+          // Прецизионная 3D-модель пусковой установки «Железный купол» (MFU · 20× Тамир, v6)
+          const A = this._getIronDomeV6Assets();
+          const V3 = (x, y, z) => new THREE.Vector3(x, y, z);
+          const UP = V3(0, 1, 0);
+          const makeBatch = () => {
+            const map = new Map();
+            const put = (geo, mat, pos, dir) => {
+              const g = geo.index ? geo.toNonIndexed() : geo;
+              if (dir) g.applyMatrix4(new THREE.Matrix4().makeRotationFromQuaternion(new THREE.Quaternion().setFromUnitVectors(UP, dir)));
+              if (pos) g.translate(pos.x, pos.y, pos.z);
+              if (!map.has(mat)) map.set(mat, []);
+              map.get(mat).push(g);
+            };
+            const box = (w, h, d, x, y, z, mat, rx = 0, ry = 0, rz = 0) => {
+              const g = new THREE.BoxGeometry(w, h, d);
+              if (rx) g.rotateX(rx); if (ry) g.rotateY(ry); if (rz) g.rotateZ(rz);
+              put(g, mat, V3(x, y, z));
+            };
+            const cyl = (rt, rb, h, x, y, z, mat, seg = 12, rx = 0, rz = 0) => {
+              const g = new THREE.CylinderGeometry(rt, rb, h, seg);
+              if (rx) g.rotateX(rx); if (rz) g.rotateZ(rz);
+              put(g, mat, V3(x, y, z));
+            };
+            const rod = (a, b, r, mat, seg = 10) =>
+              put(new THREE.CylinderGeometry(r, r, a.distanceTo(b), seg), mat, a.clone().add(b).multiplyScalar(0.5), b.clone().sub(a).normalize());
+            const flush = (parent) => {
+              for (const [mat, list] of map) {
+                const geo = new THREE.BufferGeometry();
+                for (const name of ['position', 'normal', 'uv']) {
+                  const size = name === 'uv' ? 2 : 3;
+                  const total = list.reduce((n, g) => n + g.attributes[name].count, 0);
+                  const arr = new Float32Array(total * size);
+                  let o = 0;
+                  for (const g of list) { arr.set(g.attributes[name].array, o); o += g.attributes[name].array.length; }
+                  geo.setAttribute(name, new THREE.BufferAttribute(arr, size));
+                }
+                for (const g of list) g.dispose();
+                parent.add(new THREE.Mesh(geo, mat));
+              }
+            };
+            return { put, box, cyl, rod, flush };
+          };
 
-          // 1. Открытая рамная станина из продольных и поперечных балок + 4 винтовые опоры
-          [-1.05, 1.05].forEach((bx) => {
-            const beam = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.24, 4.9), idfTan);
-            beam.position.set(bx, 0.34, 0);
-            unit.add(beam);
-          });
-          [-2.3, -1.1, 0.2, 1.5, 2.35].forEach((bz) => {
-            const cross = new THREE.Mesh(new THREE.BoxGeometry(2.25, 0.2, 0.16), idfDarkTan);
-            cross.position.set(0, 0.32, bz);
-            unit.add(cross);
-          });
-          // 4 выносных домкрата с круглыми опорными пятами
-          [
-            [-1.12, -2.15],
-            [1.12, -2.15],
-            [-1.12, 1.85],
-            [1.12, 1.85]
-          ].forEach(([jx, jz]) => {
-            const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, 0.45, 8), chromeMat);
-            leg.position.set(jx, 0.22, jz);
-            unit.add(leg);
-            const foot = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.2, 0.06, 10), darkMat);
-            foot.position.set(jx, 0.03, jz);
-            unit.add(foot);
-          });
+          const B = makeBatch();
+          const DECK_Y = 0.56;
+          // 1. Рама основания с X-укосинами, откидными подножками, гидрораспределителем и 4 опорами
+          for (const sx of [-1.06, 1.06]) {
+            B.box(0.11, 0.22, 5.45, sx, DECK_Y, 0.0, A.sandM);
+            B.box(0.16, 0.032, 5.48, sx, DECK_Y + 0.11, 0.0, A.darkSandM);
+            B.box(0.16, 0.032, 5.48, sx, DECK_Y - 0.11, 0.0, A.darkSandM);
+            B.box(0.042, 0.042, 3.60, sx, DECK_Y + 0.42, 0.45, A.sandM);
+            for (const tz of [-1.25, -0.35, 0.55, 1.45, 2.20]) B.box(0.042, 0.36, 0.042, sx, DECK_Y + 0.24, tz, A.sandM);
+            for (const [z0, z1] of [[-1.25, -0.35], [-0.35, 0.55], [0.55, 1.45], [1.45, 2.20]]) {
+              B.rod(V3(sx, DECK_Y + 0.08, z0), V3(sx, DECK_Y + 0.42, z1), 0.017, A.sandM, 6);
+              B.rod(V3(sx, DECK_Y + 0.08, z1), V3(sx, DECK_Y + 0.42, z0), 0.017, A.darkSandM, 6);
+            }
+          }
+          for (const cz of [-2.65, -1.75, -0.85, 0.05, 0.95, 1.85, 2.65]) B.box(2.22, 0.18, 0.10, 0, DECK_Y, cz, A.darkSandM);
+          B.box(2.02, 0.05, 4.95, 0, DECK_Y + 0.09, -0.05, A.darkSandM);
+          for (const sx of [-1.14, 1.14]) B.box(0.035, 0.30, 0.52, sx, DECK_Y + 0.22, 1.02, A.darkSandM);
+          B.box(0.02, 0.14, 0.26, 1.15, DECK_Y - 0.02, -2.52, A.tagM);
+          B.box(0.02, 0.14, 0.26, -1.15, DECK_Y - 0.02, -2.52, A.tagM);
+          B.cyl(0.072, 0.072, 0.44, 0.86, DECK_Y + 0.52, -1.08, A.redM, 10, 1.25, 0);
+          B.cyl(0.078, 0.078, 0.028, 0.86, DECK_Y + 0.52, -1.08, A.steelM, 10, 1.25, 0);
+          B.box(0.42, 0.26, 0.34, 0.0, DECK_Y + 0.24, -0.95, A.steelM);
+          for (const hx of [-0.14, 0.0, 0.14]) {
+            const hc = new THREE.CatmullRomCurve3([V3(hx, DECK_Y + 0.35, -0.95), V3(hx * 2.2, DECK_Y + 0.22, -1.45), V3(hx * 2.5, DECK_Y + 0.48, -1.88)]);
+            B.put(new THREE.TubeGeometry(hc, 12, 0.015, 5, false), A.rubberM);
+          }
+          for (const [lx, lz, isFront] of [[-1.16, 2.52, true], [1.16, 2.52, true], [-1.16, -1.68, false], [1.16, -1.68, false]]) {
+            const legH = isFront ? 1.52 : 0.94;
+            B.cyl(0.095, 0.095, legH, lx, 0.42 + legH * 0.5, lz, A.sandM, 12);
+            for (let r = 0; r < 8; r++) B.cyl(0.112, 0.102, 0.042, lx, 0.08 + r * 0.048, lz, A.bellowsM, 10);
+            B.box(0.44, 0.04, 0.44, lx, 0.02, lz, A.steelM);
+            B.box(0.24, 0.16, 0.18, lx - Math.sign(lx) * 0.12, DECK_Y + 0.04, lz, A.darkSandM);
+            if (isFront) {
+              B.rod(V3(lx, DECK_Y + 0.65, lz), V3(lx * 0.92, DECK_Y + 0.12, lz - 0.58), 0.030, A.sandM, 8);
+              B.rod(V3(lx, DECK_Y + 0.12, lz), V3(lx * 0.92, DECK_Y + 0.42, lz - 0.58), 0.022, A.darkSandM, 6);
+            }
+          }
+          B.box(2.38, 0.07, 0.07, 0, DECK_Y + 0.62, 2.52, A.sandM);
+          B.rod(V3(-1.05, DECK_Y + 0.08, 2.52), V3(0, DECK_Y + 0.62, 2.52), 0.024, A.sandM, 6);
+          B.rod(V3(1.05, DECK_Y + 0.08, 2.52), V3(0, DECK_Y + 0.62, 2.52), 0.024, A.sandM, 6);
 
-          // Задняя выносная ферменная опора-упор (справа на фото)
-          [-0.75, 0.75].forEach((rx) => {
-            const rearArm = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.14, 1.25), idfTan);
-            rearArm.position.set(rx, 0.65, 2.75);
-            rearArm.rotation.x = -0.35;
-            unit.add(rearArm);
-            const rearJack = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.95, 0.16), idfDarkTan);
-            rearJack.position.set(rx, 0.48, 3.25);
-            unit.add(rearJack);
-          });
+          // 2. Телескопическая мачта связи, спиральный кабель и белая ромбовидная антенна
+          const MAST_X = 1.16, MAST_Z = 2.48;
+          for (const [r, h, y] of [[0.056, 1.35, 2.25], [0.048, 1.35, 3.55], [0.040, 1.35, 4.80], [0.032, 1.35, 6.00], [0.025, 1.05, 7.05]]) {
+            B.cyl(r, r, h, MAST_X, y, MAST_Z, A.mastAluM, 10);
+            B.cyl(r * 1.32, r * 1.32, 0.06, MAST_X, y + h * 0.5, MAST_Z, A.steelM, 10);
+          }
+          B.box(0.042, 0.042, 0.44, MAST_X, 7.56, MAST_Z + 0.05, A.mastAluM);
+          B.box(0.56, 0.56, 0.044, MAST_X, 7.62, MAST_Z + 0.24, A.whiteRadM, -0.18, 0, Math.PI / 4);
+          B.cyl(0.028, 0.020, 0.22, MAST_X, 7.62, MAST_Z + 0.36, A.steelM, 8, Math.PI / 2);
+          B.cyl(0.018, 0.018, 0.34, MAST_X, 7.76, MAST_Z - 0.16, A.steelM, 6);
+          const coilPts = [];
+          for (let i = 0; i <= 72; i++) {
+            const u = i / 72, ang = u * Math.PI * 2 * 12, rad = 0.092 + 0.022 * Math.sin(u * Math.PI);
+            coilPts.push(V3(MAST_X + Math.cos(ang) * rad, 1.65 + u * 5.85, MAST_Z + Math.sin(ang) * rad));
+          }
+          B.put(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(coilPts), 84, 0.011, 5, false), A.rubberM);
 
-          // 2. Передняя башня электроники, генератора и шкафов управления (слева на фото)
-          const mainCab = new THREE.Mesh(new THREE.BoxGeometry(1.45, 1.95, 1.05), idfTan);
-          mainCab.position.set(0, 1.42, -1.65);
-          unit.add(mainCab);
-          // Верхний блок охлаждения с жалюзи
-          const topVent = new THREE.Mesh(new THREE.BoxGeometry(1.15, 0.48, 0.85), idfDarkTan);
-          topVent.position.set(0, 2.55, -1.72);
-          unit.add(topVent);
-          // Боковые и передние ящики управления
-          const lowBox = new THREE.Mesh(new THREE.BoxGeometry(1.75, 0.78, 0.68), idfTan);
-          lowBox.position.set(0, 0.84, -2.22);
-          unit.add(lowBox);
-          const midShield = new THREE.Mesh(new THREE.BoxGeometry(1.6, 0.95, 0.78), idfTan);
-          midShield.position.set(0, 0.92, -0.78);
-          unit.add(midShield);
-          // Чёрный технический отсек гидравлики/кабелей между башней и кассетой
-          const techBay = new THREE.Mesh(new THREE.BoxGeometry(1.25, 0.85, 0.55), darkMat);
-          techBay.position.set(0, 0.88, -0.2);
-          unit.add(techBay);
+          // 3. Задний шкаф электроники с жалюзи, две белые штыревые антенны, генератор и маячки
+          const cabinet = new THREE.Mesh(new THREE.BoxGeometry(1.18, 2.02, 0.92), [A.cabLouverM, A.cabLouverM, A.sandM, A.darkSandM, A.sandM, A.cabLouverM]);
+          cabinet.position.set(0.18, DECK_Y + 1.12, -2.14);
+          unit.add(cabinet);
+          B.box(0.34, 0.62, 0.42, 0.92, DECK_Y + 0.44, -2.38, A.sandM);
+          B.box(0.02, 0.22, 0.28, 1.10, DECK_Y + 0.52, -2.38, A.whiteRadM);
+          for (const ax of [-0.12, 0.12]) B.cyl(0.008, 0.012, 1.35, ax, DECK_Y + 2.82, -2.12, A.whiteRadM, 6);
+          B.box(0.56, 0.88, 0.76, -0.72, DECK_Y + 0.56, -2.14, A.sandM);
+          B.box(0.06, 0.78, 0.84, -1.04, DECK_Y + 0.54, -1.42, A.sandM, 0, 0, -0.18);
+          B.box(0.50, 0.44, 0.68, -0.72, DECK_Y + 1.24, -2.14, A.darkSandM);
+          B.box(0.52, 0.34, 0.52, -0.72, DECK_Y + 1.24, -2.14, A.steelM);
+          B.cyl(0.032, 0.032, 0.42, -0.88, DECK_Y + 1.62, -2.32, A.steelM, 8);
+          for (const sx of [-1.14, 1.14]) {
+            B.box(0.03, 0.34, 0.03, sx, DECK_Y - 0.24, -0.95, A.darkSandM);
+            B.box(0.03, 0.34, 0.03, sx, DECK_Y - 0.24, -1.45, A.darkSandM);
+            B.box(0.16, 0.03, 0.54, sx, DECK_Y - 0.40, -1.20, A.steelM);
+          }
+          B.rod(V3(-0.48, DECK_Y + 0.12, -2.62), V3(-0.08, DECK_Y + 1.85, -2.62), 0.042, A.sandM, 8);
+          B.rod(V3(0.48, DECK_Y + 0.12, -2.62), V3(0.08, DECK_Y + 1.85, -2.62), 0.042, A.sandM, 8);
+          B.box(0.28, 0.09, 0.09, 0, DECK_Y + 1.86, -2.62, A.darkSandM);
+          B.box(0.045, 0.045, 0.72, 0.42, DECK_Y + 2.06, -1.85, A.sandM);
+          B.box(0.045, 0.24, 0.045, 0.42, DECK_Y + 2.18, -1.52, A.sandM);
+          B.box(0.40, 0.04, 0.10, 0.42, DECK_Y + 2.30, -1.52, A.darkSandM);
+          B.cyl(0.052, 0.064, 0.14, 0.56, DECK_Y + 2.40, -1.52, A.redM, 10);
+          B.cyl(0.052, 0.064, 0.14, 0.28, DECK_Y + 2.40, -1.52, A.amberM, 10);
 
-          // Стойка с красным и янтарным сигнальными маячками (точно как на фото!)
-          const beaconArm = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.1, 0.95), idfTan);
-          beaconArm.position.set(0, 2.38, -0.82);
-          unit.add(beaconArm);
-          const beaconPost = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.45, 0.1), idfTan);
-          beaconPost.position.set(0, 2.62, -0.45);
-          unit.add(beaconPost);
-          const beaconBar = new THREE.Mesh(new THREE.BoxGeometry(0.65, 0.08, 0.14), idfDarkTan);
-          beaconBar.position.set(0, 2.86, -0.45);
-          unit.add(beaconBar);
-          const redLight = new THREE.Mesh(new THREE.CylinderGeometry(0.075, 0.085, 0.16, 10), redBeaconMat);
-          redLight.position.set(-0.2, 2.98, -0.45);
-          const amberLight = new THREE.Mesh(new THREE.CylinderGeometry(0.075, 0.085, 0.16, 10), amberBeaconMat);
-          amberLight.position.set(0.12, 2.98, -0.45);
-          unit.add(redLight, amberLight);
+          // 4. V-образный газоотбойник, гидроцилиндры подъёма и жгуты кабелей
+          B.box(1.48, 0.52, 0.58, 0, DECK_Y + 0.56, 1.58, A.darkSandM, 0.34, 0, 0);
+          for (const sx of [-0.76, 0.76]) {
+            B.box(0.10, 0.80, 0.62, sx, DECK_Y + 0.50, 1.56, A.darkSandM);
+            B.rod(V3(sx, DECK_Y + 0.22, -0.48), V3(sx, DECK_Y + 0.86, 0.16), 0.058, A.darkSandM, 10);
+            B.rod(V3(sx, DECK_Y + 0.86, 0.16), V3(sx, DECK_Y + 1.98, 1.28), 0.032, A.chromeM, 10);
+            B.box(0.16, 0.18, 0.22, sx, DECK_Y + 0.20, -0.48, A.steelM);
+          }
+          for (const ux of [-0.45, -0.15, 0.15, 0.45]) {
+            const umb = new THREE.CatmullRomCurve3([V3(ux * 0.6, DECK_Y + 0.18, 0.92), V3(ux * 1.0, DECK_Y + 0.62, 1.52), V3(ux * 1.3, DECK_Y + 1.44, 1.24)]);
+            B.put(new THREE.TubeGeometry(umb, 14, 0.022, 6, false), A.rubberM);
+          }
+          B.flush(unit);
 
-          // 3. Пакет из 20 ОТДЕЛЬНЫХ прямоугольных пусковых контейнеров (5×4) под крутым углом ~70°
+          // 5. Блок из 20 ТПК «Тамир» (4×5) с 2 синими полосами, маркировкой RAFAEL/1.1E и крышками
           const podGroup = new THREE.Group();
-          podGroup.position.set(0, 2.55, 1.05);
+          podGroup.position.set(0, DECK_Y + 2.38, 1.46);
           podGroup.rotation.x = 0.34;
-
-          const canisterGeo = new THREE.BoxGeometry(0.36, 3.35, 0.36);
-          const capGeo = new THREE.BoxGeometry(0.35, 0.1, 0.35);
+          const P = makeBatch();
+          const CELL_H = 3.22, CELL_W = 0.34, CELL_D = 0.34, GAP_X = 0.045, GAP_Z = 0.035;
+          const cellGeo = new THREE.BoxGeometry(CELL_W, CELL_H, CELL_D);
+          const capGeo = new THREE.BoxGeometry(CELL_W * 0.94, 0.08, CELL_D * 0.94);
+          const outerCellMats = [A.canSideM, A.canSideM, A.capM, A.darkSandM, A.sandM, A.sandM];
+          const innerCellMats = [A.sandM, A.sandM, A.capM, A.darkSandM, A.sandM, A.sandM];
           sys.canisterLocalMuzzles = [];
           sys.nextCanisterIdx = 0;
           sys.tubeLids = [];
-          for (let row = 0; row < 4; row++) {
-            for (let col = -2; col <= 2; col++) {
-              const cx = col * 0.41;
-              const cz = -0.615 + row * 0.41;
-              const canister = new THREE.Mesh(canisterGeo, idfTan);
-              canister.position.set(cx, 0, cz);
-              podGroup.add(canister);
-
-              // Тёмная верхняя крышка контейнера
-              const cap = new THREE.Mesh(capGeo, darkMat);
-              cap.position.set(cx, 1.72, cz);
+          for (let cl = 0; cl < 4; cl++) {
+            const cz = (cl - 1.5) * (CELL_D + GAP_Z + 0.06);
+            for (let row = 0; row < 5; row++) {
+              const cx = (row - 2.0) * (CELL_W + GAP_X);
+              const isOuter = (row === 0 || row === 4);
+              const cell = new THREE.Mesh(cellGeo, isOuter ? outerCellMats : innerCellMats);
+              cell.position.set(cx, 0, cz);
+              podGroup.add(cell);
+              const cap = new THREE.Mesh(capGeo, A.capM);
+              cap.position.set(cx, CELL_H * 0.5 + 0.035, cz);
               podGroup.add(cap);
               sys.tubeLids.push(cap);
-
-              sys.canisterLocalMuzzles.push(new THREE.Vector3(cx, 0, cz)); // старт изнутри контейнера
+              sys.canisterLocalMuzzles.push(V3(cx, 0, cz));
+              P.box(CELL_W * 0.90, 0.07, CELL_D * 0.90, cx, -CELL_H * 0.5 - 0.03, cz, A.steelM);
             }
           }
-          // Открытый ствол под крышкой: один вызов отрисовки на весь пакет
-          const bores = new THREE.InstancedMesh(new THREE.BoxGeometry(0.31, 0.02, 0.31), new THREE.MeshBasicMaterial({ color: 0x07090c }), sys.tubeLids.length);
-          sys.tubeLids.forEach((l, i) => bores.setMatrixAt(i, new THREE.Matrix4().makeTranslation(l.position.x, 1.685, l.position.z)));
+          const bores = new THREE.InstancedMesh(new THREE.BoxGeometry(0.29, 0.02, 0.29), new THREE.MeshBasicMaterial({ color: 0x07090c }), sys.tubeLids.length);
+          sys.tubeLids.forEach((l, i) => bores.setMatrixAt(i, new THREE.Matrix4().makeTranslation(l.position.x, CELL_H * 0.5 + 0.002, l.position.z)));
           bores.frustumCulled = false;
           podGroup.add(bores);
+          const packW = 5 * (CELL_W + GAP_X) + 0.10;
+          const packD = 4 * (CELL_D + GAP_Z + 0.06) + 0.08;
+          for (const fy of [-CELL_H * 0.44, 0.34]) {
+            P.box(packW + 0.10, 0.10, 0.07, 0, fy, packD * 0.5 + 0.025, A.sandM);
+            P.box(packW + 0.10, 0.10, 0.07, 0, fy, -packD * 0.5 - 0.025, A.sandM);
+            P.box(0.07, 0.10, packD + 0.10, packW * 0.5 + 0.025, fy, 0, A.sandM);
+            P.box(0.07, 0.10, packD + 0.10, -packW * 0.5 - 0.025, fy, 0, A.sandM);
+            for (const sx of [-1, 1]) for (const lz of [-0.65, 0, 0.65]) P.box(0.08, 0.06, 0.08, sx * (packW * 0.5 + 0.06), fy, lz, A.steelM);
+          }
+          for (const ry of [-0.85, -0.25, 0.95, 1.38]) {
+            P.box(packW - 0.04, 0.035, 0.04, 0, ry, -packD * 0.5 - 0.01, A.darkSandM);
+            P.box(packW - 0.04, 0.035, 0.04, 0, ry, packD * 0.5 + 0.01, A.darkSandM);
+          }
+          const rz = -packD * 0.5 - 0.13;
+          P.rod(V3(-0.96, -1.65, rz), V3(-0.72, 0.36, rz), 0.048, A.sandM, 8);
+          P.rod(V3(0.96, -1.65, rz), V3(0.72, 0.36, rz), 0.048, A.sandM, 8);
+          P.rod(V3(-0.76, -1.12, rz), V3(0.66, 0.30, rz), 0.018, A.darkSandM, 6);
+          P.rod(V3(0.76, -1.12, rz), V3(-0.66, 0.30, rz), 0.018, A.darkSandM, 6);
+          P.box(1.52, 0.10, 0.11, 0, 0.34, rz, A.darkSandM);
+          P.box(1.84, 0.10, 0.11, 0, -1.15, rz, A.darkSandM);
+          for (const sx of [-0.52, 0.52]) P.cyl(0.028, 0.028, 1.55, sx, -0.42, rz + 0.02, A.chromeM, 8);
+          P.flush(podGroup);
+
           sys.podGroup = podGroup;
           sys.unitGroup = unit;
-
-          // 3 силовых пояса-стяжки вокруг блока из 20 контейнеров
-          [-1.38, -0.05, 1.38].forEach((ry) => {
-            const band = new THREE.Mesh(new THREE.BoxGeometry(2.26, 0.18, 1.84), idfDarkTan);
-            band.position.y = ry;
-            podGroup.add(band);
-          });
-
-          // Силовая задняя рама-люлька и нижний газоотбойник
-          const cradleL = new THREE.Mesh(new THREE.BoxGeometry(0.14, 2.6, 0.16), idfDarkTan);
-          cradleL.position.set(-0.98, -0.4, -0.96);
-          const cradleR = new THREE.Mesh(new THREE.BoxGeometry(0.14, 2.6, 0.16), idfDarkTan);
-          cradleR.position.set(0.98, -0.4, -0.96);
-          const blastPlate = new THREE.Mesh(new THREE.BoxGeometry(2.22, 0.14, 1.82), darkMat);
-          blastPlate.position.y = -1.72;
-          podGroup.add(cradleL, cradleR, blastPlate);
-
           unit.add(podGroup);
-
-          // 4. Двойные хромированные гидроцилиндры подъёма кассеты
-          [-0.82, 0.82].forEach((hx) => {
-            const cylOuter = new THREE.Mesh(new THREE.CylinderGeometry(0.085, 0.085, 1.35, 10), idfDarkTan);
-            cylOuter.position.set(hx, 1.05, 0.15);
-            cylOuter.rotation.x = 0.42;
-            unit.add(cylOuter);
-
-            const cylRod = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 1.55, 10), chromeMat);
-            cylRod.position.set(hx, 1.68, 0.44);
-            cylRod.rotation.x = 0.42;
-            unit.add(cylRod);
-          });
-
-          // 5. Высокая тонкая серебристая антенная мачта со спиральным кабелем и головкой сверху
-          const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.045, 2.75, 10), chromeMat);
-          mast.position.set(0, 5.2, 1.25);
-          unit.add(mast);
-
-          // Витки кабеля вокруг мачты (как на фото)
-          const coilPts = [];
-          for (let i = 0; i <= 28; i++) {
-            const f = i / 28;
-            const ang = f * Math.PI * 8;
-            coilPts.push(new THREE.Vector3(Math.cos(ang) * 0.11, 3.9 + f * 2.4, 1.25 + Math.sin(ang) * 0.11));
-          }
-          const coilLine = new THREE.Line(
-            new THREE.BufferGeometry().setFromPoints(coilPts),
-            new THREE.LineBasicMaterial({ color: 0x1e293b })
-          );
-          unit.add(coilLine);
-
-          const antHead = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.42, 0.14), chromeMat);
-          antHead.position.set(0.08, 6.55, 1.25);
-          antHead.rotation.y = 0.35;
-          unit.add(antHead);
-
-          // Точная позиция выхода ракет из верхнего среза 20-контейнерного блока
-          sys.launcherPos.set(wx, 4.15 * scale, wz + 1.62 * scale);
+          sys.launcherPos.set(wx, 4.45 * scale, wz + 2.02 * scale);
         } else if (sid === 'davids-sling') {
-          // Детализированная «Праща Давида»: тяжёлый полуприцеп с колёсами, генератором, 12 отдельными контейнерами (4×3)
-          const idfTan = new THREE.MeshStandardMaterial({ color: 0xffffff, map: this._makeMilitarySurfaceTexture(0xa89d7a, 'armor'), roughness: 0.62, metalness: 0.22, transparent: true, opacity: 1 });
-          const idfDarkTan = new THREE.MeshStandardMaterial({ color: 0xffffff, map: this._makeMilitarySurfaceTexture(0x7c7356, 'armor'), roughness: 0.66, metalness: 0.24, transparent: true, opacity: 1 });
-          const chromeMat = new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.24, metalness: 0.84, transparent: true, opacity: 1 });
+          // Прецизионная 3D-модель пусковой установки «Праща Давида» (TEL · 12× Stunner, v6)
+          const A = this._getDavidsSlingV6Assets();
+          const V3 = (x, y, z) => new THREE.Vector3(x, y, z);
+          const UP = V3(0, 1, 0);
+          const makeBatch = () => {
+            const map = new Map();
+            const put = (geo, mat, pos, dir) => {
+              const g = geo.index ? geo.toNonIndexed() : geo;
+              if (dir) g.applyMatrix4(new THREE.Matrix4().makeRotationFromQuaternion(new THREE.Quaternion().setFromUnitVectors(UP, dir)));
+              if (pos) g.translate(pos.x, pos.y, pos.z);
+              if (!map.has(mat)) map.set(mat, []);
+              map.get(mat).push(g);
+            };
+            const box = (w, h, d, x, y, z, mat, rx = 0, ry = 0, rz = 0) => {
+              const g = new THREE.BoxGeometry(w, h, d);
+              if (rx) g.rotateX(rx); if (ry) g.rotateY(ry); if (rz) g.rotateZ(rz);
+              put(g, mat, V3(x, y, z));
+            };
+            const cyl = (rt, rb, h, x, y, z, mat, seg = 12, rx = 0, rz = 0) => {
+              const g = new THREE.CylinderGeometry(rt, rb, h, seg);
+              if (rx) g.rotateX(rx); if (rz) g.rotateZ(rz);
+              put(g, mat, V3(x, y, z));
+            };
+            const rod = (a, b, r, mat, seg = 10) =>
+              put(new THREE.CylinderGeometry(r, r, a.distanceTo(b), seg), mat, a.clone().add(b).multiplyScalar(0.5), b.clone().sub(a).normalize());
+            const flush = (parent) => {
+              for (const [mat, list] of map) {
+                const geo = new THREE.BufferGeometry();
+                for (const name of ['position', 'normal', 'uv']) {
+                  const size = name === 'uv' ? 2 : 3;
+                  const total = list.reduce((n, g) => n + g.attributes[name].count, 0);
+                  const arr = new Float32Array(total * size);
+                  let o = 0;
+                  for (const g of list) { arr.set(g.attributes[name].array, o); o += g.attributes[name].array.length; }
+                  geo.setAttribute(name, new THREE.BufferAttribute(arr, size));
+                }
+                for (const g of list) g.dispose();
+                parent.add(new THREE.Mesh(geo, mat));
+              }
+            };
+            return { put, box, cyl, rod, flush };
+          };
 
-          // Рама полуприцепа + 4 задних колеса + аутригеры
-          [-1.12, 1.12].forEach((bx) => {
-            const beam = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.28, 5.4), idfTan);
-            beam.position.set(bx, 0.52, 0);
-            unit.add(beam);
-          });
-          const wheelGeo = new THREE.CylinderGeometry(0.45, 0.45, 0.3, 14);
-          wheelGeo.rotateZ(Math.PI / 2);
-          [
-            [-1.32, 0.65],
-            [1.32, 0.65],
-            [-1.32, 1.7],
-            [1.32, 1.7]
-          ].forEach(([wx2, wz2]) => {
-            const w = new THREE.Mesh(wheelGeo, darkMat);
-            w.position.set(wx2, 0.45, wz2);
-            unit.add(w);
-          });
-          [
-            [-1.35, -2.35],
-            [1.35, -2.35],
-            [-1.35, 2.35],
-            [1.35, 2.35]
-          ].forEach(([jx, jz]) => {
-            const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.07, 0.6, 8), chromeMat);
-            leg.position.set(jx, 0.3, jz);
-            unit.add(leg);
-          });
+          const B = makeBatch();
+          const DECK_Y = 1.24;
+          // 1. Шасси полуприцепа (разведено вокруг открытого отсека дымоотвода), ящики, огни, номер 292921-1
+          B.box(2.52, 0.28, 5.30, 0, DECK_Y, -1.95, A.tanM);
+          B.box(2.56, 0.04, 5.34, 0, DECK_Y + 0.13, -1.95, A.darkTanM);
+          B.box(2.56, 0.04, 5.34, 0, DECK_Y - 0.13, -1.95, A.darkTanM);
+          B.box(2.52, 0.24, 2.55, 0, DECK_Y + 0.56, 3.60, A.tanM);
+          for (const sx of [-1.08, 1.08]) B.box(0.20, 0.72, 0.26, sx, DECK_Y + 0.26, 2.44, A.darkTanM);
+          for (const sx of [-1.28, 1.28]) {
+            B.box(0.02, 0.07, 5.22, sx, DECK_Y + 0.01, -1.95, A.tapeLongM);
+            B.box(0.02, 0.07, 2.48, sx, DECK_Y + 0.56, 3.60, A.tapeShortM);
+            for (const pz of [-4.2, -3.4, -2.6, -1.8, -0.6, 0.3]) B.box(0.045, 0.12, 0.08, sx, DECK_Y - 0.06, pz, A.darkTanM);
+            for (const mz of [-4.35, -1.45, 0.52]) B.cyl(0.024, 0.024, 0.03, sx + Math.sign(sx) * 0.01, DECK_Y - 0.07, mz, A.yellowM, 8, 0, Math.PI / 2);
+            for (const lz of [-4.45, -2.55, -0.85]) {
+              B.box(0.05, 0.16, 0.14, sx * 0.96, DECK_Y + 0.20, lz, A.darkTanM);
+              B.cyl(0.032, 0.032, 0.06, sx * 0.96, DECK_Y + 0.22, lz, A.steelM, 8, 0, Math.PI / 2);
+            }
+          }
+          for (const sx of [-1.27, 1.27]) B.box(0.02, 0.14, 0.56, sx, DECK_Y + 0.42, 3.55, A.idfPlateM);
+          B.box(2.48, 0.07, 0.02, 0, DECK_Y + 0.01, -4.61, A.tapeShortM);
+          B.box(2.50, 0.38, 0.16, 0, DECK_Y - 0.30, -4.52, A.tanM);
+          B.box(2.48, 0.10, 0.10, 0, DECK_Y - 0.56, -4.52, A.darkTanM);
+          B.box(0.28, 0.15, 0.02, -0.62, DECK_Y - 0.30, -4.61, A.plateM);
+          for (const lx of [-1.08, -0.92, -0.18, 0, 0.18, 0.92, 1.08]) B.cyl(0.044, 0.044, 0.05, lx, DECK_Y - 0.30, -4.62, A.redM, 8, Math.PI / 2);
+          for (const sx of [-0.94, 0.94]) {
+            B.box(0.62, 0.64, 1.92, sx, DECK_Y - 0.46, -0.28, A.tanM);
+            B.box(0.64, 0.58, 0.03, sx, DECK_Y - 0.46, -0.28, A.darkTanM);
+            for (const lz of [-0.74, 0.18]) {
+              B.box(0.03, 0.12, 0.12, sx + Math.sign(sx) * 0.315, DECK_Y - 0.32, lz, A.steelM);
+              B.box(0.04, 0.07, 0.07, sx + Math.sign(sx) * 0.32, DECK_Y - 0.32, lz, A.chromeM);
+            }
+            B.box(0.58, 0.56, 0.66, sx, DECK_Y - 0.42, -4.12, A.tanM);
+            B.box(0.04, 0.11, 0.11, sx + Math.sign(sx) * 0.295, DECK_Y - 0.30, -4.12, A.chromeM);
+            B.box(0.54, 0.46, 0.03, sx * 1.06, 0.52, -3.96, A.bootM);
+            B.box(0.10, 0.14, 1.55, sx * 0.72, 0.68, -2.72, A.steelM);
+          }
 
-          // Передний силовой шкаф управления и связи
-          const cab = new THREE.Mesh(new THREE.BoxGeometry(2.15, 1.35, 1.45), idfTan);
-          cab.position.set(0, 1.3, 1.85);
-          unit.add(cab);
-          const cabVent = new THREE.Mesh(new THREE.BoxGeometry(1.75, 0.45, 0.9), idfDarkTan);
-          cabVent.position.set(0, 2.15, 1.85);
-          unit.add(cabVent);
+          // Двускатные военные колёса с 2-отверстными дисками и протектором
+          const trTirePts = [
+            new THREE.Vector2(0.31, -0.12), new THREE.Vector2(0.43, -0.14), new THREE.Vector2(0.51, -0.13),
+            new THREE.Vector2(0.54, -0.09), new THREE.Vector2(0.54, 0.09), new THREE.Vector2(0.51, 0.13),
+            new THREE.Vector2(0.43, 0.14), new THREE.Vector2(0.31, 0.12)
+          ];
+          for (const az of [-2.12, -3.32]) {
+            B.cyl(0.085, 0.085, 2.20, 0, 0.54, az, A.steelM, 8, 0, Math.PI / 2);
+            for (const wx2 of [-1.02, 1.02]) {
+              const side = Math.sign(wx2);
+              for (const ox of [-0.16, 0.16]) {
+                const tg = new THREE.LatheGeometry(trTirePts, 18);
+                tg.rotateZ(Math.PI / 2);
+                B.put(tg, A.tireM, V3(wx2 + ox, 0.54, az));
+                B.cyl(0.32, 0.32, 0.14, wx2 + ox, 0.54, az, A.darkTanM, 14, 0, Math.PI / 2);
+              }
+              const rdg = new THREE.CircleGeometry(0.31, 16);
+              rdg.rotateY(side > 0 ? Math.PI / 2 : -Math.PI / 2);
+              B.put(rdg, A.rimFaceM, V3(wx2 + side * 0.235, 0.54, az));
+              B.cyl(0.11, 0.12, 0.14, wx2 + side * 0.21, 0.54, az, A.darkTanM, 10, 0, Math.PI / 2);
+            }
+          }
 
-          // 12 ОТДЕЛЬНЫХ прямоугольных контейнеров (4×3) с синими полосами сверху и снизу (как на фото 2!)
-          const blueBandMat = new THREE.MeshLambertMaterial({ color: 0x1d4ed8, transparent: true, opacity: 1 });
+          // 4 аутригера с бордовыми защитными кожухами и опорными башмаками
+          for (const [ox, oz] of [[-1.16, 2.52], [1.16, 2.52], [-1.14, -1.36], [1.14, -1.36]]) {
+            B.box(0.18, 0.68, 0.18, ox, 0.82, oz, A.darkTanM);
+            B.cyl(0.105, 0.125, 0.54, ox, 0.34, oz, A.burgundyBootM, 10);
+            B.box(0.44, 0.05, 0.44, ox, 0.025, oz, A.bootM);
+          }
+
+          // Оборудование задней палубы: ящики, кабель-канал, пружины, дуги и опоры
+          for (const [bx, bz, bw, bh, bd] of [
+            [0.84, -2.65, 0.64, 0.30, 1.02], [-0.84, -2.65, 0.64, 0.30, 1.02],
+            [0.90, -1.25, 0.48, 0.32, 0.62], [-0.90, -1.25, 0.48, 0.32, 0.62]
+          ]) {
+            B.box(bw, bh, bd, bx, DECK_Y + 0.14 + bh * 0.5, bz, A.tanM);
+            B.box(bw + 0.03, 0.04, bd + 0.03, bx, DECK_Y + 0.14 + bh + 0.01, bz, A.darkTanM);
+            B.box(0.03, 0.08, 0.06, bx + Math.sign(bx) * (bw * 0.5 + 0.01), DECK_Y + 0.14 + bh * 0.65, bz, A.steelM);
+          }
+          B.box(0.32, 0.05, 3.20, 0, DECK_Y + 0.16, -2.45, A.steelM);
+          B.rod(V3(-0.08, DECK_Y + 0.19, -0.85), V3(-0.08, DECK_Y + 0.19, -3.95), 0.018, A.hoseRedM, 6);
+          B.rod(V3(0.08, DECK_Y + 0.19, -0.85), V3(0.08, DECK_Y + 0.19, -3.95), 0.018, A.bootM, 6);
+          for (let sp = 0; sp < 6; sp++) {
+            const tr = new THREE.TorusGeometry(0.11, 0.016, 5, 10);
+            B.put(tr, A.chromeM, V3(0.62, DECK_Y + 0.26, -2.02 + sp * 0.065));
+          }
+          for (const hx of [-0.55, 0.55]) {
+            const hoop = new THREE.CatmullRomCurve3([V3(hx, DECK_Y + 0.14, -4.35), V3(hx, DECK_Y + 0.98, -4.30), V3(hx, DECK_Y + 1.08, -4.12), V3(hx, DECK_Y + 0.98, -3.94), V3(hx, DECK_Y + 0.14, -3.90)]);
+            B.put(new THREE.TubeGeometry(hoop, 16, 0.022, 6, false), A.tanM);
+          }
+          for (const lx of [0.18, 0.58]) B.box(0.05, 1.48, 0.06, lx, DECK_Y + 0.88, -4.12, A.tanM);
+          for (const ly of [0.55, 1.05, 1.56]) B.box(0.44, 0.045, 0.05, 0.38, DECK_Y + ly, -4.12, A.darkTanM);
+          B.box(0.075, 2.38, 0.075, 0.88, DECK_Y + 1.32, -4.12, A.tanM);
+          B.cyl(0.088, 0.088, 0.13, 0.80, DECK_Y + 2.54, -4.12, A.bootM, 10, Math.PI / 2);
+          B.cyl(0.088, 0.088, 0.13, 0.96, DECK_Y + 2.54, -4.12, A.bootM, 10, Math.PI / 2);
+          B.box(0.065, 1.98, 0.065, -0.88, DECK_Y + 1.12, -4.12, A.tanM);
+          B.box(0.13, 0.24, 0.09, -0.88, DECK_Y + 1.88, -4.04, A.whiteBoxM);
+
+          // 2. Передний дизель-генератор на виброопорах, ограждение и глушитель
+          const genBox = new THREE.Mesh(new THREE.BoxGeometry(2.12, 1.96, 1.88), [A.genSideM, A.genSideM, A.tanM, A.darkTanM, A.darkTanM, A.tanM]);
+          genBox.position.set(0, DECK_Y + 1.72, 3.60);
+          unit.add(genBox);
+          for (const mx of [-0.92, 0.92]) for (const mz of [2.80, 4.40]) B.box(0.18, 0.10, 0.18, mx, DECK_Y + 0.70, mz, A.bootM);
+          for (const sx of [-1.18, 1.18]) {
+            B.box(0.032, 0.92, 0.032, sx, DECK_Y + 1.14, 4.82, A.tanM);
+            B.box(0.032, 0.032, 0.55, sx, DECK_Y + 1.58, 4.56, A.tanM);
+            B.box(0.032, 0.032, 0.55, sx, DECK_Y + 1.14, 4.56, A.tanM);
+          }
+          B.box(2.40, 0.032, 0.032, 0, DECK_Y + 1.58, 4.82, A.tanM);
+          B.box(2.40, 0.032, 0.032, 0, DECK_Y + 1.14, 4.82, A.tanM);
+          B.cyl(0.055, 0.055, 0.34, 0.45, DECK_Y + 2.86, 3.16, A.steelM, 8);
+          B.cyl(0.085, 0.085, 0.06, 0.45, DECK_Y + 3.04, 3.16, A.bootM, 8);
+
+          // 3. Открытый сквозной металлический отсек отвода дыма с клином-рассекателем пламени
+          B.box(2.48, 0.07, 1.70, 0, DECK_Y + 0.22, 1.54, A.blastDarkM);
+          B.box(2.52, 0.08, 1.72, 0, DECK_Y - 0.70, 1.54, A.blastSteelM);
+          B.box(2.48, 0.96, 0.09, 0, DECK_Y - 0.24, 2.36, A.blastDarkM);
+          B.box(2.48, 0.96, 0.09, 0, DECK_Y - 0.24, 0.72, A.blastDarkM);
+          B.box(1.24, 0.06, 1.58, -0.58, DECK_Y - 0.34, 1.54, A.blastSteelM, 0, 0, 0.48);
+          B.box(1.24, 0.06, 1.58, 0.58, DECK_Y - 0.34, 1.54, A.blastSteelM, 0, 0, -0.48);
+          for (const sx of [-1.24, 1.24]) {
+            B.box(0.06, 0.08, 1.74, sx, DECK_Y + 0.22, 1.54, A.darkTanM);
+            B.box(0.06, 0.08, 1.74, sx, DECK_Y - 0.70, 1.54, A.darkTanM);
+            B.box(0.07, 0.98, 0.08, sx, DECK_Y - 0.24, 2.38, A.darkTanM);
+            B.box(0.07, 0.98, 0.08, sx, DECK_Y - 0.24, 0.70, A.darkTanM);
+          }
+
+          // 4. Ажурная задняя рама подъёма (strongback) с вырезами, X-распорками и гидроцилиндром в бордовом кожухе
+          const SB_Z = 0.56, sbW = 2.26, sbH = 4.92;
+          const sbShape = new THREE.Shape();
+          sbShape.moveTo(-sbW * 0.5, 0); sbShape.lineTo(sbW * 0.5, 0); sbShape.lineTo(sbW * 0.5, sbH); sbShape.lineTo(-sbW * 0.5, sbH); sbShape.closePath();
+          for (const hx of [-0.90, 0.18]) {
+            for (const hy of [0.35, 1.82, 3.30]) {
+              const p = new THREE.Path(), r = 0.12, w = 0.72, h = 1.18;
+              p.moveTo(hx + r, hy); p.lineTo(hx + w - r, hy); p.quadraticCurveTo(hx + w, hy, hx + w, hy + r);
+              p.lineTo(hx + w, hy + h - r); p.quadraticCurveTo(hx + w, hy + h, hx + w - r, hy + h);
+              p.lineTo(hx + r, hy + h); p.quadraticCurveTo(hx, hy + h, hx, hy + h - r);
+              p.lineTo(hx, hy + r); p.quadraticCurveTo(hx, hy, hx + r, hy);
+              sbShape.holes.push(p);
+            }
+          }
+          const sbGeo = new THREE.ExtrudeGeometry(sbShape, { depth: 0.28, bevelEnabled: false });
+          sbGeo.translate(0, DECK_Y + 0.14, SB_Z - 0.14);
+          B.put(sbGeo, A.darkTanM);
+          for (const ry of [0.22, 1.68, 3.16, 4.64]) {
+            B.box(2.66, 0.085, 0.085, 0, DECK_Y + ry, SB_Z - 0.18, A.tanM);
+            B.box(2.34, 0.04, 0.38, 0, DECK_Y + ry, SB_Z, A.darkTanM);
+            for (const sx of [-1.28, 1.28]) B.box(0.12, 0.18, 0.14, sx, DECK_Y + ry, SB_Z - 0.18, A.darkTanM);
+          }
+          B.box(1.48, 0.36, 0.28, 0, DECK_Y + 5.20, SB_Z, A.darkTanM);
+          B.box(0.36, 0.26, 0.18, -0.58, DECK_Y + 5.18, SB_Z - 0.20, A.steelM);
+          for (const bx of [-0.54, 0.54]) {
+            for (const by of [0.48, 1.95]) {
+              B.rod(V3(bx - 0.32, DECK_Y + by, SB_Z + 0.04), V3(bx + 0.32, DECK_Y + by + 1.08, SB_Z + 0.04), 0.016, A.darkTanM, 6);
+              B.rod(V3(bx + 0.32, DECK_Y + by, SB_Z + 0.04), V3(bx - 0.32, DECK_Y + by + 1.08, SB_Z + 0.04), 0.016, A.darkTanM, 6);
+            }
+          }
+          B.put(new THREE.TubeGeometry(new THREE.CatmullRomCurve3([V3(0, DECK_Y + 4.85, SB_Z + 0.08), V3(0.45, DECK_Y + 5.12, SB_Z + 0.22), V3(0.88, DECK_Y + 4.95, SB_Z + 0.42)]), 12, 0.022, 5, false), A.hoseRedM);
+          B.put(new THREE.TubeGeometry(new THREE.CatmullRomCurve3([V3(0, DECK_Y + 4.85, SB_Z + 0.08), V3(-0.45, DECK_Y + 5.12, SB_Z + 0.22), V3(-0.88, DECK_Y + 4.95, SB_Z + 0.42)]), 12, 0.022, 5, false), A.bootM);
+          B.rod(V3(0, DECK_Y + 0.18, -0.66), V3(0, DECK_Y + 1.48, -0.20), 0.135, A.chromeM, 14);
+          B.rod(V3(0, DECK_Y + 1.48, -0.20), V3(0, DECK_Y + 3.45, 0.48), 0.165, A.burgundyBootM, 14);
+          B.box(0.48, 0.32, 0.44, 0, DECK_Y + 0.20, -0.66, A.darkTanM);
+          B.flush(unit);
+
+          // 5. Пакет из 12 вертикальных ТПК Stunner (4×3) с 2 синими полосами, зажимами и крышками
+          const CAN_H = 5.30, CAN_W = 0.46, CAN_D = 0.44, CAN_BASE_Y = DECK_Y + 0.26;
           const pack = new THREE.Group();
-          pack.position.set(0, 2.7, -0.65);
-
-          const canGeo = new THREE.BoxGeometry(0.45, 4.3, 0.45);
-          const capGeo = new THREE.BoxGeometry(0.44, 0.12, 0.44);
-          const blueStripeGeo = new THREE.BoxGeometry(0.47, 0.22, 0.47);
+          pack.position.set(0, CAN_BASE_Y + CAN_H * 0.5, 1.54);
+          const P = makeBatch();
+          const canGeo = new THREE.BoxGeometry(CAN_W, CAN_H, CAN_D);
+          const topCapGeo = new THREE.BoxGeometry(CAN_W * 0.92, 0.12, CAN_D * 0.92);
+          const outerCanMats = [A.canM, A.canM, A.capM, A.darkTanM, A.canPlainBlueM, A.canPlainBlueM];
+          const innerCanMats = [A.canPlainBlueM, A.canPlainBlueM, A.capM, A.darkTanM, A.canPlainBlueM, A.canPlainBlueM];
+          const colXs = [-0.88, -0.34, 0.34, 0.88];
+          const rowZs = [-0.52, 0, 0.52];
           sys.canisterLocalMuzzles = [];
           sys.nextCanisterIdx = 0;
           sys.tubeLids = [];
-          for (let c = 0; c < 4; c++) {
-            for (let r = 0; r < 3; r++) {
-              const cx = -0.765 + c * 0.51;
-              const cz = -0.51 + r * 0.51;
-              const can = new THREE.Mesh(canGeo, idfTan);
-              can.position.set(cx, 0, cz);
-              pack.add(can);
-              const cap = new THREE.Mesh(capGeo, darkMat);
-              cap.position.set(cx, 2.2, cz);
+          for (let c = 0; c < colXs.length; c++) {
+            for (let r = 0; r < rowZs.length; r++) {
+              const cx = colXs[c], cz = rowZs[r], isOuterSide = (c === 0 || c === 3);
+              const mesh = new THREE.Mesh(canGeo, isOuterSide ? outerCanMats : innerCanMats);
+              mesh.position.set(cx, 0, cz);
+              pack.add(mesh);
+              const cap = new THREE.Mesh(topCapGeo, A.capM);
+              cap.position.set(cx, CAN_H * 0.5 + 0.05, cz);
               pack.add(cap);
               sys.tubeLids.push(cap);
-              // Фирменные синие полосы вверху и внизу каждого контейнера
-              [1.75, -1.75].forEach((by) => {
-                const bs = new THREE.Mesh(blueStripeGeo, blueBandMat);
-                bs.position.set(cx, by, cz);
-                pack.add(bs);
-              });
-              // Индивидуальное дуло каждого из 12 контейнеров «Пращи Давида»
-              sys.canisterLocalMuzzles.push(new THREE.Vector3(cx, 0, cz)); // старт изнутри контейнера
+              sys.canisterLocalMuzzles.push(V3(cx, 0, cz));
+              if (isOuterSide) {
+                const sgn = Math.sign(cx);
+                for (const cy of [-1.80, -0.40, 1.00, 2.10]) P.cyl(0.046, 0.046, 0.055, cx + sgn * (CAN_W * 0.5 + 0.015), cy, cz, A.bootM, 8, 0, Math.PI / 2);
+              }
             }
           }
-          // Открытый ствол под крышкой: один вызов отрисовки на весь пакет
-          const bores = new THREE.InstancedMesh(new THREE.BoxGeometry(0.39, 0.02, 0.39), new THREE.MeshBasicMaterial({ color: 0x07090c }), sys.tubeLids.length);
-          sys.tubeLids.forEach((l, i) => bores.setMatrixAt(i, new THREE.Matrix4().makeTranslation(l.position.x, 2.16, l.position.z)));
+          const bores = new THREE.InstancedMesh(new THREE.BoxGeometry(0.40, 0.02, 0.38), new THREE.MeshBasicMaterial({ color: 0x07090c }), sys.tubeLids.length);
+          sys.tubeLids.forEach((l, i) => bores.setMatrixAt(i, new THREE.Matrix4().makeTranslation(l.position.x, CAN_H * 0.5 + 0.002, l.position.z)));
           bores.frustumCulled = false;
           pack.add(bores);
+          for (const fy of [-1.00, 0.80]) {
+            for (const sx of [-1.13, 1.13]) {
+              P.box(0.05, 0.14, 1.68, sx, fy, 0, A.aluClampM);
+              for (const rz of rowZs) {
+                P.box(0.08, 0.09, 0.16, sx + Math.sign(sx) * 0.015, fy, rz, A.yellowM);
+                P.box(0.09, 0.06, 0.05, sx + Math.sign(sx) * 0.02, fy, rz - 0.12, A.redM);
+              }
+            }
+            P.box(2.30, 0.13, 0.07, 0, fy, 0.79, A.aluClampM);
+            P.box(2.30, 0.13, 0.07, 0, fy, -0.79, A.aluClampM);
+            for (const sx of [-1.14, 1.14]) {
+              P.box(0.16, 0.18, 0.12, sx, fy, 0.82, A.steelM);
+              P.box(0.16, 0.18, 0.12, sx, fy, -0.82, A.steelM);
+            }
+          }
+          P.flush(pack);
+
           sys.podGroup = pack;
           sys.unitGroup = unit;
-          // 3 силовых пояса-стяжки
-          [-1.2, 0.1, 1.35].forEach((ry) => {
-            const band = new THREE.Mesh(new THREE.BoxGeometry(2.26, 0.18, 1.72), idfDarkTan);
-            band.position.y = ry;
-            pack.add(band);
-          });
           unit.add(pack);
-
-          // Двойные хромированные гидроцилиндры подъёма
-          [-0.95, 0.95].forEach((hx) => {
-            const rod = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, 2.1, 10), chromeMat);
-            rod.position.set(hx, 1.55, 0.55);
-            rod.rotation.x = -0.35;
-            unit.add(rod);
-          });
-
-          // Антенная мачта связи
-          const dsMast = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.045, 2.4, 8), chromeMat);
-          dsMast.position.set(1.15, 5.1, -0.65);
-          unit.add(dsMast);
-
-          sys.launcherPos.set(wx, 4.95 * scale, wz - 0.65 * scale);
+          sys.launcherPos.set(wx, (CAN_BASE_Y + CAN_H + 0.1) * scale, wz + 1.54 * scale);
         } else if (sid === 'arrow-2' || sid === 'arrow-3') {
           // Единая 6-ствольная пусковая установка Arrow-2 / Arrow-3 (v5 — боевой облик ВВС Израиля, борт 122)
           const A = this._getArrowLauncherAssets();
@@ -13546,7 +13993,9 @@ ${LOG_V}${air}${traj}
 
       for (let s = 1; s <= samples; s++) {
         const midEl = simEl + dtStep * 0.5;
-        const accel = this._accelFactor(midEl, threat.boostSec);
+        const accel = threat.stageSeparated && Number.isFinite(threat.sepAccel)
+          ? threat.sepAccel
+          : this._accelFactor(midEl, threat.boostSec);
         const mod = isBallistic ? this._ballisticSpeedMod(threat, simT, curPos.y / window.KM_TO_UNITS) : 1.0;
         const nextT = Math.min(0.995, simT + (dtStep / threat.durationSec) * accel * mod);
         const curDt = s * dtStep;
@@ -17843,7 +18292,9 @@ const flash0 = this.particles.length;
           if (!threat.alive) continue;
           const prevPos = threat.currentPos || this._threatPosAt(threat, Math.min(1, threat.t));
           threat.elapsedSim += stepDt;
-          const accel = this._accelFactor(threat.elapsedSim, threat.boostSec);
+          const accel = threat.stageSeparated && Number.isFinite(threat.sepAccel)
+            ? threat.sepAccel
+            : this._accelFactor(threat.elapsedSim, threat.boostSec);
           const altKmNow = (prevPos.y || 0) / window.KM_TO_UNITS;
           const ballisticSpeedMod = this._ballisticSpeedMod(threat, threat.t, altKmNow);
           threat.t += (stepDt / threat.durationSec) * accel * ballisticSpeedMod;
@@ -18366,6 +18817,7 @@ const flash0 = this.particles.length;
           threat.mesh.userData.boosterGroup
         ) {
           threat.stageSeparated = true;
+          threat.sepAccel = this._accelFactor(threat.elapsedSim, threat.boostSec);
           // Ракета остаётся той же; ступень, газ, нагрев и обломки ведёт отдельный модуль staging3d.js
           this.spentStages.separate(threat, pos, threatScale, simDt);
           const spent = this.spentStages.boosters[this.spentStages.boosters.length - 1];

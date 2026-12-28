@@ -280,35 +280,123 @@ float hazeLimit(float d, float camKm, float elev) {
   const DEFENSE_ZONE_PRIORITY = { red: 0, orange: 1, purple: 2, blue: 3 };
   const DEFENSE_ZONE_COLORS = { red: 0xef4444, orange: 0xf59e0b, purple: 0xa78bfa, blue: 0x38bdf8 };
   const DEFAULT_DEFENSE_ZONES = [
+    // Красные (red — arrow-3 → arrow-2 → davids-sling → iron-dome)
     {
-      id: 'zone-center-red',
+      id: 'zone-gush-dan-red',
       preset: 'red',
       isDefault: true,
-      points: [[32.36, 34.72], [32.36, 35.34], [31.66, 35.34], [31.66, 34.56]]
+      points: [
+        [32.190, 34.800], [32.192, 34.888], [32.158, 34.922], [32.095, 34.948],
+        [32.012, 34.942], [31.918, 34.898], [31.878, 34.815], [31.878, 34.676],
+        [31.935, 34.698], [31.995, 34.730], [32.058, 34.752], [32.118, 34.778]
+      ]
     },
     {
-      id: 'zone-north-orange',
+      id: 'zone-jerusalem-red',
+      preset: 'red',
+      isDefault: true,
+      points: [
+        [31.832, 35.165], [31.838, 35.235], [31.812, 35.262], [31.765, 35.260],
+        [31.734, 35.228], [31.736, 35.168], [31.768, 35.138], [31.805, 35.145]
+      ]
+    },
+    {
+      id: 'zone-haifa-red',
+      preset: 'red',
+      isDefault: true,
+      points: [
+        [32.942, 35.070], [32.944, 35.118], [32.885, 35.125], [32.818, 35.132],
+        [32.768, 35.095], [32.742, 35.035], [32.752, 34.964], [32.805, 34.956],
+        [32.833, 34.972], [32.814, 35.015], [32.830, 35.056], [32.878, 35.070],
+        [32.918, 35.068]
+      ]
+    },
+    {
+      id: 'zone-ramat-david-red',
+      preset: 'red',
+      isDefault: true,
+      points: [
+        [32.705, 35.145], [32.708, 35.225], [32.668, 35.242],
+        [32.628, 35.218], [32.626, 35.148], [32.665, 35.128]
+      ]
+    },
+    {
+      id: 'zone-nevatim-dimona-red',
+      preset: 'red',
+      isDefault: true,
+      points: [
+        [31.245, 34.955], [31.248, 35.068], [31.175, 35.095], [31.090, 35.145],
+        [30.985, 35.175], [30.975, 35.070], [31.045, 34.985], [31.155, 34.948]
+      ]
+    },
+    // Оранжевые (orange — arrow-2 → davids-sling → iron-dome)
+    {
+      id: 'zone-beersheva-orange',
       preset: 'orange',
       isDefault: true,
-      points: [[33.04, 34.90], [33.04, 35.58], [32.36, 35.54], [32.36, 34.76]]
+      points: [
+        [31.298, 34.745], [31.302, 34.838], [31.255, 34.862],
+        [31.204, 34.842], [31.200, 34.752], [31.248, 34.726]
+      ]
     },
     {
-      id: 'zone-south-purple',
+      id: 'zone-ashdod-ashkelon-orange',
+      preset: 'orange',
+      isDefault: true,
+      points: [
+        [31.836, 34.648], [31.832, 34.706], [31.765, 34.695], [31.695, 34.652],
+        [31.625, 34.612], [31.622, 34.532], [31.672, 34.550], [31.732, 34.598],
+        [31.785, 34.622]
+      ]
+    },
+    {
+      id: 'zone-nahariya-orange',
+      preset: 'orange',
+      isDefault: true,
+      points: [
+        [33.082, 35.106], [33.084, 35.215], [33.045, 35.285], [32.978, 35.275],
+        [32.952, 35.195], [32.952, 35.080], [33.008, 35.086], [33.055, 35.098]
+      ]
+    },
+    // Фиолетовые (purple — davids-sling → iron-dome)
+    {
+      id: 'zone-tiberias-purple',
       preset: 'purple',
       isDefault: true,
-      points: [[31.66, 34.52], [31.66, 35.34], [30.88, 35.22], [30.88, 34.48]]
+      points: [
+        [32.852, 35.505], [32.855, 35.558], [32.815, 35.552], [32.775, 35.556],
+        [32.712, 35.575], [32.702, 35.535], [32.748, 35.498], [32.812, 35.492]
+      ]
     },
     {
-      id: 'zone-gaza-blue',
+      id: 'zone-eilat-purple',
+      preset: 'purple',
+      isDefault: true,
+      points: [
+        [29.602, 34.922], [29.605, 34.974], [29.558, 34.976], [29.546, 34.956],
+        [29.512, 34.924], [29.505, 34.906], [29.556, 34.910]
+      ]
+    },
+    // Синие (blue — только iron-dome, приграничные кластеры кибуцев)
+    {
+      id: 'zone-otef-aza-blue',
       preset: 'blue',
       isDefault: true,
-      points: [[31.74, 34.42], [31.74, 34.74], [31.20, 34.62], [31.20, 34.28]]
+      points: [
+        [31.598, 34.545], [31.602, 34.610], [31.530, 34.645], [31.425, 34.635],
+        [31.325, 34.535], [31.235, 34.435], [31.245, 34.345], [31.335, 34.415],
+        [31.418, 34.482], [31.492, 34.545], [31.558, 34.558]
+      ]
     },
     {
-      id: 'zone-galilee-blue',
+      id: 'zone-upper-galilee-blue',
       preset: 'blue',
       isDefault: true,
-      points: [[33.32, 35.06], [33.32, 35.72], [32.96, 35.68], [32.96, 35.02]]
+      points: [
+        [33.284, 35.562], [33.282, 35.612], [33.245, 35.665], [33.175, 35.662],
+        [33.095, 35.625], [33.045, 35.560], [33.038, 35.425], [33.058, 35.378],
+        [33.078, 35.438], [33.118, 35.528], [33.195, 35.545], [33.248, 35.556]
+      ]
     }
   ];
   function pointInPolygonXZ(x, z, polyXZ) {
@@ -3566,62 +3654,123 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       }
       const group = new THREE.Group();
       group.name = 'defenseZonesGroup';
+      const MAX_FILL_EDGE = 0.35; // ~1.4 км: плавное облегание гор Кармель, Иерусалима и Галилеи
+      const MAX_LINE_SEG = 0.22;  // ~0.88 км: точный контур без проваливания под склоны
+      const MAX_SUBDIV_DEPTH = 7;
+
+      const subdivideTri = (ax, az, bx, bz, cx, cz, depth, out) => {
+        const dAB = Math.hypot(bx - ax, bz - az);
+        const dBC = Math.hypot(cx - bx, cz - bz);
+        const dCA = Math.hypot(ax - cx, az - cz);
+        const maxD = Math.max(dAB, dBC, dCA);
+        if (depth >= MAX_SUBDIV_DEPTH || maxD <= MAX_FILL_EDGE) {
+          out.push(ax, az, bx, bz, cx, cz);
+          return;
+        }
+        if (dAB >= dBC && dAB >= dCA) {
+          const mx = (ax + bx) * 0.5, mz = (az + bz) * 0.5;
+          subdivideTri(ax, az, mx, mz, cx, cz, depth + 1, out);
+          subdivideTri(mx, mz, bx, bz, cx, cz, depth + 1, out);
+        } else if (dBC >= dCA) {
+          const mx = (bx + cx) * 0.5, mz = (bz + cz) * 0.5;
+          subdivideTri(ax, az, bx, bz, mx, mz, depth + 1, out);
+          subdivideTri(ax, az, mx, mz, cx, cz, depth + 1, out);
+        } else {
+          const mx = (cx + ax) * 0.5, mz = (cz + az) * 0.5;
+          subdivideTri(ax, az, bx, bz, mx, mz, depth + 1, out);
+          subdivideTri(mx, mz, bx, bz, cx, cz, depth + 1, out);
+        }
+      };
+
       for (const zone of this.defenseZones) {
         const pts = zone._xz || zone.points.map(([lat, lon]) => window.latLonToXZ(lat, lon));
         zone._xz = pts;
         if (pts.length < 3) continue;
         const hex = DEFENSE_ZONE_COLORS[zone.preset] || 0x38bdf8;
         const prio = DEFENSE_ZONE_PRIORITY[zone.preset] ?? 3;
-        const yOff = 0.00055 + (3 - prio) * 0.00012;
+        const fillYOff = 0.0030 + (3 - prio) * 0.0004;
+        const lineYOff = fillYOff + 0.0012;
 
-        // Полупрозрачный полигон зоны (не мешает обзору траекторий и дыма)
+        // Полупрозрачный полигон зоны с подразбиением внутренней сетки по рельефу
         const shape = new THREE.Shape();
         pts.forEach((p, i) => {
           if (i === 0) shape.moveTo(p.x, -p.z);
           else shape.lineTo(p.x, -p.z);
         });
         shape.closePath();
-        const fillGeo = new THREE.ShapeGeometry(shape);
-        fillGeo.rotateX(-Math.PI / 2);
-        const posAttr = fillGeo.attributes.position;
-        for (let i = 0; i < posAttr.count; i++) {
-          const vx = posAttr.getX(i), vz = posAttr.getZ(i);
-          posAttr.setY(i, this.getTerrainY(vx, vz) + yOff);
+        const baseGeo = new THREE.ShapeGeometry(shape);
+        baseGeo.rotateX(-Math.PI / 2);
+        const basePos = baseGeo.attributes.position;
+        const baseIdx = baseGeo.index;
+        const triXZ = [];
+        const triCount = baseIdx ? baseIdx.count / 3 : basePos.count / 3;
+        for (let t = 0; t < triCount; t++) {
+          const i0 = baseIdx ? baseIdx.getX(t * 3) : t * 3;
+          const i1 = baseIdx ? baseIdx.getX(t * 3 + 1) : t * 3 + 1;
+          const i2 = baseIdx ? baseIdx.getX(t * 3 + 2) : t * 3 + 2;
+          subdivideTri(
+            basePos.getX(i0), basePos.getZ(i0),
+            basePos.getX(i1), basePos.getZ(i1),
+            basePos.getX(i2), basePos.getZ(i2),
+            0, triXZ
+          );
         }
+        baseGeo.dispose();
+
+        const vertCount = triXZ.length / 2;
+        const fillPositions = new Float32Array(vertCount * 3);
+        for (let i = 0; i < vertCount; i++) {
+          const vx = triXZ[i * 2];
+          const vz = triXZ[i * 2 + 1];
+          fillPositions[i * 3] = vx;
+          fillPositions[i * 3 + 1] = this.getTerrainY(vx, vz) + fillYOff;
+          fillPositions[i * 3 + 2] = vz;
+        }
+        const fillGeo = new THREE.BufferGeometry();
+        fillGeo.setAttribute('position', new THREE.BufferAttribute(fillPositions, 3));
         fillGeo.computeVertexNormals();
         const fillMat = new THREE.MeshBasicMaterial({
           color: hex,
           transparent: true,
-          opacity: 0.11,
+          opacity: 0.13,
+          depthTest: true,
           depthWrite: false,
+          polygonOffset: true,
+          polygonOffsetFactor: -2,
+          polygonOffsetUnits: -2,
           side: THREE.DoubleSide
         });
         const fillMesh = new THREE.Mesh(fillGeo, fillMat);
         fillMesh.renderOrder = 12;
         fillMesh.userData.zoneId = zone.id;
+        fillMesh.userData.zoneRole = 'fill';
         group.add(fillMesh);
 
-        // Тонкий контур полигона по рельефу (с разбиением сторон для плавного прилегания)
+        // Тонкий контур полигона по рельефу с адаптивным подразбиением каждого ребра
         const borderPts = [];
         for (let i = 0; i < pts.length; i++) {
           const a = pts[i], b = pts[(i + 1) % pts.length];
-          for (let s = 0; s < 10; s++) {
-            const u = s / 10;
+          const edgeLen = Math.hypot(b.x - a.x, b.z - a.z);
+          const segs = Math.max(4, Math.ceil(edgeLen / MAX_LINE_SEG));
+          for (let s = 0; s < segs; s++) {
+            const u = s / segs;
             const bx = a.x + (b.x - a.x) * u;
             const bz = a.z + (b.z - a.z) * u;
-            borderPts.push(new THREE.Vector3(bx, this.getTerrainY(bx, bz) + yOff + 0.00018, bz));
+            borderPts.push(new THREE.Vector3(bx, this.getTerrainY(bx, bz) + lineYOff, bz));
           }
         }
         const lineGeo = new THREE.BufferGeometry().setFromPoints(borderPts);
         const lineMat = new THREE.LineBasicMaterial({
           color: hex,
           transparent: true,
-          opacity: 0.62,
+          opacity: 0.72,
+          depthTest: true,
           depthWrite: false
         });
         const outline = new THREE.LineLoop(lineGeo, lineMat);
         outline.renderOrder = 13;
         outline.userData.zoneId = zone.id;
+        outline.userData.zoneRole = 'outline';
         group.add(outline);
       }
       group.visible = !!this.showDefenseZones;
@@ -3865,6 +4014,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       this._loadMapTiles();
       this._drapeBordersToTerrain();
       this._drapeDomesToTerrain();
+      this._buildDefenseZones3D();
       // Обновляем высоту всех батарей ПВО и ПУ угроз под рельеф
       this.systems.forEach((sys) => {
         const bat = this.batteryObjects && this.batteryObjects[sys.id];

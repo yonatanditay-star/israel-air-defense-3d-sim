@@ -1,6 +1,16 @@
 [build]
   publish = "."
 
+# Главная страница всегда проверяется на сервере, чтобы браузер сразу подхватывал новые ?v= скрипты
+[[headers]]
+  for = "/"
+  [headers.values]
+    Cache-Control = "public, max-age=0, must-revalidate"
+[[headers]]
+  for = "/index.html"
+  [headers.values]
+    Cache-Control = "public, max-age=0, must-revalidate"
+
 # Заранее скачанные тайлы EOX не меняются: браузер кэширует их на год
 [[headers]]
   for = "/tiles/*"

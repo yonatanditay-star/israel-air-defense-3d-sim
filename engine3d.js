@@ -279,79 +279,9 @@ float hazeLimit(float d, float camKm, float elev) {
   };
   const DEFENSE_ZONE_PRIORITY = { red: 0, orange: 1, purple: 2, blue: 3 };
   const DEFENSE_ZONE_COLORS = { red: 0xef4444, orange: 0xf59e0b, purple: 0xa78bfa, blue: 0x38bdf8 };
-  // Дефолтные зоны обороны: компактные полигоны по застройке / периметру баз / кластерам кибуцев (lat, lon).
-  // Леса, заповедники, дюны, поля, пустыни, водоёмы, Газа и города ПА намеренно не входят ни в один полигон.
-  const _zone = (id, preset, points) => ({ id, preset, isDefault: true, points });
-  const DEFAULT_DEFENSE_ZONES = [
-    // ---------- Красные (red: arrow-3 → arrow-2 → davids-sling → iron-dome) ----------
-    _zone('zone-gush-dan-red', 'red', [
-      [32.365, 34.840], [32.365, 34.880], [32.300, 34.905], [32.230, 34.915], [32.195, 34.940], [32.150, 34.940],
-      [32.100, 34.935], [32.050, 34.925], [32.010, 34.900], [31.975, 34.840], [31.935, 34.835], [31.930, 34.780],
-      [31.955, 34.735], [32.010, 34.730], [32.060, 34.745], [32.110, 34.765], [32.165, 34.785], [32.200, 34.800],
-      [32.285, 34.835], [32.335, 34.835]]),
-    _zone('zone-palmachim-red', 'red', [[31.915, 34.682], [31.915, 34.710], [31.882, 34.712], [31.880, 34.684]]),
-    _zone('zone-rehovot-lod-ramla-yavne-red', 'red', [
-      [31.945, 34.835], [31.968, 34.882], [31.968, 34.915], [31.932, 34.918], [31.905, 34.893], [31.858, 34.862],
-      [31.835, 34.850], [31.818, 34.825], [31.822, 34.795], [31.850, 34.770], [31.862, 34.725], [31.890, 34.722],
-      [31.905, 34.760], [31.920, 34.790]]),
-    _zone('zone-modiin-red', 'red', [[31.925, 34.990], [31.925, 35.045], [31.895, 35.050], [31.865, 35.030], [31.870, 34.990], [31.900, 34.975]]),
-    _zone('zone-jerusalem-red', 'red', [
-      [31.835, 35.185], [31.842, 35.235], [31.815, 35.255], [31.775, 35.262], [31.742, 35.235], [31.735, 35.190],
-      [31.752, 35.158], [31.785, 35.152], [31.815, 35.162]]),
-    _zone('zone-haifa-carmel-red', 'red', [
-      [32.838, 34.985], [32.828, 35.020], [32.800, 35.045], [32.775, 35.030], [32.755, 34.995], [32.745, 34.968],
-      [32.765, 34.955], [32.800, 34.955], [32.825, 34.963]]),
-    _zone('zone-krayot-red', 'red', [[32.855, 35.045], [32.860, 35.100], [32.835, 35.130], [32.805, 35.125], [32.800, 35.085], [32.820, 35.050]]),
-    _zone('zone-akko-red', 'red', [[32.945, 35.065], [32.945, 35.100], [32.915, 35.105], [32.905, 35.080], [32.920, 35.065]]),
-    _zone('zone-ramat-david-red', 'red', [[32.685, 35.155], [32.685, 35.210], [32.650, 35.215], [32.645, 35.160]]),
-    _zone('zone-nevatim-red', 'red', [[31.225, 34.985], [31.225, 35.040], [31.195, 35.045], [31.195, 34.990]]),
-    _zone('zone-dimona-red', 'red', [[31.085, 35.010], [31.085, 35.055], [31.055, 35.060], [31.050, 35.015]]),
-    _zone('zone-hatzerim-red', 'red', [[31.250, 34.645], [31.250, 34.690], [31.220, 34.690], [31.220, 34.645]]),
-    _zone('zone-ramon-red', 'red', [[30.795, 34.640], [30.795, 34.695], [30.760, 34.695], [30.760, 34.640]]),
-    // ---------- Оранжевые (orange: arrow-2 → davids-sling → iron-dome) ----------
-    _zone('zone-hadera-orange', 'orange', [[32.452, 34.890], [32.452, 34.945], [32.420, 34.950], [32.405, 34.915], [32.420, 34.890]]),
-    _zone('zone-caesarea-pardes-hana-orange', 'orange', [
-      [32.515, 34.885], [32.515, 34.935], [32.485, 34.995], [32.457, 34.990], [32.465, 34.950], [32.490, 34.895]]),
-    _zone('zone-zikhron-orange', 'orange', [[32.590, 34.940], [32.590, 34.975], [32.560, 34.980], [32.555, 34.945]]),
-    _zone('zone-ashdod-orange', 'orange', [[31.835, 34.640], [31.835, 34.680], [31.800, 34.700], [31.770, 34.685], [31.775, 34.642], [31.805, 34.636]]),
-    _zone('zone-ashkelon-orange', 'orange', [[31.700, 34.558], [31.700, 34.600], [31.675, 34.615], [31.645, 34.600], [31.645, 34.560], [31.670, 34.553]]),
-    _zone('zone-beit-shemesh-orange', 'orange', [[31.770, 34.965], [31.770, 35.010], [31.740, 35.015], [31.722, 34.990], [31.735, 34.960]]),
-    _zone('zone-kiryat-gat-orange', 'orange', [[31.635, 34.745], [31.635, 34.785], [31.600, 34.790], [31.585, 34.760], [31.605, 34.740]]),
-    _zone('zone-beersheva-orange', 'orange', [[31.285, 34.750], [31.290, 34.870], [31.260, 34.875], [31.220, 34.830], [31.215, 34.760], [31.245, 34.745]]),
-    _zone('zone-nahariya-orange', 'orange', [[33.025, 35.088], [33.025, 35.120], [33.000, 35.130], [32.985, 35.110], [32.990, 35.088], [33.010, 35.086]]),
-    _zone('zone-nazareth-orange', 'orange', [[32.730, 35.290], [32.730, 35.345], [32.700, 35.345], [32.675, 35.320], [32.680, 35.285], [32.705, 35.275]]),
-    _zone('zone-afula-orange', 'orange', [[32.625, 35.265], [32.625, 35.315], [32.595, 35.320], [32.585, 35.280]]),
-    _zone('zone-karmiel-orange', 'orange', [[32.935, 35.265], [32.935, 35.330], [32.905, 35.335], [32.895, 35.285]]),
-    // ---------- Фиолетовые (purple: davids-sling → iron-dome) ----------
-    _zone('zone-kiryat-shmona-purple', 'purple', [[33.230, 35.555], [33.230, 35.590], [33.200, 35.595], [33.188, 35.565], [33.205, 35.550]]),
-    _zone('zone-tiberias-purple', 'purple', [[32.820, 35.505], [32.820, 35.525], [32.795, 35.536], [32.765, 35.545], [32.755, 35.520], [32.780, 35.500]]),
-    _zone('zone-safed-purple', 'purple', [[32.985, 35.480], [32.985, 35.515], [32.955, 35.515], [32.950, 35.480]]),
-    _zone('zone-rosh-pinna-purple', 'purple', [[32.980, 35.530], [32.980, 35.555], [32.960, 35.555], [32.958, 35.530]]),
-    _zone('zone-maalot-tarshiha-purple', 'purple', [[33.035, 35.255], [33.035, 35.300], [33.005, 35.305], [33.000, 35.260]]),
-    _zone('zone-katzrin-purple', 'purple', [[33.005, 35.675], [33.005, 35.705], [32.980, 35.708], [32.975, 35.680]]),
-    _zone('zone-nafah-purple', 'purple', [[33.005, 35.850], [33.005, 35.885], [32.975, 35.885], [32.975, 35.850]]),
-    _zone('zone-beit-shean-purple', 'purple', [[32.515, 35.485], [32.515, 35.520], [32.490, 35.525], [32.482, 35.490]]),
-    _zone('zone-sderot-purple', 'purple', [[31.545, 34.580], [31.545, 34.615], [31.515, 34.620], [31.505, 34.585]]),
-    _zone('zone-netivot-purple', 'purple', [[31.440, 34.570], [31.440, 34.610], [31.410, 34.612], [31.405, 34.575]]),
-    _zone('zone-ofakim-purple', 'purple', [[31.330, 34.600], [31.330, 34.640], [31.300, 34.642], [31.298, 34.605]]),
-    _zone('zone-arad-purple', 'purple', [[31.275, 35.195], [31.275, 35.235], [31.250, 35.238], [31.245, 35.200]]),
-    _zone('zone-yeruham-purple', 'purple', [[31.000, 34.915], [31.000, 34.948], [30.975, 34.950], [30.972, 34.918]]),
-    _zone('zone-mitzpe-ramon-purple', 'purple', [[30.622, 34.785], [30.622, 34.815], [30.600, 34.818], [30.598, 34.788]]),
-    _zone('zone-eilat-purple', 'purple', [[29.600, 34.925], [29.600, 34.975], [29.570, 34.975], [29.552, 34.962], [29.548, 34.945], [29.555, 34.925]]),
-    _zone('zone-uvda-purple', 'purple', [[29.955, 34.915], [29.955, 34.960], [29.925, 34.960], [29.925, 34.915]]),
-    // ---------- Синие (blue: только iron-dome) ----------
-    _zone('zone-metula-blue', 'blue', [[33.288, 35.565], [33.288, 35.595], [33.265, 35.600], [33.260, 35.568]]),
-    _zone('zone-misgav-am-manara-blue', 'blue', [[33.255, 35.528], [33.255, 35.552], [33.205, 35.548], [33.178, 35.542], [33.178, 35.520], [33.205, 35.522]]),
-    _zone('zone-shlomi-hanita-blue', 'blue', [[33.090, 35.120], [33.090, 35.190], [33.065, 35.185], [33.062, 35.130]]),
-    _zone('zone-golan-north-blue', 'blue', [[33.285, 35.755], [33.285, 35.790], [33.140, 35.800], [33.110, 35.790], [33.115, 35.755], [33.230, 35.745]]),
-    _zone('zone-golan-south-blue', 'blue', [[32.795, 35.680], [32.795, 35.715], [32.765, 35.718], [32.762, 35.685]]),
-    _zone('zone-kfar-aza-blue', 'blue', [[31.500, 34.528], [31.500, 34.552], [31.470, 34.556], [31.470, 34.530]]),
-    _zone('zone-beeri-blue', 'blue', [[31.438, 34.490], [31.438, 34.515], [31.410, 34.518], [31.408, 34.492]]),
-    _zone('zone-nir-oz-blue', 'blue', [[31.330, 34.405], [31.330, 34.432], [31.305, 34.435], [31.303, 34.408]]),
-    _zone('zone-kerem-shalom-blue', 'blue', [[31.225, 34.292], [31.225, 34.312], [31.205, 34.312], [31.205, 34.292]]),
-    _zone('zone-ein-yahav-blue', 'blue', [[30.672, 35.190], [30.672, 35.215], [30.648, 35.217], [30.646, 35.192]]),
-    _zone('zone-yotvata-blue', 'blue', [[29.900, 35.045], [29.900, 35.075], [29.878, 35.078], [29.876, 35.048]])
-  ];
+  // Дефолтные зоны обороны: реальные контуры всех городов, местных советов, кибуцев, мошавов и стратегических баз Израиля
+  // (загружаются из defense-zones-data.js; Газа, ПА, леса, заповедники, пустыни и водоёмы не входят ни в один полигон).
+  const DEFAULT_DEFENSE_ZONES = Array.isArray(window.DEFAULT_DEFENSE_ZONES) ? window.DEFAULT_DEFENSE_ZONES : [];
   function pointInPolygonXZ(x, z, polyXZ) {
     if (!polyXZ || polyXZ.length < 3) return false;
     let inside = false;
@@ -3585,16 +3515,53 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
     }
 
     _initDefaultDefenseZones() {
-      this.defenseZones = DEFAULT_DEFENSE_ZONES.map((z) => {
+      const src = Array.isArray(window.DEFAULT_DEFENSE_ZONES) && window.DEFAULT_DEFENSE_ZONES.length
+        ? window.DEFAULT_DEFENSE_ZONES
+        : DEFAULT_DEFENSE_ZONES;
+      this.defenseZones = src.map((z) => {
         const xz = z.points.map(([lat, lon]) => window.latLonToXZ(lat, lon));
+        let x0 = Infinity, x1 = -Infinity, z0 = Infinity, z1 = -Infinity;
+        for (const q of xz) { if (q.x < x0) x0 = q.x; if (q.x > x1) x1 = q.x; if (q.z < z0) z0 = q.z; if (q.z > z1) z1 = q.z; }
         return {
           id: z.id,
+          name: z.name || z.id,
+          nameHe: z.nameHe || '',
           preset: z.preset,
           points: z.points.map((pt) => pt.slice()),
           isDefault: !!z.isDefault,
-          _xz: xz
+          _xz: xz,
+          _bb: [x0, x1, z0, z1]
         };
       });
+      this._defenseZoneGrid = null;
+      this._defenseZoneGridCount = -1;
+    }
+
+    _rebuildDefenseZoneGrid() {
+      const CELL = 5.0; // ~20 км ячейка пространственного хэша
+      const grid = new Map();
+      for (const zone of this.defenseZones) {
+        const poly = zone._xz || (zone._xz = zone.points.map(([lat, lon]) => window.latLonToXZ(lat, lon)));
+        if (!zone._bb) {
+          let x0 = Infinity, x1 = -Infinity, z0 = Infinity, z1 = -Infinity;
+          for (const q of poly) { if (q.x < x0) x0 = q.x; if (q.x > x1) x1 = q.x; if (q.z < z0) z0 = q.z; if (q.z > z1) z1 = q.z; }
+          zone._bb = [x0, x1, z0, z1];
+        }
+        const [x0, x1, z0, z1] = zone._bb;
+        const cx0 = Math.floor(x0 / CELL), cx1 = Math.floor(x1 / CELL);
+        const cz0 = Math.floor(z0 / CELL), cz1 = Math.floor(z1 / CELL);
+        for (let cx = cx0; cx <= cx1; cx++) {
+          for (let cz = cz0; cz <= cz1; cz++) {
+            const key = `${cx},${cz}`;
+            let arr = grid.get(key);
+            if (!arr) { arr = []; grid.set(key, arr); }
+            arr.push(zone);
+          }
+        }
+      }
+      this._defenseZoneGridCell = CELL;
+      this._defenseZoneGrid = grid;
+      this._defenseZoneGridCount = this.defenseZones.length;
     }
 
     _buildDefenseZones3D() {
@@ -3607,11 +3574,11 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       }
       const group = new THREE.Group();
       group.name = 'defenseZonesGroup';
-      // Шаг подразбиения подобран под компактные городские полигоны: ~1.8 км для заливки и ~0.9 км для контура.
-      // Вся геометрия одного цвета сливается в один Mesh и один LineSegments (всего 4 + 4 draw call'а на любое число зон).
-      const MAX_FILL_EDGE = 0.45;
-      const MAX_LINE_SEG = 0.22;
-      const MAX_SUBDIV_DEPTH = 6;
+      // Шаг подразбиения под 1100+ реальных контуров: ~2.6 км заливка и ~1.2 км контур.
+      // Вся геометрия одного цвета сливается в один Mesh и один LineSegments (всего 4 + 4 = 8 draw call'ов).
+      const MAX_FILL_EDGE = 0.65;
+      const MAX_LINE_SEG = 0.30;
+      const MAX_SUBDIV_DEPTH = 5;
 
       const subdivideTri = (ax, az, bx, bz, cx, cz, depth, out) => {
         const dAB = Math.hypot(bx - ax, bz - az);
@@ -3645,28 +3612,18 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
         const bk = buckets[zone.preset] || (buckets[zone.preset] = { fill: [], line: [], ids: [] });
         bk.ids.push(zone.id);
 
-        const shape = new THREE.Shape();
-        pts.forEach((p, i) => {
-          if (i === 0) shape.moveTo(p.x, -p.z);
-          else shape.lineTo(p.x, -p.z);
-        });
-        shape.closePath();
-        const baseGeo = new THREE.ShapeGeometry(shape);
-        baseGeo.rotateX(-Math.PI / 2);
-        const bp = baseGeo.attributes.position;
-        const bi = baseGeo.index;
-        const triCount = bi ? bi.count / 3 : bp.count / 3;
-        for (let t = 0; t < triCount; t++) {
-          const i0 = bi ? bi.getX(t * 3) : t * 3;
-          const i1 = bi ? bi.getX(t * 3 + 1) : t * 3 + 1;
-          const i2 = bi ? bi.getX(t * 3 + 2) : t * 3 + 2;
-          subdivideTri(bp.getX(i0), bp.getZ(i0), bp.getX(i1), bp.getZ(i1), bp.getX(i2), bp.getZ(i2), 0, bk.fill);
+        // Триангуляция реального контура напрямую без создания временных ShapeGeometry
+        const contour = pts.map((p) => new THREE.Vector2(p.x, p.z));
+        const faces = THREE.ShapeUtils.triangulateShape(contour, []);
+        for (let t = 0; t < faces.length; t++) {
+          const f = faces[t];
+          const p0 = pts[f[0]], p1 = pts[f[1]], p2 = pts[f[2]];
+          subdivideTri(p0.x, p0.z, p1.x, p1.z, p2.x, p2.z, 0, bk.fill);
         }
-        baseGeo.dispose();
 
         for (let i = 0; i < pts.length; i++) {
           const a = pts[i], b = pts[(i + 1) % pts.length];
-          const segs = Math.max(2, Math.ceil(Math.hypot(b.x - a.x, b.z - a.z) / MAX_LINE_SEG));
+          const segs = Math.max(1, Math.ceil(Math.hypot(b.x - a.x, b.z - a.z) / MAX_LINE_SEG));
           let px = a.x, pz = a.z;
           for (let s = 1; s <= segs; s++) {
             const u = s / segs;
@@ -3750,18 +3707,18 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
     // Определение приоритетной зоны обороны по прогнозируемой точке падения (red → orange → purple → blue)
     resolveDefenseZoneAt(x, z) {
       if (!this.defenseZones || !this.defenseZones.length) return null;
+      if (!this._defenseZoneGrid || this._defenseZoneGridCount !== this.defenseZones.length) {
+        this._rebuildDefenseZoneGrid();
+      }
+      const CELL = this._defenseZoneGridCell || 5.0;
+      const candidates = this._defenseZoneGrid.get(`${Math.floor(x / CELL)},${Math.floor(z / CELL)}`);
+      if (!candidates || !candidates.length) return null;
       let best = null;
       let bestPrio = Infinity;
-      for (const zone of this.defenseZones) {
-        const poly = zone._xz || (zone._xz = zone.points.map(([lat, lon]) => window.latLonToXZ(lat, lon)));
-        if (!zone._bb) {
-          let x0 = Infinity, x1 = -Infinity, z0 = Infinity, z1 = -Infinity;
-          for (const q of poly) { if (q.x < x0) x0 = q.x; if (q.x > x1) x1 = q.x; if (q.z < z0) z0 = q.z; if (q.z > z1) z1 = q.z; }
-          zone._bb = [x0, x1, z0, z1];
-        }
+      for (const zone of candidates) {
         const bb = zone._bb;
         if (x < bb[0] || x > bb[1] || z < bb[2] || z > bb[3]) continue;
-        if (!pointInPolygonXZ(x, z, poly)) continue;
+        if (!pointInPolygonXZ(x, z, zone._xz)) continue;
         const prio = DEFENSE_ZONE_PRIORITY[zone.preset] ?? 99;
         if (prio < bestPrio) {
           bestPrio = prio;

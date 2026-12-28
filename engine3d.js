@@ -481,6 +481,8 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
             }
           }`;
 
+  // Свои у каждой плитки только эти; остальное (кроме текстур) общее
+  const TILE_OWN_UNIFORMS = new Set(['diffuse', 'opacity', 'uvTransform', 'uv2Transform', 'reflectivity', 'refractionRatio', 'uTilePull', 'uSeamTile']);
   function setupTileShader(mat, seaMode, pullRank, tile, flat) {
     const seamOn = !!(seaMode && tile);
     if (seamOn) {
@@ -490,7 +492,8 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
     }
     mat.__pull = { value: pullRank * TILE_PULL_STEP };
     mat.__pullBase = pullRank * TILE_PULL_STEP;
-    mat.onBeforeCompile = (shader) => {
+    mat.onBeforeCompile = (shader, renderer) => {
+      if (renderer.shaderWarm) renderer.shaderWarm.share(mat, TILE_OWN_UNIFORMS); // дымка, вода и районы одни на все плитки
       shader.uniforms.uTilePull = mat.__pull;
       Object.assign(shader.uniforms, HAZE_UNIFORMS);
       if (seaMode) {
@@ -595,10 +598,11 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
     mesh.updateMatrix();
   }
   // Невидимые заготовки эффектов не пересчитывают свои матрицы, пока их не покажут
-  function skipHiddenMatrices(obj) {
+  // rest — раз в столько кадров скрытое всё же пересчитывается (там, где по нему что-то считают)
+  function skipHiddenMatrices(obj, rest = Infinity) {
     const base = obj.updateMatrixWorld;
     obj.updateMatrixWorld = function (force) {
-      if (this.visible) base.call(this, force);
+      if (this.visible || force || !(this.__idle = ((this.__idle || 0) + 1) % rest)) base.call(this, force); // явный пересчёт (пуск из скрытой батареи) идёт всегда
     };
   }
   function setTileRetired(mesh, retired) {
@@ -1147,6 +1151,184 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
     return dotTexture;
   }
 
+  // Карта погоды и шум облаков: чистый счёт без сцены, выполняется в отдельном потоке (_cloudMap)
+  function cloudWeatherData(W, H, lons, lats, seed) {
+    let rng = seed || 1337;
+    const rand = () => {
+      rng = (Math.imul(rng, 1664525) + 1013904223) >>> 0;
+      return rng / 4294967296;
+    };
+    const hash = (x, y) => {
+      let n = (Math.imul(x, 374761393) + Math.imul(y, 668265263) + seed) | 0;
+      n = Math.imul(n ^ (n >>> 13), 1274126177);
+      return ((n ^ (n >>> 16)) >>> 0) / 4294967295;
+    };
+    const noise = (x, y) => {
+      const ix = Math.floor(x), iy = Math.floor(y);
+      const fx = x - ix, fy = y - iy;
+      const ux = fx * fx * (3 - 2 * fx), uy = fy * fy * (3 - 2 * fy);
+      const a = hash(ix, iy), b = hash(ix + 1, iy), c = hash(ix, iy + 1), d = hash(ix + 1, iy + 1);
+      return a + (b - a) * ux + (c - a) * uy + (a - b - c + d) * ux * uy;
+    };
+    const fbm = (x, y, oct) => {
+      let v = 0, amp = 0.5, sum = 0;
+      for (let o = 0; o < oct; o++) {
+        v += noise(x, y) * amp;
+        sum += amp;
+        x = x * 2.03 + 17.1;
+        y = y * 2.03 + 9.7;
+        amp *= 0.5;
+      }
+      return v / sum;
+    };
+    const smooth = (a, b, v) => {
+      const t = Math.max(0, Math.min(1, (v - a) / (b - a)));
+      return t * t * (3 - 2 * t);
+    };
+
+    // Климат: где облака вероятнее (Европа, Чёрное море, Кавказ, тропики), где почти всегда ясно (Сахара, Аравия)
+    const zones = [
+      { lat: 50, lon: 25, rLat: 12, rLon: 34, k: 0.13 },
+      { lat: 41, lon: 41, rLat: 6, rLon: 14, k: 0.09 },
+      { lat: 37, lon: 18, rLat: 7, rLon: 16, k: 0.05 },
+      { lat: 6, lon: 30, rLat: 9, rLon: 60, k: 0.13 },
+      { lat: 25, lon: 12, rLat: 8, rLon: 24, k: -0.13 },
+      { lat: 22, lon: 48, rLat: 8, rLon: 12, k: -0.11 },
+      // Главный район игры: сплошной фронт здесь реже, чтобы карта оставалась читаемой
+      { lat: 31.8, lon: 35, rLat: 2.8, rLon: 2.8, k: -0.09 }
+    ];
+    // Циклоны: закрученные спирали облаков, каждый раз в других местах
+    const storms = [];
+    const stormCount = 2 + Math.floor(rand() * 3);
+    for (let i = 0; i < stormCount; i++) {
+      storms.push({ lat: 35 + rand() * 20, lon: -6 + rand() * 78, r: 4.5 + rand() * 4.5, turn: 2.2 + rand() * 1.6, ph: rand() * 6.28 });
+    }
+    // Атмосферные фронты: длинные изогнутые полосы
+    const fronts = [];
+    const frontCount = 3 + Math.floor(rand() * 3);
+    for (let i = 0; i < frontCount; i++) {
+      fronts.push({
+        lat: 18 + rand() * 34, lon: -4 + rand() * 80, ang: -0.9 + rand() * 1.5,
+        len: 9 + rand() * 13, wid: 0.9 + rand() * 1.5, bend: (rand() - 0.5) * 0.07
+      });
+    }
+
+    // Несколько кучевых полей всегда есть в районе Израиля, каждый раз в других местах
+    const local = [];
+    for (let i = 0; i < 5; i++) {
+      local.push({ lat: 29.4 + rand() * 5, lon: 31.6 + rand() * 6.4, rLat: 0.35 + rand() * 0.7, rLon: 0.5 + rand() * 1.1 });
+    }
+
+    const data = new Uint8Array(W * H * 4);
+    for (let y = 0; y < H; y++) {
+      for (let x = 0; x < W; x++) {
+        const ll = { lat: lats[y], lon: lons[x] };
+        const u = ll.lon * 0.11;
+        const v = ll.lat * 0.13;
+        // Искажение координат шумом даёт вытянутые, закрученные массивы вместо круглых пятен
+        const wx = (fbm(u + 31, v + 7, 3) - 0.5) * 3.4;
+        const wy = (fbm(u - 12, v + 53, 3) - 0.5) * 2.6;
+        let c = (fbm(u * 0.8 + wx, v * 1.25 + wy, 5) - 0.5) * 1.9 + 0.375;
+        const type = smooth(0.40, 0.58, fbm(u * 0.9 + 77 + wy * 0.4, v * 0.9 - 41, 3));
+        for (const z of zones) {
+          const dLat = (ll.lat - z.lat) / z.rLat;
+          const dLon = (ll.lon - z.lon) / z.rLon;
+          c += z.k * 1.35 * Math.exp(-(dLat * dLat + dLon * dLon));
+        }
+        // Поля мелких кучевых облаков хорошей погоды: рассыпаны везде, кроме сухих пустынь
+        const fair = fbm(u * 2.6 - wx * 0.6 + 140, v * 2.8 + wy * 0.6, 4);
+        c = Math.max(c, 0.36 + 0.28 * smooth(0.42, 0.64, fair) + (c < 0.22 ? -0.10 : 0));
+        for (const f of local) {
+          const dy = (ll.lat - f.lat) / f.rLat + wy * 0.5;
+          const dx = (ll.lon - f.lon) / f.rLon + wx * 0.4;
+          c = Math.max(c, 0.57 * Math.exp(-(dx * dx + dy * dy) * 0.7));
+        }
+        let strat = 0;
+        for (const s of storms) {
+          const dy = ll.lat - s.lat;
+          const dx = (ll.lon - s.lon) * 0.76;
+          const r = Math.hypot(dx, dy) / s.r;
+          if (r > 1.5) continue;
+          const arm = Math.cos(2 * (Math.atan2(dy, dx) + s.turn * Math.log(r + 0.12)) + s.ph + wx * 0.5);
+          const k = (smooth(1.5, 0.55, r) * (0.10 + 0.34 * smooth(-0.1, 0.9, arm)) + 0.22 * smooth(0.32, 0.1, r)) - 0.12 * smooth(1.5, 0.8, r) * smooth(0.1, -0.8, arm);
+          c += k;
+          strat = Math.max(strat, smooth(1.3, 0.4, r));
+        }
+        for (const f of fronts) {
+          const dy = ll.lat - f.lat + wy * 0.5;
+          const dx = (ll.lon - f.lon) * 0.85;
+          const along = dx * Math.cos(f.ang) + dy * Math.sin(f.ang);
+          const across = -dx * Math.sin(f.ang) + dy * Math.cos(f.ang) + f.bend * along * along;
+          const k = Math.exp(-Math.pow(along / f.len, 4) - Math.pow(across / f.wid, 2));
+          c += k * 0.30;
+          strat = Math.max(strat, k * 0.7);
+        }
+        const q = (y * W + x) * 4;
+        data[q] = Math.round(255 * Math.max(0, Math.min(0.90, c)));
+        data[q + 1] = Math.round(255 * type * (1 - strat * 0.8) * 0.9);
+        // Плавный сдвиг координат шума: узор не повторяется и не выстраивается в решётку
+        data[q + 2] = Math.round(255 * fbm(u * 1.9 + 211, v * 1.9 + 17, 2));
+        data[q + 3] = Math.round(255 * fbm(u * 1.9 - 63, v * 1.9 + 129, 2));
+      }
+    }
+    return data;
+  }
+
+  function cloudNoiseData(N) {
+    const data = new Uint8Array(N * N * 4);
+    const hash = (x, y, o) => {
+      let n = (Math.imul(x, 374761393) + Math.imul(y, 668265263) + Math.imul(o, 1442695041)) | 0;
+      n = Math.imul(n ^ (n >>> 13), 1274126177);
+      return ((n ^ (n >>> 16)) >>> 0) / 4294967295;
+    };
+    const R = new Float32Array(N * N);
+    const G = new Float32Array(N * N);
+    const addValue = (per, amp, o) => {
+      for (let y = 0; y < N; y++) {
+        const fy0 = (y / N) * per, iy = Math.floor(fy0), fy = fy0 - iy, uy = fy * fy * (3 - 2 * fy);
+        for (let x = 0; x < N; x++) {
+          const fx0 = (x / N) * per, ix = Math.floor(fx0), fx = fx0 - ix, ux = fx * fx * (3 - 2 * fx);
+          const x1 = (ix + 1) % per, y1 = (iy + 1) % per;
+          const a = hash(ix, iy, o), b = hash(x1, iy, o), c = hash(ix, y1, o), d = hash(x1, y1, o);
+          R[y * N + x] += (a + (b - a) * ux + (c - a) * uy + (a - b - c + d) * ux * uy) * amp;
+        }
+      }
+    };
+    const addWorley = (per, amp, o) => {
+      const px = new Float32Array(per * per), py = new Float32Array(per * per);
+      for (let j = 0; j < per; j++) for (let i = 0; i < per; i++) {
+        px[j * per + i] = hash(i, j, o);
+        py[j * per + i] = hash(i, j, o + 50);
+      }
+      for (let y = 0; y < N; y++) {
+        const fy = (y / N) * per, iy = Math.floor(fy);
+        for (let x = 0; x < N; x++) {
+          const fx = (x / N) * per, ix = Math.floor(fx);
+          let best = 9;
+          for (let j = -1; j <= 1; j++) for (let i = -1; i <= 1; i++) {
+            const k = ((iy + j + per) % per) * per + ((ix + i + per) % per);
+            const dx = ix + i + px[k] - fx, dy = iy + j + py[k] - fy;
+            const d = dx * dx + dy * dy;
+            if (d < best) best = d;
+          }
+          G[y * N + x] += Math.max(0, 1 - Math.sqrt(best)) * amp;
+        }
+      }
+    };
+    [[4, 0.5], [8, 0.27], [16, 0.14], [32, 0.08], [64, 0.045], [128, 0.025]].forEach(([p, a], i) => addValue(p, a, i + 1));
+    [[7, 0.5], [15, 0.28], [31, 0.15], [63, 0.07]].forEach(([p, a], i) => addWorley(p, a, i + 11));
+    // Растягиваем на весь диапазон 0..1, чтобы порог покрытия в шейдере работал предсказуемо
+    const norm = (src, ch) => {
+      let lo = Infinity, hi = -Infinity;
+      for (let i = 0; i < src.length; i++) { lo = Math.min(lo, src[i]); hi = Math.max(hi, src[i]); }
+      for (let i = 0; i < src.length; i++) data[i * 4 + ch] = Math.round((255 * (src[i] - lo)) / (hi - lo));
+    };
+    norm(R, 0);
+    norm(G, 1);
+    for (let i = 3; i < data.length; i += 4) data[i] = 255;
+    return data;
+  }
+
   class DefenseEngine3D {
     constructor(canvas, callbacks = {}) {
       this.canvas = canvas;
@@ -1229,6 +1411,8 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       this.lastTelemetryPush = 0;
       this.stats = { launched: 0, interceptorsLaunched: 0, intercepted: 0, missed: 0 };
 
+      // Карта на экране: можно качать тяжёлые записи ударов. Первый пуск не ждёт карту
+      window.PVO_MAP_READY = new Promise((done) => (this._mapReady = done));
       this._initThree();
       this.glowTex = this._makeSoftGlowTexture();
       this._warmQueue = ['uav', 'rocket', 'cruise', 'ghadr', 'ballistic', 'tamir', 'stunner', 'arrow2', 'arrow3'];
@@ -1319,6 +1503,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       this.shahabLaunchers = { ballisticMid: [], ballisticSpace: [] };
       this.padLaunchers = { drone: [], cruise: [] };
       this._buildThreatLauncherMarkers();
+      [this.batteryGroup, this.trailsGroup, this.israelPinnedGroup].forEach((g) => skipHiddenMatrices(g, 20));
 
       this.dragMode = null;
       this.lastMouse = { x: 0, y: 0 };
@@ -1347,6 +1532,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       this._pixelRatio = Math.min(window.devicePixelRatio || 1, this.touchUi ? 1.75 : 2);
       this.renderer.setPixelRatio(this._pixelRatio);
       this.renderer.setClearColor(0x040b15, 1);
+      this.shaderWarm = new window.ShaderWarm(this.renderer); // шейдеры собираются параллельно и не замораживают страницу (shader-warm.js)
 
       this.scene = new THREE.Scene();
 
@@ -2667,7 +2853,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
         HAZE_UNIFORMS.uHazeInCloud.value = 0;
         return; // выключенные прежние облака не строятся и не обновляются
       }
-      if (this._cloudJob) {
+      if (this._cloudJob && !this._cloudMapsLeft) {
         const t0 = performance.now();
         let done = false;
         while (!done && performance.now() - t0 < 7) done = this._cloudJob.next().done;
@@ -2678,7 +2864,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       this.cloudsGroup.position.x = wind;
       this.cloudMat.uniforms.uNearFade.value = film ? 0 : 1;
       this.cloudShadow.material.uniforms.uWind.value = wind;
-      this.cloudMat.uniforms.uPxPerUnit.value = this.canvas.clientHeight / (2 * Math.tan((this.camera.fov * Math.PI) / 360));
+      this.cloudMat.uniforms.uPxPerUnit.value = this._viewH / (2 * Math.tan((this.camera.fov * Math.PI) / 360));
       const cam = this.camera.position;
       // Камера в облаке: поле облачности под ней и высота в пределах яруса; плавно, без скачков
       let inside = 0;
@@ -2854,194 +3040,33 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
 
     // Карта погоды на всю карту мира симулятора: R — покрытие, G — тип (слоистые/кучевые). Каждый вход — новая.
     _makeWeatherMap(rect) {
-      const seed = (Math.random() * 0x7fffffff) | 0;
-      let rng = seed || 1337;
-      const rand = () => {
-        rng = (Math.imul(rng, 1664525) + 1013904223) >>> 0;
-        return rng / 4294967296;
-      };
-      const hash = (x, y) => {
-        let n = (Math.imul(x, 374761393) + Math.imul(y, 668265263) + seed) | 0;
-        n = Math.imul(n ^ (n >>> 13), 1274126177);
-        return ((n ^ (n >>> 16)) >>> 0) / 4294967295;
-      };
-      const noise = (x, y) => {
-        const ix = Math.floor(x), iy = Math.floor(y);
-        const fx = x - ix, fy = y - iy;
-        const ux = fx * fx * (3 - 2 * fx), uy = fy * fy * (3 - 2 * fy);
-        const a = hash(ix, iy), b = hash(ix + 1, iy), c = hash(ix, iy + 1), d = hash(ix + 1, iy + 1);
-        return a + (b - a) * ux + (c - a) * uy + (a - b - c + d) * ux * uy;
-      };
-      const fbm = (x, y, oct) => {
-        let v = 0, amp = 0.5, sum = 0;
-        for (let o = 0; o < oct; o++) {
-          v += noise(x, y) * amp;
-          sum += amp;
-          x = x * 2.03 + 17.1;
-          y = y * 2.03 + 9.7;
-          amp *= 0.5;
-        }
-        return v / sum;
-      };
-      const smooth = (a, b, v) => {
-        const t = Math.max(0, Math.min(1, (v - a) / (b - a)));
-        return t * t * (3 - 2 * t);
-      };
-
-      // Климат: где облака вероятнее (Европа, Чёрное море, Кавказ, тропики), где почти всегда ясно (Сахара, Аравия)
-      const zones = [
-        { lat: 50, lon: 25, rLat: 12, rLon: 34, k: 0.13 },
-        { lat: 41, lon: 41, rLat: 6, rLon: 14, k: 0.09 },
-        { lat: 37, lon: 18, rLat: 7, rLon: 16, k: 0.05 },
-        { lat: 6, lon: 30, rLat: 9, rLon: 60, k: 0.13 },
-        { lat: 25, lon: 12, rLat: 8, rLon: 24, k: -0.13 },
-        { lat: 22, lon: 48, rLat: 8, rLon: 12, k: -0.11 },
-        // Главный район игры: сплошной фронт здесь реже, чтобы карта оставалась читаемой
-        { lat: 31.8, lon: 35, rLat: 2.8, rLon: 2.8, k: -0.09 }
-      ];
-      // Циклоны: закрученные спирали облаков, каждый раз в других местах
-      const storms = [];
-      const stormCount = 2 + Math.floor(rand() * 3);
-      for (let i = 0; i < stormCount; i++) {
-        storms.push({ lat: 35 + rand() * 20, lon: -6 + rand() * 78, r: 4.5 + rand() * 4.5, turn: 2.2 + rand() * 1.6, ph: rand() * 6.28 });
-      }
-      // Атмосферные фронты: длинные изогнутые полосы
-      const fronts = [];
-      const frontCount = 3 + Math.floor(rand() * 3);
-      for (let i = 0; i < frontCount; i++) {
-        fronts.push({
-          lat: 18 + rand() * 34, lon: -4 + rand() * 80, ang: -0.9 + rand() * 1.5,
-          len: 9 + rand() * 13, wid: 0.9 + rand() * 1.5, bend: (rand() - 0.5) * 0.07
-        });
-      }
-
-      // Несколько кучевых полей всегда есть в районе Израиля, каждый раз в других местах
-      const local = [];
-      for (let i = 0; i < 5; i++) {
-        local.push({ lat: 29.4 + rand() * 5, lon: 31.6 + rand() * 6.4, rLat: 0.35 + rand() * 0.7, rLon: 0.5 + rand() * 1.1 });
-      }
-
-      const W = 768;
-      const H = Math.round((W * rect.w) / rect.z);
-      const data = new Uint8Array(W * H * 4);
-      for (let y = 0; y < H; y++) {
-        for (let x = 0; x < W; x++) {
-          const ll = window.xzToLatLon(rect.x + ((x + 0.5) / W) * rect.z, rect.y + ((y + 0.5) / H) * rect.w);
-          const u = ll.lon * 0.11;
-          const v = ll.lat * 0.13;
-          // Искажение координат шумом даёт вытянутые, закрученные массивы вместо круглых пятен
-          const wx = (fbm(u + 31, v + 7, 3) - 0.5) * 3.4;
-          const wy = (fbm(u - 12, v + 53, 3) - 0.5) * 2.6;
-          let c = (fbm(u * 0.8 + wx, v * 1.25 + wy, 5) - 0.5) * 1.9 + 0.375;
-          const type = smooth(0.40, 0.58, fbm(u * 0.9 + 77 + wy * 0.4, v * 0.9 - 41, 3));
-          for (const z of zones) {
-            const dLat = (ll.lat - z.lat) / z.rLat;
-            const dLon = (ll.lon - z.lon) / z.rLon;
-            c += z.k * 1.35 * Math.exp(-(dLat * dLat + dLon * dLon));
-          }
-          // Поля мелких кучевых облаков хорошей погоды: рассыпаны везде, кроме сухих пустынь
-          const fair = fbm(u * 2.6 - wx * 0.6 + 140, v * 2.8 + wy * 0.6, 4);
-          c = Math.max(c, 0.36 + 0.28 * smooth(0.42, 0.64, fair) + (c < 0.22 ? -0.10 : 0));
-          for (const f of local) {
-            const dy = (ll.lat - f.lat) / f.rLat + wy * 0.5;
-            const dx = (ll.lon - f.lon) / f.rLon + wx * 0.4;
-            c = Math.max(c, 0.57 * Math.exp(-(dx * dx + dy * dy) * 0.7));
-          }
-          let strat = 0;
-          for (const s of storms) {
-            const dy = ll.lat - s.lat;
-            const dx = (ll.lon - s.lon) * 0.76;
-            const r = Math.hypot(dx, dy) / s.r;
-            if (r > 1.5) continue;
-            const arm = Math.cos(2 * (Math.atan2(dy, dx) + s.turn * Math.log(r + 0.12)) + s.ph + wx * 0.5);
-            const k = (smooth(1.5, 0.55, r) * (0.10 + 0.34 * smooth(-0.1, 0.9, arm)) + 0.22 * smooth(0.32, 0.1, r)) - 0.12 * smooth(1.5, 0.8, r) * smooth(0.1, -0.8, arm);
-            c += k;
-            strat = Math.max(strat, smooth(1.3, 0.4, r));
-          }
-          for (const f of fronts) {
-            const dy = ll.lat - f.lat + wy * 0.5;
-            const dx = (ll.lon - f.lon) * 0.85;
-            const along = dx * Math.cos(f.ang) + dy * Math.sin(f.ang);
-            const across = -dx * Math.sin(f.ang) + dy * Math.cos(f.ang) + f.bend * along * along;
-            const k = Math.exp(-Math.pow(along / f.len, 4) - Math.pow(across / f.wid, 2));
-            c += k * 0.30;
-            strat = Math.max(strat, k * 0.7);
-          }
-          const q = (y * W + x) * 4;
-          data[q] = Math.round(255 * Math.max(0, Math.min(0.90, c)));
-          data[q + 1] = Math.round(255 * type * (1 - strat * 0.8) * 0.9);
-          // Плавный сдвиг координат шума: узор не повторяется и не выстраивается в решётку
-          data[q + 2] = Math.round(255 * fbm(u * 1.9 + 211, v * 1.9 + 17, 2));
-          data[q + 3] = Math.round(255 * fbm(u * 1.9 - 63, v * 1.9 + 129, 2));
-        }
-      }
-      const tex = new THREE.DataTexture(data, W, H, THREE.RGBAFormat);
+      const W = 768, H = Math.round((W * rect.w) / rect.z);
+      const lons = Float64Array.from({ length: W }, (_, x) => window.xzToLatLon(rect.x + ((x + 0.5) / W) * rect.z, 0).lon);
+      const lats = Float64Array.from({ length: H }, (_, y) => window.xzToLatLon(0, rect.y + ((y + 0.5) / H) * rect.w).lat);
+      const tex = new THREE.DataTexture(new Uint8Array(W * H * 4), W, H, THREE.RGBAFormat);
       tex.minFilter = tex.magFilter = THREE.LinearFilter;
       tex.generateMipmaps = false;
       tex.needsUpdate = true;
+      this._cloudMap(tex, cloudWeatherData, [W, H, lons, lats, (Math.random() * 0x7fffffff) | 0]);
       return tex;
+    }
+
+    // Карты облаков считаются в отдельном потоке (offload.js); облачка расставляются, когда готовы обе
+    _cloudMap(tex, fn, args) {
+      this._cloudMapsLeft = (this._cloudMapsLeft || 0) + 1;
+      window.offload(fn, args, (data) => { tex.image.data.set(data); tex.needsUpdate = true; this._cloudMapsLeft--; });
     }
 
     // Бесшовная текстура шума 512×512: R — мягкий фрактальный шум, G — «клубы» (обратный ячеистый шум) для кучевых облаков
     _makeCloudNoise() {
       const N = 512;
-      const data = new Uint8Array(N * N * 4);
-      const hash = (x, y, o) => {
-        let n = (Math.imul(x, 374761393) + Math.imul(y, 668265263) + Math.imul(o, 1442695041)) | 0;
-        n = Math.imul(n ^ (n >>> 13), 1274126177);
-        return ((n ^ (n >>> 16)) >>> 0) / 4294967295;
-      };
-      const R = new Float32Array(N * N);
-      const G = new Float32Array(N * N);
-      const addValue = (per, amp, o) => {
-        for (let y = 0; y < N; y++) {
-          const fy0 = (y / N) * per, iy = Math.floor(fy0), fy = fy0 - iy, uy = fy * fy * (3 - 2 * fy);
-          for (let x = 0; x < N; x++) {
-            const fx0 = (x / N) * per, ix = Math.floor(fx0), fx = fx0 - ix, ux = fx * fx * (3 - 2 * fx);
-            const x1 = (ix + 1) % per, y1 = (iy + 1) % per;
-            const a = hash(ix, iy, o), b = hash(x1, iy, o), c = hash(ix, y1, o), d = hash(x1, y1, o);
-            R[y * N + x] += (a + (b - a) * ux + (c - a) * uy + (a - b - c + d) * ux * uy) * amp;
-          }
-        }
-      };
-      const addWorley = (per, amp, o) => {
-        const px = new Float32Array(per * per), py = new Float32Array(per * per);
-        for (let j = 0; j < per; j++) for (let i = 0; i < per; i++) {
-          px[j * per + i] = hash(i, j, o);
-          py[j * per + i] = hash(i, j, o + 50);
-        }
-        for (let y = 0; y < N; y++) {
-          const fy = (y / N) * per, iy = Math.floor(fy);
-          for (let x = 0; x < N; x++) {
-            const fx = (x / N) * per, ix = Math.floor(fx);
-            let best = 9;
-            for (let j = -1; j <= 1; j++) for (let i = -1; i <= 1; i++) {
-              const k = ((iy + j + per) % per) * per + ((ix + i + per) % per);
-              const dx = ix + i + px[k] - fx, dy = iy + j + py[k] - fy;
-              const d = dx * dx + dy * dy;
-              if (d < best) best = d;
-            }
-            G[y * N + x] += Math.max(0, 1 - Math.sqrt(best)) * amp;
-          }
-        }
-      };
-      [[4, 0.5], [8, 0.27], [16, 0.14], [32, 0.08], [64, 0.045], [128, 0.025]].forEach(([p, a], i) => addValue(p, a, i + 1));
-      [[7, 0.5], [15, 0.28], [31, 0.15], [63, 0.07]].forEach(([p, a], i) => addWorley(p, a, i + 11));
-      // Растягиваем на весь диапазон 0..1, чтобы порог покрытия в шейдере работал предсказуемо
-      const norm = (src, ch) => {
-        let lo = Infinity, hi = -Infinity;
-        for (let i = 0; i < src.length; i++) { lo = Math.min(lo, src[i]); hi = Math.max(hi, src[i]); }
-        for (let i = 0; i < src.length; i++) data[i * 4 + ch] = Math.round((255 * (src[i] - lo)) / (hi - lo));
-      };
-      norm(R, 0);
-      norm(G, 1);
-      for (let i = 3; i < data.length; i += 4) data[i] = 255;
-      const tex = new THREE.DataTexture(data, N, N, THREE.RGBAFormat);
+      const tex = new THREE.DataTexture(new Uint8Array(N * N * 4), N, N, THREE.RGBAFormat);
       tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
       tex.minFilter = THREE.LinearMipmapLinearFilter;
       tex.magFilter = THREE.LinearFilter;
       tex.generateMipmaps = true;
       tex.needsUpdate = true;
+      this._cloudMap(tex, cloudNoiseData, [N]);
       return tex;
     }
 
@@ -6566,6 +6591,7 @@ ${LOG_V}${air}${traj}
       const mesh = new THREE.Mesh(is3DRelief ? new THREE.BufferGeometry() : buildGeo(), mat);
       mesh.position.set(cx, 0, cz);
       mesh.renderOrder = renderOrder;
+      if (!transparent) mesh.userData.tile = { z, x: tx, y: ty };
       const show = (tex) => {
         if (mesh.geometry.attributes.position === undefined) mesh.geometry = buildGeo();
         mat.map = tex;
@@ -7395,6 +7421,52 @@ ${LOG_V}${air}${traj}
     }
 
     // Удаляет старые тайлы только после полной загрузки и проявления новых (0 вспышек и 0 зависаний на 404/заглушках!)
+    // Плитки грубых слоёв, целиком закрытые готовыми плитками точного слоя, не рисуются: на экране их не видно, а стоили
+    // они треть всех отрисовок и по лишнему полному проходу экрана на каждый слой. Закрывают только слои Z ≤ 10: у Z11+
+    // вода прозрачная. Соседи по краю тоже должны быть закрыты, иначе под приподнятый рельеф был бы виден просвет
+    _hideCoveredTiles() {
+      const solid = this._solidTiles || (this._solidTiles = [new Map(), new Map()]);
+      const cells = [this.dynamicBaseGroup, this.midBaseGroup];
+      let sig = '';
+      cells.forEach((g, i) => {
+        const byZ = solid[i];
+        for (const set of byZ.values()) set.clear();
+        let n = 0, h = 0;
+        for (const m of g.children) {
+          const t = m.userData.tile, ud = m.material.userData;
+          if (!t || t.z > 10 || !ud.loaded || !ud.is3DRelief || !m.visible || m.material.opacity < ud.targetOpacity || ud.targetOpacity < 1) continue;
+          let set = byZ.get(t.z);
+          if (!set) byZ.set(t.z, (set = new Set()));
+          const k = t.x * 65536 + t.y;
+          set.add(k);
+          n++;
+          h = (h + Math.imul(k + t.z, 2654435761)) | 0;
+        }
+        sig += `${n}:${h}|${g.visible ? 1 : 0}|`;
+      });
+      sig += `${this.midBaseGroup.children.length}:${this.baseGroup5.children.length}:${this.baseGroup4.children.length}`;
+      if (sig === this._solidSig) return;
+      this._solidSig = sig;
+      const covered = (t, byZ) => {
+        for (const [z, set] of byZ) {
+          const d = z - t.z;
+          if (d < 1 || set.size < (1 << d) * (1 << d)) continue;
+          const x0 = (t.x << d) - 1, x1 = ((t.x + 1) << d), y0 = (t.y << d) - 1, y1 = ((t.y + 1) << d);
+          let all = true;
+          for (let x = x0; x <= x1 && all; x++) for (let y = y0; y <= y1; y++) if (!set.has(x * 65536 + y)) { all = false; break; }
+          if (all) return true;
+        }
+        return false;
+      };
+      const mark = (g, over) => {
+        for (const m of g.children) if (m.userData.tile) m.layers.mask = over.some((b) => covered(m.userData.tile, b)) ? 0 : 1;
+      };
+      const dyn = this.dynamicBaseGroup.visible ? [solid[0]] : [], both = this.midBaseGroup.visible ? [...dyn, solid[1]] : dyn;
+      mark(this.midBaseGroup, dyn);
+      mark(this.baseGroup5, both);
+      mark(this.baseGroup4, both);
+    }
+
     _cleanupRetiredTiles(tileMap, baseGroup, labelGroup) {
       let activeTotal = 0;
       let activeReady = 0;
@@ -7863,48 +7935,89 @@ ${LOG_V}${air}${traj}
         this._warmMesh = null;
       }
       const type = this._warmQueue.pop();
-      if (!type) return;
-      const m = this._createVehicleMesh(type, 0xffffff);
-      m.traverse((o) => (o.frustumCulled = false));
-      m.scale.setScalar(1e-7);
+      if (type) { // сначала модели собираются, а их шейдеры уходят видеокарте
+        const m = this._createVehicleMesh(type, 0xffffff);
+        m.traverse((o) => (o.frustumCulled = false));
+        m.scale.setScalar(1e-7);
+        (this._warmModels = this._warmModels || []).push([m, this.shaderWarm.add(this.scene, this.camera, (fn) => m.traverse(fn))]);
+        return;
+      }
+      const i = this._warmModels.findIndex(([, ready]) => ready() || this._warmLate());
+      if (i < 0) return;
+      const m = this._warmModels.splice(i, 1)[0][0];
       m.position.copy(this.camera.position).addScaledVector(this.camera.getWorldDirection(new THREE.Vector3()), 5);
       this.scene.add(m);
       this._warmMesh = m;
     }
 
+    // Видеокарта так и не ответила, что шейдеры готовы: дальше ждать нечего, они дособираются при отрисовке
+    _warmLate() { return performance.now() - this._firstDraw > 30000; }
+
+    // Шейдеры всего скрытого (взрывы, ступени, эффекты) уходят видеокарте разом
+    _warmBlasts() {
+      const undo = this.spentStages && this.spentStages.fall && this.spentStages.fall.warm();
+      this._blastsReady = this.shaderWarm.add(this.scene, this.camera, (fn) => this.scene.traverse(fn));
+      if (undo) undo();
+      this._buildWarmList();
+      const tiles = this.shaderWarm.add(this._warmScene, this.camera, (fn) => this._warmList.forEach(fn)), rest = this._blastsReady;
+      this._blastsReady = () => rest() && tiles();
+    }
+
+    // Первый кадр рисуется, когда готовы шейдеры того, что на нём видно. До этого меню и кнопки уже работают
+    _firstFrameReady() {
+      if (this._firstDraw) return true;
+      const now = performance.now();
+      if (!this._firstWait) {
+        this._firstWait = this.shaderWarm.add(this.scene, this.camera, (fn) => this.scene.traverseVisible((o) => { if (o.layers.test(this.camera.layers)) fn(o); }));
+        this._firstWaitAt = now;
+      }
+      if (!this._firstWait() && now - this._firstWaitAt < 15000) return false;
+      this._firstDraw = now;
+      return true;
+    }
+
     // Шейдеры плиток карты собирались по 0,25–0,3 с прямо в игре: на старте, при первом спуске к земле и при первом
     // отдалении. Здесь все варианты собираются заранее, по одному за несколько кадров. Затем каждый скрытый эффект один раз
     // рисуется в крошечную картинку: видеокарта готовит его до боя, а не в миг первого удара
-    _warmDraws() {
-      if (!this._warmList) {
-        const list = (this._warmList = []), geo = new THREE.PlaneGeometry(1e-6, 1e-6), px = new THREE.DataTexture(new Uint8Array(4), 1, 1);
-        geo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(12), 3));
-        px.needsUpdate = true;
-        const tile = { z: 8, x: 0, y: 0 };
-        for (const [sea, flat, map, am] of [['tint', false, 1, 0], ['cut', false, 1, 0], ['tint', true, 0, 1], ['tint', true, 1, 1]]) {
-          const m = new THREE.MeshBasicMaterial({ vertexColors: !flat, transparent: true, opacity: 0, map: map ? px : null, alphaMap: am ? px : null, depthWrite: false });
-          setupTileShader(m, sea, 0, tile, flat);
-          list.push(new THREE.Mesh(geo, m)); // материалы остаются в памяти: пока они есть, шейдер не выгружается
-        }
-        const seen = new Set();
-        const walk = (o, hidden) => {
-          const h = hidden || !o.visible || !o.layers.test(this.camera.layers), m = o.material, g = o.geometry;
-          if (h && m && !Array.isArray(m) && !m.lights && (m.isShaderMaterial || m.isMeshBasicMaterial || m.isPointsMaterial || m.isLineBasicMaterial) && g && g.attributes.position && !seen.has(m)) {
-            seen.add(m);
-            const q = o.isInstancedMesh ? new THREE.InstancedMesh(g, m, 1) : o.isPoints ? new THREE.Points(g, m) : o.isLineSegments ? new THREE.LineSegments(g, m) : o.isLine ? new THREE.Line(g, m) : o.isMesh ? new THREE.Mesh(g, m) : null;
-            if (q && o.instanceColor) q.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(3), 3);
-            if (q) list.push(q);
-          }
-          for (const c of o.children) walk(c, h);
-        };
-        walk(this.scene, false);
-        this._warmLeft = list.length;
-        this._warmScene = new THREE.Scene();
-        this._warmScene.fog = this.scene.fog;
-        this.scene.traverseVisible((o) => { if (o.isLight) this._warmScene.add(o.clone()); }); // число ламп входит в ключ шейдера
-        this._warmTarget = new THREE.WebGLRenderTarget(4, 4);
-        this._warmTarget.texture.encoding = this.renderer.outputEncoding;
+    _buildWarmList() {
+      const list = (this._warmList = []), geo = new THREE.PlaneGeometry(1e-6, 1e-6), px = new THREE.DataTexture(new Uint8Array(4), 1, 1);
+      geo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(12), 3));
+      px.needsUpdate = true;
+      const tile = { z: 8, x: 0, y: 0 };
+      for (const [sea, flat, map, am] of [['tint', false, 1, 0], ['cut', false, 1, 0], ['tint', true, 0, 1], ['tint', true, 1, 1]]) {
+        const m = new THREE.MeshBasicMaterial({ vertexColors: !flat, transparent: true, opacity: 0, map: map ? px : null, alphaMap: am ? px : null, depthWrite: false });
+        setupTileShader(m, sea, 0, tile, flat);
+        list.push(new THREE.Mesh(geo, m)); // материалы остаются в памяти: пока они есть, шейдер не выгружается
       }
+      // По одному объекту на шейдер с его текстурами: полторы тысячи одинаковых заготовок грелись больше 15 с
+      const seen = new Set(), keys = new Set();
+      const fresh = (m) => {
+        const s = this.renderer.properties.get(m), tex = [];
+        for (const k in s.uniforms) { const v = s.uniforms[k].value; if (v && v.isTexture) tex.push(v.uuid); }
+        if (m.map) tex.push(m.map.uuid);
+        const k = (s.currentProgram ? s.currentProgram.id : m.uuid) + tex.join();
+        return !keys.has(k) && !!keys.add(k);
+      };
+      const walk = (o, hidden) => {
+        const h = hidden || !o.visible || !o.layers.test(this.camera.layers), m = o.material, g = o.geometry;
+        if (h && m && !Array.isArray(m) && !m.lights && (m.isShaderMaterial || m.isMeshBasicMaterial || m.isPointsMaterial || m.isLineBasicMaterial) && g && g.attributes.position && !seen.has(m)) {
+          seen.add(m);
+          const q = !fresh(m) ? null : o.isInstancedMesh ? new THREE.InstancedMesh(g, m, 1) : o.isPoints ? new THREE.Points(g, m) : o.isLineSegments ? new THREE.LineSegments(g, m) : o.isLine ? new THREE.Line(g, m) : o.isMesh ? new THREE.Mesh(g, m) : null;
+          if (q && o.instanceColor) q.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(3), 3);
+          if (q) list.push(q);
+        }
+        for (const c of o.children) walk(c, h);
+      };
+      walk(this.scene, false);
+      this._warmLeft = list.length;
+      this._warmScene = new THREE.Scene();
+      this._warmScene.fog = this.scene.fog;
+      this.scene.traverseVisible((o) => { if (o.isLight) this._warmScene.add(o.clone()); }); // число ламп входит в ключ шейдера
+      this._warmTarget = new THREE.WebGLRenderTarget(4, 4);
+      this._warmTarget.texture.encoding = this.renderer.outputEncoding;
+    }
+
+    _warmDraws() {
       this._warmTick = (this._warmTick || 0) + 1;
       if (this._warmTick % 3) return;
       const done = this._warmList.length - this._warmLeft, n = done < 4 ? 1 : 4, was = this.renderer.getRenderTarget();
@@ -12498,6 +12611,7 @@ ${LOG_V}${air}${traj}
     _resize() {
       const rect = this.canvas.parentElement.getBoundingClientRect();
       this.renderer.setSize(rect.width, rect.height, false);
+      this._viewH = this.canvas.clientHeight; // читать размер у страницы каждый кадр дорого
       BORDER_PX.value.set(2 / rect.width, 2 / rect.height).multiplyScalar(this.touchUi ? 0.8 : 1);
       this.camera.aspect = rect.width / Math.max(1, rect.height);
       this.camera.updateProjectionMatrix();
@@ -12965,11 +13079,11 @@ ${LOG_V}${air}${traj}
       let hitHiDt = maxDt;
       let hitLoT = simT;
       let hitHiT = Math.min(0.995, simT);
+      let curPos = isBallistic ? this._threatPosAt(threat, hitHiT) : null; // дальше это точка прошлого шага, второй раз не считается
 
       for (let s = 1; s <= samples; s++) {
         const midEl = simEl + dtStep * 0.5;
         const accel = this._accelFactor(midEl, threat.boostSec);
-        const curPos = this._threatPosAt(threat, Math.min(0.995, simT));
         const mod = isBallistic ? this._ballisticSpeedMod(threat, simT, curPos.y / window.KM_TO_UNITS) : 1.0;
         const nextT = Math.min(0.995, simT + (dtStep / threat.durationSec) * accel * mod);
         const curDt = s * dtStep;
@@ -12987,6 +13101,7 @@ ${LOG_V}${air}${traj}
         prevDt = curDt;
         prevT = nextT;
         prevEl = simEl + dtStep;
+        curPos = pTh;
         simT = nextT;
         simEl += dtStep;
         if (simT >= 0.995) {
@@ -14922,6 +15037,21 @@ ${LOG_V}${air}${traj}
         return { sys, rule, solved: null, readyToFire: false, scoreT: 1 };
       }
 
+      // Проверка, пролетает ли вообще траектория угрозы в пределах радиуса этой батареи (до решателя встречи: он в десятки раз дороже)
+      const minDistToTrajKm = (() => {
+        let best = Infinity;
+        for (let k = 0; k <= 12; k++) {
+          const tt = threat.t + (1 - threat.t) * (k / 12);
+          const p = this._threatPosAt(threat, Math.min(1, tt));
+          const d = Math.hypot(p.x - batPos.x, p.z - batPos.z) / window.KM_TO_UNITS;
+          if (d < best) best = d;
+        }
+        return best;
+      })();
+      if (minDistToTrajKm > rule.maxRangeKm * 1.02) {
+        return null;
+      }
+
       const solved = this._solveExactIntercept(batPos, 0, sid === 'davids-sling' ? 'stunner' : boostSec, icSpeedKmS, threat);
       const hitPt = solved.point;
       const hitAltKm = hitPt.y / window.KM_TO_UNITS;
@@ -14960,21 +15090,6 @@ ${LOG_V}${air}${traj}
         if (chaseDot > 0.75 && impactFromBatKm > 45 && icSpeedKmS <= (threat.maxSpeedKmS || 1) * 1.45) {
           return null;
         }
-      }
-
-      // Проверка, пролетает ли вообще траектория угрозы в пределах радиуса этой батареи
-      const minDistToTrajKm = (() => {
-        let best = Infinity;
-        for (let k = 0; k <= 12; k++) {
-          const tt = threat.t + (1 - threat.t) * (k / 12);
-          const p = this._threatPosAt(threat, Math.min(1, tt));
-          const d = Math.hypot(p.x - batPos.x, p.z - batPos.z) / window.KM_TO_UNITS;
-          if (d < best) best = d;
-        }
-        return best;
-      })();
-      if (minDistToTrajKm > rule.maxRangeKm * 1.02) {
-        return null;
       }
 
       const inEnvelopeNow =
@@ -17242,7 +17357,9 @@ const flash0 = this.particles.length;
           // Система боевого управления (BMC — Multi-Battery Layered Defense Handoff / Shoot-Look-Shoot):
           // выбирает ближайшую/лучшую батарею без погони вдогон и перенацеливает при отключении верхнего эшелона!
           if (!threat.interceptorLaunched && threat.elapsedSim - (threat.lastBmcCheckSim || -1) >= 0.25) {
-            threat.lastBmcCheckSim = threat.elapsedSim;
+            // Цели одного залпа проверяются вразнобой: раньше все попадали в один кадр, и он замирал каждые 0,25 с
+            const spread = threat.lastBmcCheckSim === -1 && this._simFxOn() ? (this._bmcPhase = ((this._bmcPhase || 0) + 0.618034) % 1) * 0.25 : 0;
+            threat.lastBmcCheckSim = threat.elapsedSim - spread;
             const bmcNow = this._selectBmcAssignment(threat, pos);
             const prevSys = threat.assignedSystem;
             const nextSys = bmcNow ? bmcNow.sys : null;
@@ -18346,10 +18463,12 @@ const flash0 = this.particles.length;
         this._updateDynamicTiles(groundDist, fastChase);
       }
 
-      if (this._warmMesh || this._warmQueue.length) this._prewarmModels();
-      else if (!this._blastsWarm) { this._blastsWarm = true; const undo = this.spentStages && this.spentStages.fall && this.spentStages.fall.warm(); this.renderer.compile(this.scene, this.camera); if (undo) undo(); } // шейдеры взрывов собираются заранее, чтобы первый удар о землю не замирал
-      else if (this._warmLeft !== 0) this._warmDraws();
+      if (!this._firstDraw) { /* сначала карта */ }
+      else if (this._warmMesh || this._warmQueue.length || this._warmModels.length) this._prewarmModels();
+      else if (!this._blastsWarm) { this._blastsWarm = true; this._warmBlasts(); } // шейдеры взрывов собираются заранее, чтобы первый удар о землю не замирал
+      else if (this._warmLeft !== 0 && (this._blastsReady() || this._warmLate())) this._warmDraws();
       this._runTileJobs();
+      if (this._mapReady && this._firstDraw && ((!this._tileInFlight && !this._tileQueue.length) || this.threats.length || performance.now() - this._firstDraw > 8000)) { this._mapReady(); this._mapReady = null; }
       this._hideTinyModels();
       if (this.borderGroup && this.borderGroup.visible) {
         const film = !!(this.powerRunning || this.trailerRunning || (this.power4 && this.power4.active)); // в роликах границы прежние, тонкие
@@ -18382,6 +18501,7 @@ const flash0 = this.particles.length;
       this._cleanupRetiredTiles(this.detailTiles, this.detailBaseGroup, null);
       this._cleanupRetiredTiles(this.dynamicTiles, this.dynamicBaseGroup, this.dynamicLabelGroup);
       this._cleanupRetiredTiles(this.midTiles, this.midBaseGroup, null);
+      this._hideCoveredTiles();
 
       // Живое обновление текущей скорости и высоты в карточке слежения (~6 раз в секунду)
       if (this.focusedThreatId && this.time - this.lastTelemetryPush > 0.16) {
@@ -18454,7 +18574,7 @@ const flash0 = this.particles.length;
         this.explosions = this.explosions.filter((e) => e.life > 0);
 
         // Обновление объёмных частиц вспышек, искр и дыма
-        const pxUnit = this.canvas.clientHeight / (2 * Math.tan((this.camera.fov * Math.PI) / 360));
+        const pxUnit = this._viewH / (2 * Math.tan((this.camera.fov * Math.PI) / 360));
         for (const pt of this.particles) {
           pt.life -= fxDt;
           if (pt.life <= 0) {
@@ -18521,6 +18641,7 @@ const flash0 = this.particles.length;
       const dt = Math.min(0.05, Math.max(0, (ts - this.lastTs) / 1000));
       this.lastTs = ts;
       this._update(dt);
+      if (!this._firstFrameReady()) return;
       this.renderer.render(this.scene, this.camera);
       if (this.filmGrain) this.filmGrain.draw(); // film-grain.js, по умолчанию выключено
       if (this.touchUi) this._adaptResolution(dt);

@@ -1,0 +1,318 @@
+{
+ "url": "http://localhost:8123/",
+ "label": "t",
+ "runs": [],
+ "cold": {
+  "gpu": "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)",
+  "par": false,
+  "dpr": 1,
+  "size": [
+   500,
+   57
+  ],
+  "dcl": 3749,
+  "firstFrame": 1801,
+  "lastFreezeEnd": 5808,
+  "freezeCount": 12,
+  "freezeMs": 4008,
+  "longest": 1667,
+  "longSum": 5799,
+  "tiles20": 3128,
+  "tiles100": 5328,
+  "tileN": 131,
+  "blocked": 483,
+  "wavN": 0,
+  "wavFirst": null,
+  "gl": {
+   "texImage2D": [
+    105,
+    206
+   ],
+   "compileShader": [
+    66,
+    0
+   ],
+   "linkProgram": [
+    33,
+    0
+   ],
+   "getProgramParameter": [
+    91,
+    483
+   ],
+   "getActiveUniform": [
+    391,
+    0
+   ],
+   "getUniformLocation": [
+    391,
+    1
+   ],
+   "getActiveAttrib": [
+    69,
+    0
+   ],
+   "generateMipmap": [
+    94,
+    0
+   ],
+   "texImage3D": [
+    1,
+    0
+   ]
+  },
+  "long": [
+   [
+    127,
+    1667
+   ],
+   [
+    1801,
+    1301
+   ],
+   [
+    3129,
+    496
+   ],
+   [
+    3631,
+    82
+   ],
+   [
+    3752,
+    159
+   ],
+   [
+    3915,
+    102
+   ],
+   [
+    4019,
+    287
+   ],
+   [
+    4310,
+    149
+   ],
+   [
+    4462,
+    265
+   ],
+   [
+    4731,
+    166
+   ],
+   [
+    4901,
+    422
+   ],
+   [
+    5326,
+    264
+   ],
+   [
+    5596,
+    209
+   ],
+   [
+    5808,
+    230
+   ]
+  ],
+  "reqs": 177,
+  "mb": 6.59
+ },
+ "second": {
+  "gpu": "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)",
+  "par": false,
+  "dpr": 1,
+  "size": [
+   500,
+   57
+  ],
+  "dcl": 3081,
+  "firstFrame": 1903,
+  "lastFreezeEnd": 5917,
+  "freezeCount": 11,
+  "freezeMs": 4014,
+  "longest": 1575,
+  "longSum": 5492,
+  "tiles20": 3069,
+  "tiles100": 4337,
+  "tileN": 167,
+  "blocked": 381,
+  "wavN": 0,
+  "wavFirst": null,
+  "gl": {
+   "texImage2D": [
+    120,
+    220
+   ],
+   "compileShader": [
+    68,
+    0
+   ],
+   "linkProgram": [
+    34,
+    0
+   ],
+   "getProgramParameter": [
+    93,
+    381
+   ],
+   "getActiveUniform": [
+    420,
+    0
+   ],
+   "getUniformLocation": [
+    420,
+    1
+   ],
+   "getActiveAttrib": [
+    72,
+    0
+   ],
+   "generateMipmap": [
+    109,
+    0
+   ],
+   "texImage3D": [
+    1,
+    0
+   ]
+  },
+  "long": [
+   [
+    327,
+    1575
+   ],
+   [
+    1903,
+    1164
+   ],
+   [
+    3083,
+    476
+   ],
+   [
+    3571,
+    96
+   ],
+   [
+    3704,
+    153
+   ],
+   [
+    3863,
+    125
+   ],
+   [
+    3991,
+    345
+   ],
+   [
+    4339,
+    166
+   ],
+   [
+    4509,
+    271
+   ],
+   [
+    4783,
+    370
+   ],
+   [
+    5158,
+    453
+   ],
+   [
+    5615,
+    298
+   ]
+  ],
+  "reqs": 213,
+  "mb": 0.4
+ },
+ "overview": {
+  "n": 1,
+  "fps": 1.6,
+  "ms50": 644.9,
+  "ms95": 644.9,
+  "ms99": 644.9,
+  "max": 644.9,
+  "over50": 1,
+  "cpu50": 17.7,
+  "cpu95": 17.7,
+  "calls": 244,
+  "tris": 286284,
+  "layers": {
+   "all": [
+    0,
+    2.7,
+    259
+   ],
+   "cloudsGroup": [
+    0,
+    0.3,
+    68
+   ],
+   "cloudShadow": [
+    0,
+    -0.1,
+    1
+   ],
+   "atmosphereMesh": [
+    0,
+    -0.3,
+    1
+   ],
+   "limbMesh": [
+    0,
+    -0.1,
+    2
+   ],
+   "borderGroup": [
+    0,
+    0,
+    21
+   ],
+   "terrainDepthMesh": [
+    0,
+    -0.2,
+    1
+   ],
+   "baseGroup4": [
+    0,
+    0,
+    31
+   ],
+   "baseGroup5": [
+    0,
+    0,
+    53
+   ],
+   "midBaseGroup": [
+    0,
+    -0.2,
+    0
+   ],
+   "dynamicBaseGroup": [
+    0,
+    0.4,
+    80
+   ],
+   "detailBaseGroup": [
+    0,
+    -0.3,
+    0
+   ],
+   "simGroup": [
+    0,
+    -0.3,
+    0
+   ]
+  }
+ },
+ "errors": []
+}

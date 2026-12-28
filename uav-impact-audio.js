@@ -45,7 +45,7 @@
       this.ctx = null;
       this.bus = null;
       this.paused = false;
-      this.ready = this._load();
+      this.ready = Promise.resolve(window.PVO_MAP_READY).then(() => this._load()); // записи весят мегабайты: сначала карта, потом звук
     }
 
     // Декодирование не требует включённого звука, поэтому идёт сразу при старте игры

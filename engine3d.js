@@ -193,6 +193,43 @@ float hazeLimit(float d, float camKm, float elev) {
   // lethalM. Промах (_decideOutcome) проходит в 60–150 м, за этой границей, поэтому выбранный игроком КПД не меняется
   const ARROW2_FUSE = { triggerM: [12, 38], lethalM: 50 };
   const STUNNER_MOTOR = { boosterSec: 5, boostSec: 18, midSec: 5, terminalSec: 4, peak1: 0.88, gain2: 0.4, gain3: 0.4, beta: 22000 };
+  // Настройки анимации отображаемой скорости только для «Хец-2» и «Хец-3» (опора на реальные характеристики + ISA):
+  // - у земли разгон сдержан полной массой и плотным воздухом (groundAccelMul), с высотой и выгоранием топлива ускорение растёт;
+  // - пока двигатель работает — скорость строго монотонно растёт;
+  // - после выгорания: плавный спад тяги (burnoutTailoffSec), затем торможение в атмосфере по ρ(h)/(2·β)·v²; в космосе (>exoAltKm) скорость почти постоянна.
+  const ARROW_SPEED_ANIM_CONFIG = {
+    atmosphere: {
+      rho0: 1.225,        // плотность воздуха у уровня моря (ISA), кг/м³
+      scaleHeightKm: 7.6, // шкала высот атмосферы (ISA), км
+      g0KmS2: 0.00981,    // ускорение свободного падения, км/с²
+      exoAltKm: 90        // граница космоса (выше ~90 км аэродинамическое торможение ≈ 0)
+    },
+    'arrow-2': {
+      startSpeedKmS: 0.035,     // ~126 км/ч при выходе из ТПК
+      burnGain: 1.95,           // калибровка суммарного импульса: плавный выход на ~95% vMax к концу работы РДТТ
+      groundAccelMul: 0.30,     // у земли темп прироста в ~3.3 раза ниже, чем в разреженной стратосфере
+      altGainKm: 18,            // характерная высота выхода из плотных слоёв, км
+      massProgPower: 1.40,      // рост ускорения по мере выгорания массы топлива (Циолковский)
+      stage2AccelBoost: 1.28,   // плавная прибавка тяговооружённости после сброса 1-й ступени (~12 км)
+      stage2RampSec: 1.4,       // время плавного перехода к ускорению 2-й ступени, с
+      burnoutTailoffSec: 0.8,   // плавный спад тяги при выгорании РДТТ, с
+      betaKgM2: 28000,          // баллистический коэффициент 2-й ступени-«иглы» (Ø 0.5 м, гиперзвук), кг/м²
+      gravCoastMul: 0.22        // мягкий вклад гравитации при наборе по инерции в атмосфере
+    },
+    'arrow-3': {
+      startSpeedKmS: 0.040,     // ~144 км/ч при выходе из ТПК
+      burnGain: 2.25,           // калибровка суммарного импульса: плавный выход на ~95–99% vMax к выгоранию 2-й ступени
+      groundAccelMul: 0.24,     // сдержанный старт через плотную нижнюю атмосферу
+      altGainKm: 28,            // быстрый рост ускорения на 25–85 км
+      massProgPower: 1.55,      // выраженный рост ускорения по мере выгорания 1-й и 2-й ступеней
+      stage2AccelBoost: 1.38,   // прибавка тяговооружённости после сброса 1-й ступени (~28 км)
+      stage2RampSec: 1.6,       // плавный переход на тягу 2-й ступени, с
+      burnoutTailoffSec: 1.0,   // плавный спад тяги перед отделением 2-й ступени / KV, с
+      betaKgM2: 34000,          // баллистический коэффициент верхней ступени / KV, кг/м²
+      gravCoastMul: 0.03        // в космосе (>90 км) скорость почти не меняется
+    }
+  };
+  window.ARROW_SPEED_ANIM_CONFIG = ARROW_SPEED_ANIM_CONFIG;
   const KV_FOLDED = 0.4; // размер боевого блока «Хец-3» под обтекателем, доля полного
   const LIMB_CONFIG = {
     thicknessKm: 36,         // высота, на которой синий слой слабеет в e раз
@@ -12975,6 +13012,78 @@ ${LOG_V}${air}${traj}
       return fAtB + (tClamped - B);
     }
 
+    // Плавная анимация отображаемой скорости только для «Хец-2» и «Хец-3» по ARROW_SPEED_ANIM_CONFIG
+    _updateArrowDisplaySpeed(ic, stepDt) {
+      if (!ic || !(stepDt > 0)) return;
+      const sid = ic.system ? (ic.system.typeId || ic.system.id) : '';
+      const cfg = ARROW_SPEED_ANIM_CONFIG[sid];
+      if (!cfg) return;
+      const atm = ARROW_SPEED_ANIM_CONFIG.atmosphere;
+      const vMax = Math.max(0.5, ic.maxSpeedKmS || 2.5);
+      const boostSec = Math.max(4.0, ic.boostSec || (sid === 'arrow-3' ? 50 : 35));
+      const altKm = Math.max(0, (ic.pos ? ic.pos.y : 0) / window.KM_TO_UNITS);
+
+      if (!Number.isFinite(ic.displaySpeedKmS)) {
+        ic.displaySpeedKmS = Math.min(vMax * 0.25, cfg.startSpeedKmS);
+      }
+      if (!Number.isFinite(ic._dispStage2T)) ic._dispStage2T = -1;
+      if (!Number.isFinite(ic._dispBurnoutT)) ic._dispBurnoutT = -1;
+      if (!Number.isFinite(ic._dispLastAccel)) ic._dispLastAccel = 0;
+
+      // Определяем, работает ли сейчас двигатель перехватчика
+      let motorActive = ic.elapsedSim < boostSec;
+      if (sid === 'arrow-2') {
+        if (ic.burnout) motorActive = false;
+        else if (ic.stage1Sep && ic.ign2 && ic.elapsedSim > Math.max(boostSec, ic.ign2 + 6)) motorActive = false;
+      } else if (sid === 'arrow-3') {
+        if (ic.stage2Sep) motorActive = false;
+      }
+
+      if (ic.stage1Sep && ic._dispStage2T < 0) ic._dispStage2T = ic.elapsedSim;
+      if (!motorActive && ic._dispBurnoutT < 0) ic._dispBurnoutT = ic.elapsedSim;
+
+      const sstep = (e0, e1, x) => {
+        const u = Math.max(0, Math.min(1, (x - e0) / Math.max(1e-6, e1 - e0)));
+        return u * u * (3 - 2 * u);
+      };
+
+      const v = ic.displaySpeedKmS;
+      const baseAccel = ((vMax - cfg.startSpeedKmS) / boostSec) * (cfg.burnGain || 1);
+      const altFrac = 1 - Math.exp(-altKm / Math.max(1, cfg.altGainKm));
+      const altMul = cfg.groundAccelMul + (1 - cfg.groundAccelMul) * altFrac;
+      const prog = Math.max(0, Math.min(1, ic.elapsedSim / boostSec));
+      const massMul = 0.62 + 0.95 * Math.pow(prog, cfg.massProgPower);
+      const st2Ramp = ic._dispStage2T >= 0 ? sstep(0, cfg.stage2RampSec, ic.elapsedSim - ic._dispStage2T) : 0;
+      const stageMul = 1 + (cfg.stage2AccelBoost - 1) * st2Ramp;
+
+      // Плотность воздуха (ISA) и плавное обнуление сопротивления при выходе в космос
+      const rho = atm.rho0 * Math.exp(-altKm / Math.max(1, atm.scaleHeightKm));
+      const atmoMask = 1 - sstep(atm.exoAltKm * 0.72, atm.exoAltKm, altKm);
+      const climbSin = ic.velDir ? Math.max(0, ic.velDir.y) : 0;
+
+      if (motorActive) {
+        // Мягкое приближение к vMax без скачка, но строго > 0 пока двигатель работает
+        const headroom = Math.max(0.015, (vMax - v) / vMax);
+        const capSoft = Math.min(1, Math.pow(headroom / 0.22, 0.72));
+        const targetAccel = Math.max(0.004, baseAccel * altMul * massMul * stageMul * capSoft);
+        ic._dispLastAccel = ic._dispLastAccel > 0
+          ? ic._dispLastAccel + (targetAccel - ic._dispLastAccel) * Math.min(1, stepDt * 3.5)
+          : targetAccel;
+        ic.displaySpeedKmS = Math.min(vMax, v + Math.max(0.002, ic._dispLastAccel) * stepDt);
+      } else {
+        // Плавный спад остаточной тяги за burnoutTailoffSec → плавное торможение в атмосфере / постоянство в космосе
+        const sinceBurnout = Math.max(0, ic.elapsedSim - ic._dispBurnoutT);
+        const tailU = Math.max(0, 1 - sinceBurnout / Math.max(0.05, cfg.burnoutTailoffSec));
+        const tailK = tailU * tailU * (3 - 2 * tailU);
+        const residualThrust = ic._dispLastAccel * tailK;
+        const dragKmS2 = (rho / (2 * cfg.betaKgM2)) * (v * 1000) * v * atmoMask;
+        const gravKmS2 = atm.g0KmS2 * climbSin * cfg.gravCoastMul * (0.15 + 0.85 * atmoMask);
+        const coastDecel = (dragKmS2 + gravKmS2) * (1 - tailK);
+        const minCoastKmS = vMax * 0.22;
+        ic.displaySpeedKmS = Math.max(minCoastKmS, Math.min(vMax, v + (residualThrust - coastDecel) * stepDt));
+      }
+    }
+
     // Единый профиль скорости БР (Шахаб-3 / Гадр): используется ОДИНАКОВО в физике, _solveExactIntercept и упреждении → 0 погони сзади!
     _ballisticSpeedMod(threat, tVal, altKmVal) {
       if (!threat || (threat.modelType !== 'ballistic' && threat.modelType !== 'ghadr')) return 1.0;
@@ -13242,7 +13351,7 @@ ${LOG_V}${air}${traj}
                 ? `${t.assignedSystem.name} (подготовка)`
                 : 'Нет активного ПВО',
             interceptorSpeed: activeIc
-              ? this._formatSpeed(activeIc.currentSpeedKmS || 0)
+              ? this._formatSpeed(Number.isFinite(activeIc.displaySpeedKmS) ? activeIc.displaySpeedKmS : (activeIc.currentSpeedKmS || 0))
               : t.assignedSystem
                 ? '0 км/ч (на пусковой)'
                 : '—',
@@ -13264,7 +13373,7 @@ ${LOG_V}${air}${traj}
             kind: 'interceptor',
             label: `🚀 ${ic.system.name}`,
             missileName: ic.system.interceptor,
-            speedLabel: this._formatSpeed(ic.currentSpeedKmS || 0),
+            speedLabel: this._formatSpeed(Number.isFinite(ic.displaySpeedKmS) ? ic.displaySpeedKmS : (ic.currentSpeedKmS || 0)),
             maxSpeedLabel: ic.system.speed,
             altitudeKm: Number((Math.max(0, (ic.pos ? ic.pos.y : 0) / window.KM_TO_UNITS)).toFixed(2)),
             ttiLabel: ttiSec !== null ? this._formatCountdown(ttiSec) : '—',
@@ -16840,6 +16949,10 @@ const flash0 = this.particles.length;
         lowAltitudeMode,
         maxSpeedKmS: icSpeedKmS,
         currentSpeedKmS: icSpeedKmS * 0.18,
+        displaySpeedKmS: ARROW_SPEED_ANIM_CONFIG[sid] ? Math.min(icSpeedKmS * 0.25, ARROW_SPEED_ANIM_CONFIG[sid].startSpeedKmS) : null,
+        _dispStage2T: -1,
+        _dispBurnoutT: -1,
+        _dispLastAccel: 0,
         duration: realIcDuration,
         arc: null,
         plan: sid === 'iron-dome' ? this._createTamirPlan(launchOrigin, dir, threat, solved.hitT, realIcDuration) : null,
@@ -17711,6 +17824,7 @@ const flash0 = this.particles.length;
               );
             }
           }
+          if (Number.isFinite(ic.displaySpeedKmS)) this._updateArrowDisplaySpeed(ic, stepDt);
 
           }
 

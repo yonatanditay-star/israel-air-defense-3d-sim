@@ -9630,6 +9630,157 @@ ${LOG_V}${air}${traj}
       this._createMlrsLauncherAt(preset.originLatLon[0], preset.originLatLon[1]);
     }
 
+    _getGradV4Assets() {
+      if (this._gradV4Assets) return this._gradV4Assets;
+      const makeSeamless4BO = (hexStr, seed0) => {
+        const S = 256;
+        const c = document.createElement('canvas'); c.width = S; c.height = S;
+        const cx = c.getContext('2d');
+        const col = new THREE.Color(hexStr);
+        const r0 = Math.round(col.r * 255), g0 = Math.round(col.g * 255), b0 = Math.round(col.b * 255);
+        const img = cx.createImageData(S, S);
+        let s = seed0;
+        const rn = () => { s = (s * 1664525 + 1013904223) >>> 0; return s / 4294967296; };
+        for (let i = 0; i < S * S; i++) {
+          const idx = i * 4;
+          const n = (rn() - 0.5) * 14;
+          img.data[idx]     = Math.max(0, Math.min(255, Math.round(r0 + n)));
+          img.data[idx + 1] = Math.max(0, Math.min(255, Math.round(g0 + n)));
+          img.data[idx + 2] = Math.max(0, Math.min(255, Math.round(b0 + n)));
+          img.data[idx + 3] = 255;
+        }
+        cx.putImageData(img, 0, 0);
+        for (let i = 0; i < 42; i++) {
+          cx.fillStyle = rn() > 0.45 ? 'rgba(26,28,22,0.16)' : 'rgba(148,136,112,0.14)';
+          cx.fillRect(rn() * S, rn() * S, 2 + rn() * 6, 1 + rn() * 3);
+        }
+        const tex = new THREE.CanvasTexture(c);
+        tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+        return tex;
+      };
+      const makeDustyTireTex = () => {
+        const S = 128;
+        const c = document.createElement('canvas'); c.width = S; c.height = S;
+        const cx = c.getContext('2d');
+        cx.fillStyle = '#1e1f1d'; cx.fillRect(0, 0, S, S);
+        let s = 9182; const rn = () => { s = (s * 1664525 + 1013904223) >>> 0; return s / 4294967296; };
+        for (let i = 0; i < 2400; i++) {
+          cx.fillStyle = rn() > 0.36 ? 'rgba(136,124,100,0.24)' : 'rgba(10,11,11,0.28)';
+          cx.fillRect(rn() * S, rn() * S, 2, 2);
+        }
+        const tex = new THREE.CanvasTexture(c);
+        tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+        return tex;
+      };
+      const makeTextTex = (w, h, bg, border, fg, font, txt, transparent = false) => {
+        const c = document.createElement('canvas'); c.width = w; c.height = h;
+        const cx = c.getContext('2d');
+        if (!transparent) { cx.fillStyle = bg; cx.fillRect(0, 0, w, h); }
+        if (border) { cx.strokeStyle = border; cx.lineWidth = 4; cx.strokeRect(4, 4, w - 8, h - 8); }
+        cx.fillStyle = fg; cx.font = font; cx.textAlign = 'center'; cx.textBaseline = 'middle';
+        cx.fillText(txt, w * 0.5, h * 0.53);
+        return new THREE.CanvasTexture(c);
+      };
+
+      const oliveMap = makeSeamless4BO('#47503b', 44819);
+      const darkMap  = makeSeamless4BO('#363d2c', 77321);
+      const dustyMap = makeSeamless4BO('#525844', 99103);
+      const tireMap  = makeDustyTireTex();
+      const badgeMap = makeTextTex(256, 64, '#383f2f', '#1f231a', '#9aa28a', 'bold 34px sans-serif', 'У Р А Л');
+      const plateMap = makeTextTex(256, 96, '#121415', '#d4d4cc', '#e5e5dc', 'bold 42px monospace', '42-18 БМ');
+      const stenMap  = makeTextTex(256, 128, '', '', 'rgba(232,230,218,0.85)', 'bold 78px monospace', '214', true);
+
+      const m = {
+        olive:     new THREE.MeshStandardMaterial({ map: oliveMap, roughness: 0.84, metalness: 0.16 }),
+        darkOlive: new THREE.MeshStandardMaterial({ map: darkMap,  roughness: 0.86, metalness: 0.22 }),
+        dusty:     new THREE.MeshStandardMaterial({ map: dustyMap, roughness: 0.90, metalness: 0.10 }),
+        stencil:   new THREE.MeshStandardMaterial({ map: stenMap, transparent: true, roughness: 0.85, metalness: 0.05, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2 }),
+        badge:     new THREE.MeshStandardMaterial({ map: badgeMap, roughness: 0.70, metalness: 0.24 }),
+        plate:     new THREE.MeshStandardMaterial({ map: plateMap, roughness: 0.65, metalness: 0.15 }),
+        chassis:   new THREE.MeshStandardMaterial({ color: 0x101213, roughness: 0.84, metalness: 0.36 }),
+        steel:     new THREE.MeshStandardMaterial({ color: 0x262b30, roughness: 0.50, metalness: 0.68 }),
+        chrome:    new THREE.MeshStandardMaterial({ color: 0x9aa3ab, roughness: 0.22, metalness: 0.92 }),
+        cable:     new THREE.MeshStandardMaterial({ color: 0x3b3e40, roughness: 0.65, metalness: 0.55 }),
+        rust:      new THREE.MeshStandardMaterial({ color: 0x453022, roughness: 0.78, metalness: 0.42 }),
+        wood:      new THREE.MeshStandardMaterial({ color: 0x6a5036, roughness: 0.88, metalness: 0.04 }),
+        tire:      new THREE.MeshStandardMaterial({ map: tireMap, roughness: 0.95, metalness: 0.03 }),
+        lug:       new THREE.MeshStandardMaterial({ color: 0x141514, roughness: 0.96, metalness: 0.03 }),
+        glass:     new THREE.MeshStandardMaterial({ color: 0x1c2c36, roughness: 0.08, metalness: 0.84, transparent: true, opacity: 0.86 }),
+        red:       new THREE.MeshStandardMaterial({ color: 0x821810, roughness: 0.44, metalness: 0.16 }),
+        amber:     new THREE.MeshStandardMaterial({ color: 0xc86b08, emissive: 0x3c1900, roughness: 0.28, metalness: 0.10 }),
+        lamp:      new THREE.MeshStandardMaterial({ color: 0xeae0bc, emissive: 0x342912, roughness: 0.16, metalness: 0.22 }),
+        muzzleRim: new THREE.MeshStandardMaterial({ color: 0x22201d, roughness: 0.40, metalness: 0.74 }),
+        rocketBody:new THREE.MeshStandardMaterial({ color: 0x3a4033, roughness: 0.68, metalness: 0.28 }),
+        fuze:      new THREE.MeshStandardMaterial({ color: 0x7e8385, roughness: 0.34, metalness: 0.78 }),
+        bore:      new THREE.MeshBasicMaterial({ color: 0x050607 })
+      };
+
+      // Общие геометрии для высокой производительности при множестве ПУ «Град»
+      const tirePts = [
+        new THREE.Vector2(0.34, -0.18), new THREE.Vector2(0.46, -0.23),
+        new THREE.Vector2(0.58, -0.24), new THREE.Vector2(0.65, -0.21),
+        new THREE.Vector2(0.665, -0.15), new THREE.Vector2(0.665,  0.15),
+        new THREE.Vector2(0.65,  0.21), new THREE.Vector2(0.58,  0.24),
+        new THREE.Vector2(0.46,  0.23), new THREE.Vector2(0.34,  0.18)
+      ];
+      const tireLathe = new THREE.LatheGeometry(tirePts, 20);
+      tireLathe.rotateZ(Math.PI / 2);
+
+      const hoodShape = new THREE.Shape();
+      hoodShape.moveTo(-0.71, 0.0); hoodShape.lineTo(-0.71, 0.76);
+      hoodShape.quadraticCurveTo(-0.71, 0.99, -0.44, 1.03);
+      hoodShape.quadraticCurveTo(0.0, 1.09, 0.44, 1.03);
+      hoodShape.quadraticCurveTo(0.71, 0.99, 0.71, 0.76);
+      hoodShape.lineTo(0.71, 0.0); hoodShape.closePath();
+      const hoodGeo = new THREE.ExtrudeGeometry(hoodShape, { depth: 2.02, bevelEnabled: true, bevelThickness: 0.05, bevelSize: 0.04, bevelSegments: 3 });
+      hoodGeo.translate(0, 1.24, 1.24);
+
+      const fenderShape = new THREE.Shape();
+      fenderShape.moveTo(0.0, -0.02); fenderShape.lineTo(0.32, 0.42);
+      fenderShape.lineTo(1.78, 0.42); fenderShape.lineTo(1.94, 0.22);
+      fenderShape.lineTo(1.94, 0.12); fenderShape.lineTo(1.74, 0.34);
+      fenderShape.lineTo(0.36, 0.34); fenderShape.lineTo(0.06, -0.06);
+      fenderShape.closePath();
+      const fenderGeo = new THREE.ExtrudeGeometry(fenderShape, { depth: 0.62, bevelEnabled: true, bevelThickness: 0.018, bevelSize: 0.018, bevelSegments: 2 });
+      fenderGeo.rotateY(-Math.PI / 2);
+
+      const cabShape = new THREE.Shape();
+      cabShape.moveTo(-1.06, 0.0); cabShape.lineTo(-1.06, 1.40);
+      cabShape.quadraticCurveTo(-1.06, 1.62, -0.78, 1.65);
+      cabShape.quadraticCurveTo(0.0, 1.72, 0.78, 1.65);
+      cabShape.quadraticCurveTo(1.06, 1.62, 1.06, 1.40);
+      cabShape.lineTo(1.06, 0.0); cabShape.closePath();
+      const cabGeo = new THREE.ExtrudeGeometry(cabShape, { depth: 1.54, bevelEnabled: true, bevelThickness: 0.06, bevelSize: 0.05, bevelSegments: 3 });
+      cabGeo.translate(0, 1.34, -0.34);
+
+      const TUBE_LEN = 3.28, TUBE_R = 0.088;
+      const tubeGeo = new THREE.CylinderGeometry(TUBE_R, TUBE_R, TUBE_LEN, 10); tubeGeo.rotateX(Math.PI / 2);
+      const rimGeo  = new THREE.CylinderGeometry(TUBE_R * 1.04, TUBE_R * 1.04, 0.06, 10); rimGeo.rotateX(Math.PI / 2);
+      const boreGeo = new THREE.CylinderGeometry(TUBE_R * 0.80, TUBE_R * 0.80, 0.05, 8); boreGeo.rotateX(Math.PI / 2);
+      const rktNoseGeo = new THREE.ConeGeometry(TUBE_R * 0.64, 0.22, 8); rktNoseGeo.rotateX(Math.PI / 2);
+      const fuzeGeo    = new THREE.ConeGeometry(TUBE_R * 0.22, 0.075, 6); fuzeGeo.rotateX(Math.PI / 2);
+
+      this._gradV4Assets = {
+        m,
+        g: {
+          tireLathe,
+          lugGeo: new THREE.BoxGeometry(0.21, 0.048, 0.082),
+          hoodGeo,
+          fenderGeo,
+          cabGeo,
+          tubeGeo,
+          rimGeo,
+          boreGeo,
+          rktNoseGeo,
+          fuzeGeo,
+          latchGeo: new THREE.BoxGeometry(0.036, 0.044, 0.065),
+          TUBE_LEN,
+          TUBE_R
+        }
+      };
+      return this._gradV4Assets;
+    }
+
     _createMlrsLauncherAt(lat, lon) {
       const preset = window.THREAT_PRESETS && window.THREAT_PRESETS.rocket;
       if (!preset) return null;
@@ -9659,178 +9810,296 @@ ${LOG_V}${air}${traj}
       pad.renderOrder = 16;
       mlrsGroup.add(pad);
 
-      // Материалы БМ-21 «Град» (оливковый военный Урал + тёмная резина + стёкла + ржаво-тёмные срезы стволов)
-      const oliveMat = new THREE.MeshStandardMaterial({ color: 0x4c5d3f, roughness: 0.72, metalness: 0.18, transparent: true, opacity: 1 });
-      const darkOliveMat = new THREE.MeshStandardMaterial({ color: 0x394730, roughness: 0.78, metalness: 0.15, transparent: true, opacity: 1 });
-      const chassisMat = new THREE.MeshStandardMaterial({ color: 0x1e242b, roughness: 0.85, metalness: 0.25, transparent: true, opacity: 1 });
-      const tireMat = new THREE.MeshStandardMaterial({ color: 0x16191e, roughness: 0.92, metalness: 0.08, transparent: true, opacity: 1 });
-      const glassMat = new THREE.MeshStandardMaterial({ color: 0x7fa3b8, roughness: 0.15, metalness: 0.65, transparent: true, opacity: 0.82 });
-      const lampMat = new THREE.MeshBasicMaterial({ color: 0xfef3c7, transparent: true, opacity: 0.95 });
-      const amberMat = new THREE.MeshBasicMaterial({ color: 0xf59e0b, transparent: true, opacity: 0.95 });
-      const muzzleRimMat = new THREE.MeshStandardMaterial({ color: 0x5c2c24, roughness: 0.65, metalness: 0.35, transparent: true, opacity: 1 });
-      const boreDarkMat = new THREE.MeshBasicMaterial({ color: 0x0b0e12, transparent: true, opacity: 1 });
-      const steelMat = new THREE.MeshStandardMaterial({ color: 0x475569, roughness: 0.55, metalness: 0.5, transparent: true, opacity: 1 });
-
+      // Детализированная модель БМ-21 «Град» (Урал-375Д 6×6) v4
+      const { m, g } = this._getGradV4Assets();
       const truck = new THREE.Group();
       truck.rotation.y = yawToTarget;
       truck.scale.setScalar(scale);
 
-      // 1. Рама шасси и 3 моста (6×6)
-      const frame = new THREE.Mesh(new THREE.BoxGeometry(1.38, 0.3, 7.1), chassisMat);
-      frame.position.set(0, 0.85, -0.15);
-      truck.add(frame);
+      const addBox = (parent, w, h, d, x, y, z, mat, rx = 0, ry = 0, rz = 0) => {
+        const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
+        mesh.position.set(x, y, z); mesh.rotation.set(rx, ry, rz);
+        parent.add(mesh); return mesh;
+      };
+      const addCyl = (parent, rt, rb, h, x, y, z, mat, seg = 14, rx = 0, rz = 0) => {
+        const mesh = new THREE.Mesh(new THREE.CylinderGeometry(rt, rb, h, seg), mat);
+        mesh.position.set(x, y, z); mesh.rotation.set(rx, 0, rz);
+        parent.add(mesh); return mesh;
+      };
+      const addRod = (parent, a, b, r, mat, seg = 8) => {
+        const mesh = new THREE.Mesh(new THREE.CylinderGeometry(r, r, a.distanceTo(b), seg), mat);
+        mesh.position.copy(a).add(b).multiplyScalar(0.5);
+        mesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), b.clone().sub(a).normalize());
+        parent.add(mesh); return mesh;
+      };
 
-      const wheelGeo = new THREE.CylinderGeometry(0.68, 0.68, 0.52, 20);
-      wheelGeo.rotateZ(Math.PI / 2);
-      const hubGeo = new THREE.CylinderGeometry(0.32, 0.32, 0.56, 14);
-      hubGeo.rotateZ(Math.PI / 2);
-      const capGeo = new THREE.CylinderGeometry(0.14, 0.14, 0.6, 10);
-      capGeo.rotateZ(Math.PI / 2);
-      const axleGeo = new THREE.CylinderGeometry(0.12, 0.12, 2.25, 10);
-      axleGeo.rotateZ(Math.PI / 2);
+      // 1. Рама шасси (С-профиль), раздатка, карданы, ресиверы, глушитель и 6×6 колёса О-47А с 3D-грунтозацепами
+      for (const sx of [-0.46, 0.46]) {
+        addBox(truck, 0.13, 0.28, 7.30, sx, 0.96, -0.10, m.chassis);
+        addBox(truck, 0.16, 0.035, 7.30, sx, 1.09, -0.10, m.steel);
+        addBox(truck, 0.16, 0.035, 7.30, sx, 0.83, -0.10, m.steel);
+      }
+      for (const cz of [3.2, 1.5, -0.2, -1.8, -3.55]) addBox(truck, 1.04, 0.22, 0.14, 0, 0.96, cz, m.chassis);
+      addBox(truck, 0.56, 0.42, 0.70, 0, 0.80, 0.55, m.steel);
+      addCyl(truck, 0.055, 0.055, 1.65, 0, 0.72, 1.45, m.steel, 8, Math.PI / 2);
+      addCyl(truck, 0.055, 0.055, 3.25, 0, 0.72, -1.10, m.steel, 8, Math.PI / 2);
+      addCyl(truck, 0.035, 0.035, 1.85, 0, 0.64, 2.38, m.steel, 8, 0, Math.PI / 2);
+      addCyl(truck, 0.145, 0.145, 0.94, 0.66, 0.78, 0.35, m.rust, 12, Math.PI / 2);
+      addCyl(truck, 0.045, 0.045, 1.25, 0.66, 0.76, -0.58, m.rust, 8, Math.PI / 2);
+      for (const ty of [0.75, 0.93]) addCyl(truck, 0.085, 0.085, 0.82, -0.66, ty, 0.58, m.chassis, 10, Math.PI / 2);
 
-      [2.15, -1.18, -2.62].forEach((az) => {
-        const axle = new THREE.Mesh(axleGeo, chassisMat);
-        axle.position.set(0, 0.68, az);
-        truck.add(axle);
+      const buildUralWheel = (ax, az, isSpare = false) => {
+        const wg = new THREE.Group();
+        if (!isSpare) wg.position.set(ax, 0.68, az);
+        const side = isSpare ? 1 : Math.sign(ax);
+        wg.add(new THREE.Mesh(g.tireLathe, m.tire));
+        const N_LUGS = 20;
+        for (let i = 0; i < N_LUGS; i++) {
+          const a = (i / N_LUGS) * Math.PI * 2;
+          for (const s of [-1, 1]) {
+            const ang = a + (s > 0 ? Math.PI / N_LUGS : 0);
+            const lug = new THREE.Mesh(g.lugGeo, m.lug);
+            lug.position.set(s * 0.11, Math.cos(ang) * 0.665, Math.sin(ang) * 0.665);
+            lug.rotation.set(ang, s * 0.38, 0);
+            wg.add(lug);
+          }
+        }
+        addCyl(wg, 0.35, 0.35, 0.28, 0, 0, 0, m.darkOlive, 16, 0, Math.PI / 2);
+        addCyl(wg, 0.35, 0.31, 0.08, side * 0.14, 0, 0, m.steel, 16, 0, Math.PI / 2);
+        addCyl(wg, 0.16, 0.18, 0.36, side * 0.06, 0, 0, m.darkOlive, 12, 0, Math.PI / 2);
+        addCyl(wg, 0.095, 0.105, 0.44, side * 0.08, 0, 0, m.chassis, 10, 0, Math.PI / 2);
+        addBox(wg, 0.04, 0.16, 0.034, side * 0.26, -0.04, 0.04, m.steel, 0.48, 0, 0);
+        for (let n = 0; n < 8; n++) {
+          const a = (n / 8) * Math.PI * 2;
+          addCyl(wg, 0.017, 0.017, 0.075, side * 0.18, Math.cos(a) * 0.23, Math.sin(a) * 0.23, m.steel, 6, 0, Math.PI / 2);
+        }
+        if (!isSpare) truck.add(wg);
+        return wg;
+      };
 
-        [-1.08, 1.08].forEach((ax) => {
-          const tire = new THREE.Mesh(wheelGeo, tireMat);
-          tire.position.set(ax, 0.68, az);
-          const hub = new THREE.Mesh(hubGeo, oliveMat);
-          hub.position.set(ax, 0.68, az);
-          const cap = new THREE.Mesh(capGeo, chassisMat);
-          cap.position.set(ax, 0.68, az);
-          truck.add(tire, hub, cap);
-        });
-      });
-
-      // Массивный передний стальной бампер (как на фото Урала)
-      const bumper = new THREE.Mesh(new THREE.BoxGeometry(2.68, 0.34, 0.36), steelMat);
-      bumper.position.set(0, 0.94, 3.55);
-      truck.add(bumper);
-
-      // 2. Характерный капот Урал-4320 с вертикальной решёткой радиатора и крыльями
-      const hood = new THREE.Mesh(new THREE.BoxGeometry(1.56, 0.92, 1.98), oliveMat);
-      hood.position.set(0, 1.66, 2.22);
-      truck.add(hood);
-
-      const hoodTop = new THREE.Mesh(new THREE.BoxGeometry(1.42, 0.14, 1.92), oliveMat);
-      hoodTop.position.set(0, 2.15, 2.2);
-      truck.add(hoodTop);
-
-      // Решётка радиатора (9 вертикальных прорезей)
-      const grilleBack = new THREE.Mesh(new THREE.BoxGeometry(1.26, 0.72, 0.08), chassisMat);
-      grilleBack.position.set(0, 1.66, 3.22);
-      truck.add(grilleBack);
-      for (let i = -4; i <= 4; i++) {
-        const slat = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.66, 0.1), oliveMat);
-        slat.position.set(i * 0.135, 1.66, 3.24);
-        truck.add(slat);
+      for (const az of [2.16, -1.16, -2.62]) {
+        addCyl(truck, 0.085, 0.085, 2.12, 0, 0.68, az, m.chassis, 10, 0, Math.PI / 2);
+        const diff = new THREE.Mesh(new THREE.SphereGeometry(0.22, 10, 8), m.chassis);
+        diff.position.set(0, 0.68, az); truck.add(diff);
+        for (const bx of [-0.62, 0.62]) addCyl(truck, 0.08, 0.08, 0.14, bx, 0.78, az + 0.16, m.steel, 8, Math.PI / 2);
+        buildUralWheel(-1.05, az);
+        buildUralWheel( 1.05, az);
+      }
+      for (const sx of [-0.64, 0.64]) {
+        addBox(truck, 0.10, 0.13, 1.38, sx, 0.84, 2.16, m.steel);
+        addRod(truck, new THREE.Vector3(sx * 1.08, 0.72, 2.12), new THREE.Vector3(sx * 0.92, 1.18, 2.02), 0.04, m.chassis);
+        addBox(truck, 0.13, 0.18, 1.92, sx, 0.84, -1.89, m.steel);
       }
 
-      // Передние крылья, круглые фары и оранжевые поворотники
-      [-1.05, 1.05].forEach((fx) => {
-        const fenderTop = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.14, 1.85), oliveMat);
-        fenderTop.position.set(fx, 1.54, 2.22);
-        const fenderFront = new THREE.Mesh(new THREE.BoxGeometry(0.58, 0.48, 0.56), oliveMat);
-        fenderFront.position.set(fx, 1.32, 2.98);
-        const lamp = new THREE.Mesh(new THREE.CylinderGeometry(0.13, 0.13, 0.08, 12), lampMat);
-        lamp.rotation.x = Math.PI / 2;
-        lamp.position.set(fx, 1.3, 3.28);
-        const turn = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.12, 0.08), amberMat);
-        turn.position.set(fx + Math.sign(fx) * 0.15, 1.48, 3.27);
-        truck.add(fenderTop, fenderFront, lamp, turn);
-      });
+      // Передний бампер, барабан лебёдки со стальным тросом, серьги, номер и нижняя решётка защиты
+      addBox(truck, 2.56, 0.28, 0.22, 0, 1.02, 3.60, m.chassis);
+      addBox(truck, 2.58, 0.04, 0.24, 0, 1.15, 3.60, m.steel);
+      addBox(truck, 2.58, 0.04, 0.24, 0, 0.89, 3.60, m.steel);
+      addCyl(truck, 0.14, 0.14, 0.54, 0, 1.03, 3.42, m.cable, 14, 0, Math.PI / 2);
+      for (const rx of [-0.18, 0.18]) addCyl(truck, 0.026, 0.026, 0.22, rx, 1.02, 3.72, m.chrome, 8);
+      for (const sx of [-0.62, 0.62]) {
+        addBox(truck, 0.08, 0.14, 0.22, sx, 1.18, 3.62, m.steel);
+        const shackle = new THREE.Mesh(new THREE.TorusGeometry(0.065, 0.018, 6, 12), m.steel);
+        shackle.position.set(sx, 0.96, 3.75); shackle.rotation.x = 0.35; truck.add(shackle);
+      }
+      addBox(truck, 0.44, 0.17, 0.02, -0.82, 1.01, 3.72, m.plate);
+      addBox(truck, 1.50, 0.30, 0.06, 0, 0.72, 3.38, m.chassis, 0.40, 0, 0);
+      for (let i = -3; i <= 3; i++) addBox(truck, 0.038, 0.32, 0.08, i * 0.21, 0.72, 3.38, m.steel, 0.40, 0, 0);
 
-      // Воздушный фильтр/шноркель на правом крыле и антенна на кабине
-      const snorkel = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.1, 0.78, 10), darkOliveMat);
-      snorkel.position.set(0.95, 2.15, 1.45);
-      const snorkelCap = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.12, 0.14, 10), chassisMat);
-      snorkelCap.position.set(0.95, 2.58, 1.45);
-      const antenna = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.03, 1.6, 6), chassisMat);
-      antenna.position.set(0.75, 3.35, 1.12);
-      truck.add(snorkel, snorkelCap, antenna);
+      // 2. Скульптурный капот Урал-375Д, жабры, решётка радиатора, шильдик «УРАЛ», крылья и клетки защиты фар
+      truck.add(new THREE.Mesh(g.hoodGeo, m.olive));
+      addBox(truck, 0.055, 0.036, 2.00, 0, 2.31, 2.25, m.darkOlive);
+      for (const sx of [-1, 1]) {
+        addBox(truck, 0.025, 0.035, 1.96, sx * 0.73, 2.06, 2.25, m.darkOlive);
+        for (let i = 0; i < 8; i++) {
+          const lz = 1.46 + i * 0.21;
+          addBox(truck, 0.035, 0.28, 0.085, sx * 0.72, 1.78, lz, m.bore);
+          addBox(truck, 0.036, 0.28, 0.042, sx * 0.742, 1.78, lz + 0.022, m.darkOlive, 0, sx * 0.32, 0);
+        }
+        for (const hz of [1.54, 2.98]) addBox(truck, 0.055, 0.15, 0.045, sx * 0.735, 1.66, hz, m.chassis);
+      }
+      addBox(truck, 1.14, 0.74, 0.08, 0, 1.68, 3.27, m.bore);
+      for (let i = -4; i <= 4; i++) addBox(truck, 0.044, 0.74, 0.095, i * 0.122, 1.68, 3.29, m.darkOlive);
+      addBox(truck, 0.56, 0.11, 0.04, 0, 2.13, 3.30, m.badge);
 
-      // 3. Кабина Урала с разделённым лобовым стеклом и зеркалами
-      const cab = new THREE.Mesh(new THREE.BoxGeometry(2.26, 1.5, 1.72), oliveMat);
-      cab.position.set(0, 2.04, 0.36);
-      const cabRoof = new THREE.Mesh(new THREE.BoxGeometry(2.14, 0.16, 1.64), oliveMat);
-      cabRoof.position.set(0, 2.83, 0.34);
-      truck.add(cab, cabRoof);
+      for (const sx of [-1, 1]) {
+        const fMesh = new THREE.Mesh(g.fenderGeo, m.dusty);
+        fMesh.position.set(sx > 0 ? 1.31 : -0.69, 1.24, 1.22);
+        truck.add(fMesh);
+        addBox(truck, 0.54, 0.40, 0.46, sx * 0.99, 1.40, 2.94, m.olive);
+        addCyl(truck, 0.128, 0.138, 0.15, sx * 0.94, 1.38, 3.20, m.chassis, 12, Math.PI / 2);
+        addCyl(truck, 0.098, 0.098, 0.05, sx * 0.94, 1.38, 3.265, m.lamp, 12, Math.PI / 2);
+        addBox(truck, 0.23, 0.032, 0.13, sx * 0.94, 1.49, 3.27, m.chassis);
+        for (const gy of [1.26, 1.36, 1.46, 1.54]) addBox(truck, 0.46, 0.016, 0.016, sx * 1.03, gy, 3.33, m.chassis);
+        for (const gx of [0.80, 1.04, 1.26]) {
+          addBox(truck, 0.016, 0.30, 0.016, sx * gx, 1.40, 3.33, m.chassis);
+          addBox(truck, 0.016, 0.016, 0.18, sx * gx, 1.54, 3.24, m.chassis);
+        }
+        addCyl(truck, 0.052, 0.052, 0.08, sx * 1.18, 1.46, 3.20, m.amber, 8, Math.PI / 2);
+        addBox(truck, 0.04, 0.06, 0.10, sx * 1.31, 1.56, 2.68, m.amber);
+        addBox(truck, 0.56, 0.38, 0.04, sx * 1.00, 0.98, 1.24, m.chassis);
+      }
+      // Огнетушитель и шноркель с воздушным фильтром
+      addCyl(truck, 0.075, 0.075, 0.46, -0.82, 1.94, 1.32, m.red, 10);
+      addCyl(truck, 0.028, 0.042, 0.08, -0.82, 2.21, 1.32, m.chassis, 8);
+      addCyl(truck, 0.115, 0.115, 0.40, 0.96, 1.90, 1.66, m.darkOlive, 12);
+      addCyl(truck, 0.058, 0.058, 0.64, 0.96, 2.35, 1.66, m.chassis, 8);
+      addCyl(truck, 0.115, 0.095, 0.08, 0.96, 2.69, 1.66, m.chassis, 10);
 
-      // Двухсекционное лобовое стекло
-      [-0.5, 0.5].forEach((wx) => {
-        const ws = new THREE.Mesh(new THREE.BoxGeometry(0.9, 0.58, 0.06), glassMat);
-        ws.position.set(wx, 2.4, 1.24);
-        ws.rotation.x = -0.14;
-        truck.add(ws);
-      });
-      // Боковые окна и зеркала заднего вида
-      [-1.14, 1.14].forEach((sx) => {
-        const sideWin = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.54, 0.96), glassMat);
-        sideWin.position.set(sx, 2.4, 0.38);
-        const mirror = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.36, 0.2), chassisMat);
-        mirror.position.set(sx + Math.sign(sx) * 0.24, 2.42, 0.92);
-        const arm = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.04, 0.04), chassisMat);
-        arm.position.set(sx + Math.sign(sx) * 0.12, 2.42, 0.92);
-        truck.add(sideWin, mirror, arm);
-      });
+      // 3. Кабина Урала: откидные бронещитки на лобовых стёклах, люк, петли, номер 214, фара-искатель, антенна
+      truck.add(new THREE.Mesh(g.cabGeo, m.olive));
+      addBox(truck, 2.18, 0.025, 1.58, 0, 2.84, 0.44, m.darkOlive);
+      addBox(truck, 0.56, 0.06, 0.46, 0.18, 3.06, 0.42, m.darkOlive);
+      for (const lx of [-0.28, 0, 0.28]) addCyl(truck, 0.036, 0.042, 0.065, lx, 3.07, 1.04, m.amber, 8);
+      for (const wx of [-0.45, 0.45]) {
+        addBox(truck, 0.84, 0.54, 0.05, wx, 2.46, 1.25, m.chassis, -0.12, 0, 0);
+        addBox(truck, 0.78, 0.48, 0.055, wx, 2.46, 1.255, m.glass, -0.12, 0, 0);
+        addBox(truck, 0.020, 0.30, 0.022, wx - 0.12, 2.38, 1.29, m.chassis, -0.12, 0, 0.24);
+        addBox(truck, 0.82, 0.045, 0.48, wx, 2.86, 1.48, m.darkOlive, -0.22, 0, 0);
+        addBox(truck, 0.80, 0.055, 0.04, wx, 2.80, 1.25, m.steel);
+        addRod(truck, new THREE.Vector3(wx + (wx < 0 ? -0.36 : 0.36), 2.52, 1.26), new THREE.Vector3(wx + (wx < 0 ? -0.36 : 0.36), 2.84, 1.56), 0.012, m.steel);
+      }
+      addBox(truck, 0.075, 0.56, 0.08, 0, 2.46, 1.25, m.olive, -0.12, 0, 0);
+      for (const sx of [-1, 1]) {
+        addBox(truck, 0.05, 0.50, 0.94, sx * 1.09, 2.44, 0.44, m.chassis);
+        addBox(truck, 0.055, 0.44, 0.88, sx * 1.095, 2.44, 0.44, m.glass);
+        addBox(truck, 0.06, 0.46, 0.032, sx * 1.098, 2.44, 0.68, m.chassis);
+        addBox(truck, 0.022, 0.032, 1.48, sx * 1.11, 2.04, 0.42, m.darkOlive);
+        addBox(truck, 0.022, 1.26, 0.02, sx * 1.11, 2.04, -0.10, m.chassis);
+        addBox(truck, 0.022, 1.26, 0.02, sx * 1.11, 2.04,  0.96, m.chassis);
+        for (const hy of [1.62, 2.08]) addBox(truck, 0.05, 0.09, 0.06, sx * 1.12, hy, 0.94, m.darkOlive);
+        addBox(truck, 0.045, 0.038, 0.16, sx * 1.125, 1.92, 0.06, m.chassis);
+        addCyl(truck, 0.016, 0.016, 0.44, sx * 1.155, 2.04, -0.22, m.chassis, 6);
+        const stPlane = new THREE.Mesh(new THREE.PlaneGeometry(0.56, 0.28), m.stencil);
+        stPlane.position.set(sx * 1.125, 1.72, 0.42);
+        stPlane.rotation.y = sx > 0 ? Math.PI / 2 : -Math.PI / 2;
+        truck.add(stPlane);
+        addBox(truck, 0.055, 0.30, 0.16, sx * 1.35, 2.44, 0.94, m.chassis);
+        addBox(truck, 0.26, 0.024, 0.024, sx * 1.22, 2.57, 0.94, m.chassis);
+        addBox(truck, 0.26, 0.024, 0.024, sx * 1.22, 2.31, 0.94, m.chassis);
+        addBox(truck, 0.36, 0.045, 0.58, sx * 1.04, 1.02, 0.42, m.steel);
+        addBox(truck, 0.03, 0.32, 0.04, sx * 1.06, 1.18, 0.18, m.steel);
+        addBox(truck, 0.03, 0.32, 0.04, sx * 1.06, 1.18, 0.66, m.steel);
+      }
+      addBox(truck, 0.92, 0.38, 0.05, 0, 2.46, -0.36, m.chassis);
+      addBox(truck, 0.86, 0.32, 0.055, 0, 2.46, -0.365, m.glass);
+      addCyl(truck, 0.105, 0.078, 0.15, -1.16, 2.68, 1.16, m.chassis, 12, Math.PI / 2);
+      addCyl(truck, 0.088, 0.088, 0.04, -1.16, 2.68, 1.235, m.lamp, 12, Math.PI / 2);
+      addCyl(truck, 0.035, 0.04, 0.12, 1.02, 2.94, -0.28, m.steel, 8);
+      addCyl(truck, 0.011, 0.022, 1.95, 1.02, 3.92, -0.28, m.chassis, 6);
 
-      // Боковые инструментальные ящики и платформа за кабиной
-      const rearBed = new THREE.Mesh(new THREE.BoxGeometry(2.26, 0.24, 3.65), darkOliveMat);
-      rearBed.position.set(0, 1.4, -1.85);
-      truck.add(rearBed);
-      [-1.08, 1.08].forEach((bx) => {
-        const box = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.58, 1.15), oliveMat);
-        box.position.set(bx, 1.14, -0.35);
-        truck.add(box);
-      });
+      // Запасное колесо, 2 канистры 20 л и сапёрная лопата за кабиной
+      const spare = buildUralWheel(0, 0, true);
+      spare.scale.setScalar(0.90);
+      spare.position.set(-0.54, 1.98, -0.72);
+      spare.rotation.y = Math.PI / 2;
+      truck.add(spare);
+      addBox(truck, 0.08, 0.96, 0.08, -0.54, 1.72, -0.46, m.steel);
+      for (const jz of [-0.66, -0.88]) {
+        addBox(truck, 0.36, 0.48, 0.17, 0.72, 1.82, jz, m.darkOlive);
+        addBox(truck, 0.16, 0.06, 0.04, 0.72, 2.09, jz, m.darkOlive);
+        addCyl(truck, 0.028, 0.028, 0.06, 0.82, 2.08, jz, m.steel, 8);
+      }
+      addCyl(truck, 0.02, 0.02, 0.88, -0.96, 2.02, -0.42, m.wood, 6);
+      addBox(truck, 0.22, 0.28, 0.025, -0.96, 1.56, -0.42, m.steel);
 
-      // Поворотная тумба и люлька артиллерийской части БМ-21
-      const pedestal = new THREE.Mesh(new THREE.CylinderGeometry(0.75, 0.92, 0.65, 16), darkOliveMat);
-      pedestal.position.set(0, 1.82, -1.75);
-      truck.add(pedestal);
+      // 4. Топливный бак, ящики, задняя платформа, фонари и винтовые домкраты-аутригеры
+      addBox(truck, 0.56, 0.50, 1.18, -0.96, 1.18, -0.22, m.darkOlive);
+      addCyl(truck, 0.048, 0.048, 0.08, -1.06, 1.47, 0.16, m.steel, 8);
+      for (const sz of [-0.54, -0.22, 0.10]) addBox(truck, 0.59, 0.53, 0.04, -0.96, 1.18, sz, m.chassis);
+      addBox(truck, 0.54, 0.46, 0.98, 0.96, 1.18, -0.22, m.darkOlive);
+      addBox(truck, 2.30, 0.14, 3.18, 0, 1.56, -2.06, m.darkOlive);
+      for (const sx of [-1, 1]) {
+        addBox(truck, 0.64, 0.07, 2.98, sx * 1.05, 1.52, -1.92, m.dusty);
+        addBox(truck, 0.04, 0.14, 2.98, sx * 1.36, 1.48, -1.92, m.darkOlive);
+        addBox(truck, 0.58, 0.48, 0.045, sx * 1.05, 1.24, -3.40, m.chassis);
+      }
+      addBox(truck, 1.54, 0.26, 0.14, 0, 1.02, -3.62, m.chassis);
+      for (const sx of [-0.56, 0.56]) {
+        addCyl(truck, 0.052, 0.052, 0.07, sx, 1.04, -3.70, m.red, 8, Math.PI / 2);
+        addCyl(truck, 0.042, 0.042, 0.06, sx * 0.76, 1.04, -3.70, m.amber, 8, Math.PI / 2);
+      }
+      for (const sx of [-0.78, 0.78]) {
+        addCyl(truck, 0.072, 0.072, 0.66, sx, 1.00, -3.55, m.darkOlive, 10);
+        addCyl(truck, 0.044, 0.044, 0.46, sx, 0.62, -3.55, m.chrome, 8);
+        addBox(truck, 0.28, 0.055, 0.28, sx, 0.39, -3.55, m.chassis);
+        addBox(truck, 0.20, 0.03, 0.03, sx + Math.sign(sx) * 0.10, 1.26, -3.55, m.steel);
+      }
 
-      // 4. Пакет из 40 направляющих труб (4 ряда × 10 стволов), наклонённый вперёд над кабиной (~39°)
+      // 5. Артиллерийская тумба 2Б5, уравновешиватели, рабочее место наводчика (ПГ-1М, маховики, 9В370) и пакет 40 труб
+      addCyl(truck, 0.88, 0.96, 0.14, 0, 1.66, -2.02, m.steel, 20);
+      addCyl(truck, 0.74, 0.84, 0.38, 0, 1.90, -2.02, m.darkOlive, 18);
+      addBox(truck, 1.54, 0.54, 1.38, 0, 2.28, -2.02, m.olive);
+      for (const sx of [-0.94, 0.94]) addBox(truck, 0.14, 0.88, 0.94, sx, 2.50, -2.02, m.darkOlive);
+      for (const sx of [-0.74, 0.74]) {
+        addRod(truck, new THREE.Vector3(sx, 1.92, -1.52), new THREE.Vector3(sx, 2.56, -1.04), 0.068, m.darkOlive, 10);
+        addRod(truck, new THREE.Vector3(sx, 2.52, -1.07), new THREE.Vector3(sx, 2.94, -0.78), 0.036, m.chrome, 8);
+      }
+      addBox(truck, 0.38, 0.05, 0.36, -1.24, 2.02, -2.05, m.chassis);
+      addBox(truck, 0.05, 0.34, 0.32, -1.42, 2.20, -2.05, m.chassis);
+      addBox(truck, 0.30, 0.04, 0.28, -1.22, 1.66, -2.05, m.steel);
+      addCyl(truck, 0.038, 0.038, 0.56, -1.16, 2.74, -2.26, m.steel, 8);
+      addBox(truck, 0.14, 0.19, 0.16, -1.16, 3.06, -2.26, m.chassis);
+      addCyl(truck, 0.036, 0.036, 0.14, -1.16, 3.08, -2.14, m.glass, 8, Math.PI / 2);
+      for (const [hy, hz] of [[2.38, -1.78], [2.14, -2.18]]) {
+        const wr = new THREE.Mesh(new THREE.TorusGeometry(0.16, 0.022, 6, 16), m.steel);
+        wr.rotation.y = Math.PI / 2; wr.position.set(-1.12, hy, hz); truck.add(wr);
+        addBox(truck, 0.02, 0.30, 0.02, -1.12, hy, hz, m.steel);
+        addBox(truck, 0.02, 0.02, 0.30, -1.12, hy, hz, m.steel);
+        addCyl(truck, 0.016, 0.016, 0.10, -1.18, hy + 0.15, hz, m.chassis, 6, 0, Math.PI / 2);
+      }
+      addBox(truck, 0.20, 0.26, 0.24, -1.06, 2.28, -2.44, m.chassis);
+      addRod(truck, new THREE.Vector3(-1.02, 2.18, -2.44), new THREE.Vector3(-0.72, 1.68, -1.20), 0.024, m.chassis, 6);
+
+      // Пакет из 40 направляющих (4 ряда × 10 стволов) с 122-мм снарядами и задними стопорами
       const podGroup = new THREE.Group();
-      podGroup.position.set(0, 2.68, -1.55);
-      podGroup.rotation.x = -0.68; // +Z пакета смотрит вперёд и вверх под углом ~39°!
+      podGroup.position.set(0, 2.76, -1.96);
+      podGroup.rotation.x = -0.68; // +Z пакета смотрит вперёд и вверх под углом ~39°
 
-      const tubeLen = 3.45;
-      const tubeR = 0.095;
-      const tubeGeo = new THREE.CylinderGeometry(tubeR, tubeR, tubeLen, 10);
-      tubeGeo.rotateX(Math.PI / 2);
-      const rimGeo = new THREE.CylinderGeometry(tubeR * 1.04, tubeR * 1.04, 0.14, 10);
-      rimGeo.rotateX(Math.PI / 2);
-      const boreGeo = new THREE.CylinderGeometry(tubeR * 0.72, tubeR * 0.72, 0.06, 8);
-      boreGeo.rotateX(Math.PI / 2);
-
-      // Боковые стяжные щиты пакета стволов
-      [-1.12, 1.12].forEach((px) => {
-        const sidePlate = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.94, 2.75), darkOliveMat);
-        sidePlate.position.set(px, 0, -0.1);
-        podGroup.add(sidePlate);
-      });
-      const cradleBottom = new THREE.Mesh(new THREE.BoxGeometry(2.26, 0.12, 2.7), darkOliveMat);
-      cradleBottom.position.set(0, -0.5, -0.1);
-      podGroup.add(cradleBottom);
-
+      const tubeLen = g.TUBE_LEN;
+      const tubeR = g.TUBE_R;
       const tubeLocalMuzzles = [];
       for (let row = 0; row < 4; row++) {
         for (let col = 0; col < 10; col++) {
-          const tx = (col - 4.5) * 0.215;
-          const ty = (row - 1.5) * 0.215;
-          const tube = new THREE.Mesh(tubeGeo, oliveMat);
-          tube.position.set(tx, ty, 0);
-          const rim = new THREE.Mesh(rimGeo, muzzleRimMat);
-          rim.position.set(tx, ty, tubeLen * 0.5 - 0.04);
-          const bore = new THREE.Mesh(boreGeo, boreDarkMat);
-          bore.position.set(tx, ty, tubeLen * 0.5 + 0.02);
-          podGroup.add(tube, rim, bore);
+          const tx = (col - 4.5) * 0.200;
+          const ty = (row - 1.5) * 0.200;
+          const tMesh = new THREE.Mesh(g.tubeGeo, m.olive);
+          tMesh.position.set(tx, ty, 0.18);
+          const fRim = new THREE.Mesh(g.rimGeo, m.muzzleRim);
+          fRim.position.set(tx, ty, 0.18 + tubeLen * 0.5 - 0.02);
+          const fBore = new THREE.Mesh(g.boreGeo, m.bore);
+          fBore.position.set(tx, ty, 0.18 + tubeLen * 0.5 + 0.005);
+          const rNose = new THREE.Mesh(g.rktNoseGeo, m.rocketBody);
+          rNose.position.set(tx, ty, 0.18 + tubeLen * 0.5 - 0.10);
+          const rFuze = new THREE.Mesh(g.fuzeGeo, m.fuze);
+          rFuze.position.set(tx, ty, 0.18 + tubeLen * 0.5 + 0.025);
+          const rRim = new THREE.Mesh(g.rimGeo, m.muzzleRim);
+          rRim.position.set(tx, ty, 0.18 - tubeLen * 0.5 + 0.02);
+          const rBore = new THREE.Mesh(g.boreGeo, m.bore);
+          rBore.position.set(tx, ty, 0.18 - tubeLen * 0.5 - 0.01);
+          const latch = new THREE.Mesh(g.latchGeo, m.steel);
+          latch.position.set(tx, ty + tubeR * 0.92, 0.18 - tubeLen * 0.5 - 0.01);
+          podGroup.add(tMesh, fRim, fBore, rNose, rFuze, rRim, rBore, latch);
 
-          tubeLocalMuzzles.push(new THREE.Vector3(tx, ty, tubeLen * 0.5 + 0.12));
+          tubeLocalMuzzles.push(new THREE.Vector3(tx, ty, 0.18 + tubeLen * 0.5 + 0.12));
         }
+      }
+      for (const bz of [-1.18, -0.34, 0.52, 1.32]) {
+        addBox(podGroup, 2.14, 0.06, 0.12, 0,  0.42, bz, m.darkOlive);
+        addBox(podGroup, 2.14, 0.06, 0.12, 0, -0.42, bz, m.darkOlive);
+        addBox(podGroup, 0.06, 0.88, 0.12, -1.05, 0, bz, m.darkOlive);
+        addBox(podGroup, 0.06, 0.88, 0.12,  1.05, 0, bz, m.darkOlive);
+      }
+      for (const sx of [-1.07, 1.07]) {
+        addBox(podGroup, 0.048, 0.095, 2.66, sx,  0.22, 0.08, m.olive);
+        addBox(podGroup, 0.048, 0.095, 2.66, sx, -0.22, 0.08, m.olive);
+      }
+      addBox(podGroup, 2.10, 0.12, 2.58, 0, -0.50, -0.02, m.darkOlive);
+      addBox(podGroup, 1.92, 0.065, 1.24, 0, -0.68, 0.72, m.steel, 0.22, 0, 0);
+      for (const sx of [-0.70, 0.70]) {
+        const arc = new THREE.Mesh(new THREE.TorusGeometry(0.68, 0.048, 6, 14, Math.PI * 0.46), m.steel);
+        arc.rotation.y = Math.PI / 2; arc.rotation.z = -Math.PI * 0.72;
+        arc.position.set(sx, -0.45, -0.22); podGroup.add(arc);
       }
 
       truck.add(podGroup);
@@ -9842,7 +10111,7 @@ ${LOG_V}${air}${traj}
 
       // Вычисляем точные мировые координаты среза пакета и вектор пуска
       mlrsGroup.updateMatrixWorld(true);
-      const muzzlePos = podGroup.localToWorld(new THREE.Vector3(0, 0.15, tubeLen * 0.5 + 0.12));
+      const muzzlePos = podGroup.localToWorld(new THREE.Vector3(0, 0.15, 0.18 + tubeLen * 0.5 + 0.12));
       const p0 = podGroup.localToWorld(new THREE.Vector3(0, 0, 0));
       const p1 = podGroup.localToWorld(new THREE.Vector3(0, 0, 1));
       const launchDir = p1.sub(p0).normalize();

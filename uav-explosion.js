@@ -390,8 +390,8 @@
     }`;
 
   // Бесшовный трёхмерный шум: три размера клубов (перевёрнутый Ворли) и плавный шум. Считается один раз, со своим генератором
-  function makeVolume() {
-    const T = window.THREE, N = 64, data = new Uint8Array(N * N * N * 4);
+  function volumeData(N) {
+    const data = new Uint8Array(N * N * N * 4);
     let sd = 20261225;
     const rnd = () => { sd = (sd * 1664525 + 1013904223) >>> 0; return sd / 4294967296; };
     const field = new Float32Array(N * N * N);
@@ -427,13 +427,18 @@
     field.fill(0); worley(5, 1); worley(10, 0.4); norm(1);
     field.fill(0); worley(7, 1); worley(14, 0.5); norm(2);
     field.fill(0); smooth(4, 1); smooth(8, 0.55); smooth(16, 0.3); norm(3);
-    const tex = new T.DataTexture3D(data, N, N, N);
+    return data;
+  }
+
+  function makeVolume() {
+    const T = window.THREE, N = 64;
+    const tex = new T.DataTexture3D(new Uint8Array(N * N * N * 4), N, N, N);
     tex.format = T.RGBAFormat;
     tex.type = T.UnsignedByteType;
     tex.wrapS = tex.wrapT = tex.wrapR = T.RepeatWrapping;
     tex.magFilter = tex.minFilter = T.LinearFilter;
     tex.unpackAlignment = 1;
-    tex.needsUpdate = true;
+    window.offload(volumeData, [N], (data) => { tex.image.data.set(data); tex.needsUpdate = true; }); // полсекунды счёта: в отдельном потоке
     return tex;
   }
 

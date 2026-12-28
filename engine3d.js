@@ -196,6 +196,43 @@ float hazeLimit(float d, float camKm, float elev) {
   // lethalM. Промах (_decideOutcome) проходит в 60–150 м, за этой границей, поэтому выбранный игроком КПД не меняется
   const ARROW2_FUSE = { triggerM: [12, 38], lethalM: 50 };
   const STUNNER_MOTOR = { boosterSec: 5, boostSec: 18, midSec: 5, terminalSec: 4, peak1: 0.88, gain2: 0.4, gain3: 0.4, beta: 22000 };
+  // Настройки анимации отображаемой скорости только для «Хец-2» и «Хец-3» (опора на реальные характеристики + ISA):
+  // - у земли разгон сдержан полной массой и плотным воздухом (groundAccelMul), с высотой и выгоранием топлива ускорение растёт;
+  // - пока двигатель работает — скорость строго монотонно растёт;
+  // - после выгорания: плавный спад тяги (burnoutTailoffSec), затем торможение в атмосфере по ρ(h)/(2·β)·v²; в космосе (>exoAltKm) скорость почти постоянна.
+  const ARROW_SPEED_ANIM_CONFIG = {
+    atmosphere: {
+      rho0: 1.225,        // плотность воздуха у уровня моря (ISA), кг/м³
+      scaleHeightKm: 7.6, // шкала высот атмосферы (ISA), км
+      g0KmS2: 0.00981,    // ускорение свободного падения, км/с²
+      exoAltKm: 90        // граница космоса (выше ~90 км аэродинамическое торможение ≈ 0)
+    },
+    'arrow-2': {
+      startSpeedKmS: 0.035,     // ~126 км/ч при выходе из ТПК
+      burnGain: 1.95,           // калибровка суммарного импульса: плавный выход на ~95% vMax к концу работы РДТТ
+      groundAccelMul: 0.30,     // у земли темп прироста в ~3.3 раза ниже, чем в разреженной стратосфере
+      altGainKm: 18,            // характерная высота выхода из плотных слоёв, км
+      massProgPower: 1.40,      // рост ускорения по мере выгорания массы топлива (Циолковский)
+      stage2AccelBoost: 1.28,   // плавная прибавка тяговооружённости после сброса 1-й ступени (~12 км)
+      stage2RampSec: 1.4,       // время плавного перехода к ускорению 2-й ступени, с
+      burnoutTailoffSec: 0.8,   // плавный спад тяги при выгорании РДТТ, с
+      betaKgM2: 28000,          // баллистический коэффициент 2-й ступени-«иглы» (Ø 0.5 м, гиперзвук), кг/м²
+      gravCoastMul: 0.22        // мягкий вклад гравитации при наборе по инерции в атмосфере
+    },
+    'arrow-3': {
+      startSpeedKmS: 0.040,     // ~144 км/ч при выходе из ТПК
+      burnGain: 2.25,           // калибровка суммарного импульса: плавный выход на ~95–99% vMax к выгоранию 2-й ступени
+      groundAccelMul: 0.24,     // сдержанный старт через плотную нижнюю атмосферу
+      altGainKm: 28,            // быстрый рост ускорения на 25–85 км
+      massProgPower: 1.55,      // выраженный рост ускорения по мере выгорания 1-й и 2-й ступеней
+      stage2AccelBoost: 1.38,   // прибавка тяговооружённости после сброса 1-й ступени (~28 км)
+      stage2RampSec: 1.6,       // плавный переход на тягу 2-й ступени, с
+      burnoutTailoffSec: 1.0,   // плавный спад тяги перед отделением 2-й ступени / KV, с
+      betaKgM2: 34000,          // баллистический коэффициент верхней ступени / KV, кг/м²
+      gravCoastMul: 0.03        // в космосе (>90 км) скорость почти не меняется
+    }
+  };
+  window.ARROW_SPEED_ANIM_CONFIG = ARROW_SPEED_ANIM_CONFIG;
   const KV_FOLDED = 0.4; // размер боевого блока «Хец-3» под обтекателем, доля полного
   const LIMB_CONFIG = {
     thicknessKm: 36,         // высота, на которой синий слой слабеет в e раз
@@ -484,6 +521,8 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
             }
           }`;
 
+  // Свои у каждой плитки только эти; остальное (кроме текстур) общее
+  const TILE_OWN_UNIFORMS = new Set(['diffuse', 'opacity', 'uvTransform', 'uv2Transform', 'reflectivity', 'refractionRatio', 'uTilePull', 'uSeamTile']);
   function setupTileShader(mat, seaMode, pullRank, tile, flat) {
     const seamOn = !!(seaMode && tile);
     if (seamOn) {
@@ -493,7 +532,8 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
     }
     mat.__pull = { value: pullRank * TILE_PULL_STEP };
     mat.__pullBase = pullRank * TILE_PULL_STEP;
-    mat.onBeforeCompile = (shader) => {
+    mat.onBeforeCompile = (shader, renderer) => {
+      if (renderer.shaderWarm) renderer.shaderWarm.share(mat, TILE_OWN_UNIFORMS); // дымка, вода и районы одни на все плитки
       shader.uniforms.uTilePull = mat.__pull;
       shader.uniforms.uPads = PAD_SLOTS;
       Object.assign(shader.uniforms, HAZE_UNIFORMS);
@@ -614,10 +654,11 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
     mesh.updateMatrix();
   }
   // Невидимые заготовки эффектов не пересчитывают свои матрицы, пока их не покажут
-  function skipHiddenMatrices(obj) {
+  // rest — раз в столько кадров скрытое всё же пересчитывается (там, где по нему что-то считают)
+  function skipHiddenMatrices(obj, rest = Infinity) {
     const base = obj.updateMatrixWorld;
     obj.updateMatrixWorld = function (force) {
-      if (this.visible) base.call(this, force);
+      if (this.visible || force || !(this.__idle = ((this.__idle || 0) + 1) % rest)) base.call(this, force); // явный пересчёт (пуск из скрытой батареи) идёт всегда
     };
   }
   function setTileRetired(mesh, retired) {
@@ -1201,6 +1242,184 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
     return dotTexture;
   }
 
+  // Карта погоды и шум облаков: чистый счёт без сцены, выполняется в отдельном потоке (_cloudMap)
+  function cloudWeatherData(W, H, lons, lats, seed) {
+    let rng = seed || 1337;
+    const rand = () => {
+      rng = (Math.imul(rng, 1664525) + 1013904223) >>> 0;
+      return rng / 4294967296;
+    };
+    const hash = (x, y) => {
+      let n = (Math.imul(x, 374761393) + Math.imul(y, 668265263) + seed) | 0;
+      n = Math.imul(n ^ (n >>> 13), 1274126177);
+      return ((n ^ (n >>> 16)) >>> 0) / 4294967295;
+    };
+    const noise = (x, y) => {
+      const ix = Math.floor(x), iy = Math.floor(y);
+      const fx = x - ix, fy = y - iy;
+      const ux = fx * fx * (3 - 2 * fx), uy = fy * fy * (3 - 2 * fy);
+      const a = hash(ix, iy), b = hash(ix + 1, iy), c = hash(ix, iy + 1), d = hash(ix + 1, iy + 1);
+      return a + (b - a) * ux + (c - a) * uy + (a - b - c + d) * ux * uy;
+    };
+    const fbm = (x, y, oct) => {
+      let v = 0, amp = 0.5, sum = 0;
+      for (let o = 0; o < oct; o++) {
+        v += noise(x, y) * amp;
+        sum += amp;
+        x = x * 2.03 + 17.1;
+        y = y * 2.03 + 9.7;
+        amp *= 0.5;
+      }
+      return v / sum;
+    };
+    const smooth = (a, b, v) => {
+      const t = Math.max(0, Math.min(1, (v - a) / (b - a)));
+      return t * t * (3 - 2 * t);
+    };
+
+    // Климат: где облака вероятнее (Европа, Чёрное море, Кавказ, тропики), где почти всегда ясно (Сахара, Аравия)
+    const zones = [
+      { lat: 50, lon: 25, rLat: 12, rLon: 34, k: 0.13 },
+      { lat: 41, lon: 41, rLat: 6, rLon: 14, k: 0.09 },
+      { lat: 37, lon: 18, rLat: 7, rLon: 16, k: 0.05 },
+      { lat: 6, lon: 30, rLat: 9, rLon: 60, k: 0.13 },
+      { lat: 25, lon: 12, rLat: 8, rLon: 24, k: -0.13 },
+      { lat: 22, lon: 48, rLat: 8, rLon: 12, k: -0.11 },
+      // Главный район игры: сплошной фронт здесь реже, чтобы карта оставалась читаемой
+      { lat: 31.8, lon: 35, rLat: 2.8, rLon: 2.8, k: -0.09 }
+    ];
+    // Циклоны: закрученные спирали облаков, каждый раз в других местах
+    const storms = [];
+    const stormCount = 2 + Math.floor(rand() * 3);
+    for (let i = 0; i < stormCount; i++) {
+      storms.push({ lat: 35 + rand() * 20, lon: -6 + rand() * 78, r: 4.5 + rand() * 4.5, turn: 2.2 + rand() * 1.6, ph: rand() * 6.28 });
+    }
+    // Атмосферные фронты: длинные изогнутые полосы
+    const fronts = [];
+    const frontCount = 3 + Math.floor(rand() * 3);
+    for (let i = 0; i < frontCount; i++) {
+      fronts.push({
+        lat: 18 + rand() * 34, lon: -4 + rand() * 80, ang: -0.9 + rand() * 1.5,
+        len: 9 + rand() * 13, wid: 0.9 + rand() * 1.5, bend: (rand() - 0.5) * 0.07
+      });
+    }
+
+    // Несколько кучевых полей всегда есть в районе Израиля, каждый раз в других местах
+    const local = [];
+    for (let i = 0; i < 5; i++) {
+      local.push({ lat: 29.4 + rand() * 5, lon: 31.6 + rand() * 6.4, rLat: 0.35 + rand() * 0.7, rLon: 0.5 + rand() * 1.1 });
+    }
+
+    const data = new Uint8Array(W * H * 4);
+    for (let y = 0; y < H; y++) {
+      for (let x = 0; x < W; x++) {
+        const ll = { lat: lats[y], lon: lons[x] };
+        const u = ll.lon * 0.11;
+        const v = ll.lat * 0.13;
+        // Искажение координат шумом даёт вытянутые, закрученные массивы вместо круглых пятен
+        const wx = (fbm(u + 31, v + 7, 3) - 0.5) * 3.4;
+        const wy = (fbm(u - 12, v + 53, 3) - 0.5) * 2.6;
+        let c = (fbm(u * 0.8 + wx, v * 1.25 + wy, 5) - 0.5) * 1.9 + 0.375;
+        const type = smooth(0.40, 0.58, fbm(u * 0.9 + 77 + wy * 0.4, v * 0.9 - 41, 3));
+        for (const z of zones) {
+          const dLat = (ll.lat - z.lat) / z.rLat;
+          const dLon = (ll.lon - z.lon) / z.rLon;
+          c += z.k * 1.35 * Math.exp(-(dLat * dLat + dLon * dLon));
+        }
+        // Поля мелких кучевых облаков хорошей погоды: рассыпаны везде, кроме сухих пустынь
+        const fair = fbm(u * 2.6 - wx * 0.6 + 140, v * 2.8 + wy * 0.6, 4);
+        c = Math.max(c, 0.36 + 0.28 * smooth(0.42, 0.64, fair) + (c < 0.22 ? -0.10 : 0));
+        for (const f of local) {
+          const dy = (ll.lat - f.lat) / f.rLat + wy * 0.5;
+          const dx = (ll.lon - f.lon) / f.rLon + wx * 0.4;
+          c = Math.max(c, 0.57 * Math.exp(-(dx * dx + dy * dy) * 0.7));
+        }
+        let strat = 0;
+        for (const s of storms) {
+          const dy = ll.lat - s.lat;
+          const dx = (ll.lon - s.lon) * 0.76;
+          const r = Math.hypot(dx, dy) / s.r;
+          if (r > 1.5) continue;
+          const arm = Math.cos(2 * (Math.atan2(dy, dx) + s.turn * Math.log(r + 0.12)) + s.ph + wx * 0.5);
+          const k = (smooth(1.5, 0.55, r) * (0.10 + 0.34 * smooth(-0.1, 0.9, arm)) + 0.22 * smooth(0.32, 0.1, r)) - 0.12 * smooth(1.5, 0.8, r) * smooth(0.1, -0.8, arm);
+          c += k;
+          strat = Math.max(strat, smooth(1.3, 0.4, r));
+        }
+        for (const f of fronts) {
+          const dy = ll.lat - f.lat + wy * 0.5;
+          const dx = (ll.lon - f.lon) * 0.85;
+          const along = dx * Math.cos(f.ang) + dy * Math.sin(f.ang);
+          const across = -dx * Math.sin(f.ang) + dy * Math.cos(f.ang) + f.bend * along * along;
+          const k = Math.exp(-Math.pow(along / f.len, 4) - Math.pow(across / f.wid, 2));
+          c += k * 0.30;
+          strat = Math.max(strat, k * 0.7);
+        }
+        const q = (y * W + x) * 4;
+        data[q] = Math.round(255 * Math.max(0, Math.min(0.90, c)));
+        data[q + 1] = Math.round(255 * type * (1 - strat * 0.8) * 0.9);
+        // Плавный сдвиг координат шума: узор не повторяется и не выстраивается в решётку
+        data[q + 2] = Math.round(255 * fbm(u * 1.9 + 211, v * 1.9 + 17, 2));
+        data[q + 3] = Math.round(255 * fbm(u * 1.9 - 63, v * 1.9 + 129, 2));
+      }
+    }
+    return data;
+  }
+
+  function cloudNoiseData(N) {
+    const data = new Uint8Array(N * N * 4);
+    const hash = (x, y, o) => {
+      let n = (Math.imul(x, 374761393) + Math.imul(y, 668265263) + Math.imul(o, 1442695041)) | 0;
+      n = Math.imul(n ^ (n >>> 13), 1274126177);
+      return ((n ^ (n >>> 16)) >>> 0) / 4294967295;
+    };
+    const R = new Float32Array(N * N);
+    const G = new Float32Array(N * N);
+    const addValue = (per, amp, o) => {
+      for (let y = 0; y < N; y++) {
+        const fy0 = (y / N) * per, iy = Math.floor(fy0), fy = fy0 - iy, uy = fy * fy * (3 - 2 * fy);
+        for (let x = 0; x < N; x++) {
+          const fx0 = (x / N) * per, ix = Math.floor(fx0), fx = fx0 - ix, ux = fx * fx * (3 - 2 * fx);
+          const x1 = (ix + 1) % per, y1 = (iy + 1) % per;
+          const a = hash(ix, iy, o), b = hash(x1, iy, o), c = hash(ix, y1, o), d = hash(x1, y1, o);
+          R[y * N + x] += (a + (b - a) * ux + (c - a) * uy + (a - b - c + d) * ux * uy) * amp;
+        }
+      }
+    };
+    const addWorley = (per, amp, o) => {
+      const px = new Float32Array(per * per), py = new Float32Array(per * per);
+      for (let j = 0; j < per; j++) for (let i = 0; i < per; i++) {
+        px[j * per + i] = hash(i, j, o);
+        py[j * per + i] = hash(i, j, o + 50);
+      }
+      for (let y = 0; y < N; y++) {
+        const fy = (y / N) * per, iy = Math.floor(fy);
+        for (let x = 0; x < N; x++) {
+          const fx = (x / N) * per, ix = Math.floor(fx);
+          let best = 9;
+          for (let j = -1; j <= 1; j++) for (let i = -1; i <= 1; i++) {
+            const k = ((iy + j + per) % per) * per + ((ix + i + per) % per);
+            const dx = ix + i + px[k] - fx, dy = iy + j + py[k] - fy;
+            const d = dx * dx + dy * dy;
+            if (d < best) best = d;
+          }
+          G[y * N + x] += Math.max(0, 1 - Math.sqrt(best)) * amp;
+        }
+      }
+    };
+    [[4, 0.5], [8, 0.27], [16, 0.14], [32, 0.08], [64, 0.045], [128, 0.025]].forEach(([p, a], i) => addValue(p, a, i + 1));
+    [[7, 0.5], [15, 0.28], [31, 0.15], [63, 0.07]].forEach(([p, a], i) => addWorley(p, a, i + 11));
+    // Растягиваем на весь диапазон 0..1, чтобы порог покрытия в шейдере работал предсказуемо
+    const norm = (src, ch) => {
+      let lo = Infinity, hi = -Infinity;
+      for (let i = 0; i < src.length; i++) { lo = Math.min(lo, src[i]); hi = Math.max(hi, src[i]); }
+      for (let i = 0; i < src.length; i++) data[i * 4 + ch] = Math.round((255 * (src[i] - lo)) / (hi - lo));
+    };
+    norm(R, 0);
+    norm(G, 1);
+    for (let i = 3; i < data.length; i += 4) data[i] = 255;
+    return data;
+  }
+
   class DefenseEngine3D {
     constructor(canvas, callbacks = {}) {
       this.canvas = canvas;
@@ -1283,6 +1502,8 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       this.lastTelemetryPush = 0;
       this.stats = { launched: 0, interceptorsLaunched: 0, intercepted: 0, missed: 0 };
 
+      // Карта на экране: можно качать тяжёлые записи ударов. Первый пуск не ждёт карту
+      window.PVO_MAP_READY = new Promise((done) => (this._mapReady = done));
       this._initThree();
       this.glowTex = this._makeSoftGlowTexture();
       this._warmQueue = ['uav', 'rocket', 'cruise', 'ghadr', 'ballistic', 'tamir', 'stunner', 'arrow2', 'arrow3'];
@@ -1373,6 +1594,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       this.shahabLaunchers = { ballisticMid: [], ballisticSpace: [] };
       this.padLaunchers = { drone: [], cruise: [] };
       this._buildThreatLauncherMarkers();
+      [this.batteryGroup, this.trailsGroup, this.israelPinnedGroup].forEach((g) => skipHiddenMatrices(g, 20));
 
       this.dragMode = null;
       this.lastMouse = { x: 0, y: 0 };
@@ -1401,6 +1623,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       this._pixelRatio = Math.min(window.devicePixelRatio || 1, this.touchUi ? 1.75 : 2);
       this.renderer.setPixelRatio(this._pixelRatio);
       this.renderer.setClearColor(0x040b15, 1);
+      this.shaderWarm = new window.ShaderWarm(this.renderer); // шейдеры собираются параллельно и не замораживают страницу (shader-warm.js)
 
       this.scene = new THREE.Scene();
 
@@ -2721,7 +2944,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
         HAZE_UNIFORMS.uHazeInCloud.value = 0;
         return; // выключенные прежние облака не строятся и не обновляются
       }
-      if (this._cloudJob) {
+      if (this._cloudJob && !this._cloudMapsLeft) {
         const t0 = performance.now();
         let done = false;
         while (!done && performance.now() - t0 < 7) done = this._cloudJob.next().done;
@@ -2732,7 +2955,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       this.cloudsGroup.position.x = wind;
       this.cloudMat.uniforms.uNearFade.value = film ? 0 : 1;
       this.cloudShadow.material.uniforms.uWind.value = wind;
-      this.cloudMat.uniforms.uPxPerUnit.value = this.canvas.clientHeight / (2 * Math.tan((this.camera.fov * Math.PI) / 360));
+      this.cloudMat.uniforms.uPxPerUnit.value = this._viewH / (2 * Math.tan((this.camera.fov * Math.PI) / 360));
       const cam = this.camera.position;
       // Камера в облаке: поле облачности под ней и высота в пределах яруса; плавно, без скачков
       let inside = 0;
@@ -2908,194 +3131,33 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
 
     // Карта погоды на всю карту мира симулятора: R — покрытие, G — тип (слоистые/кучевые). Каждый вход — новая.
     _makeWeatherMap(rect) {
-      const seed = (Math.random() * 0x7fffffff) | 0;
-      let rng = seed || 1337;
-      const rand = () => {
-        rng = (Math.imul(rng, 1664525) + 1013904223) >>> 0;
-        return rng / 4294967296;
-      };
-      const hash = (x, y) => {
-        let n = (Math.imul(x, 374761393) + Math.imul(y, 668265263) + seed) | 0;
-        n = Math.imul(n ^ (n >>> 13), 1274126177);
-        return ((n ^ (n >>> 16)) >>> 0) / 4294967295;
-      };
-      const noise = (x, y) => {
-        const ix = Math.floor(x), iy = Math.floor(y);
-        const fx = x - ix, fy = y - iy;
-        const ux = fx * fx * (3 - 2 * fx), uy = fy * fy * (3 - 2 * fy);
-        const a = hash(ix, iy), b = hash(ix + 1, iy), c = hash(ix, iy + 1), d = hash(ix + 1, iy + 1);
-        return a + (b - a) * ux + (c - a) * uy + (a - b - c + d) * ux * uy;
-      };
-      const fbm = (x, y, oct) => {
-        let v = 0, amp = 0.5, sum = 0;
-        for (let o = 0; o < oct; o++) {
-          v += noise(x, y) * amp;
-          sum += amp;
-          x = x * 2.03 + 17.1;
-          y = y * 2.03 + 9.7;
-          amp *= 0.5;
-        }
-        return v / sum;
-      };
-      const smooth = (a, b, v) => {
-        const t = Math.max(0, Math.min(1, (v - a) / (b - a)));
-        return t * t * (3 - 2 * t);
-      };
-
-      // Климат: где облака вероятнее (Европа, Чёрное море, Кавказ, тропики), где почти всегда ясно (Сахара, Аравия)
-      const zones = [
-        { lat: 50, lon: 25, rLat: 12, rLon: 34, k: 0.13 },
-        { lat: 41, lon: 41, rLat: 6, rLon: 14, k: 0.09 },
-        { lat: 37, lon: 18, rLat: 7, rLon: 16, k: 0.05 },
-        { lat: 6, lon: 30, rLat: 9, rLon: 60, k: 0.13 },
-        { lat: 25, lon: 12, rLat: 8, rLon: 24, k: -0.13 },
-        { lat: 22, lon: 48, rLat: 8, rLon: 12, k: -0.11 },
-        // Главный район игры: сплошной фронт здесь реже, чтобы карта оставалась читаемой
-        { lat: 31.8, lon: 35, rLat: 2.8, rLon: 2.8, k: -0.09 }
-      ];
-      // Циклоны: закрученные спирали облаков, каждый раз в других местах
-      const storms = [];
-      const stormCount = 2 + Math.floor(rand() * 3);
-      for (let i = 0; i < stormCount; i++) {
-        storms.push({ lat: 35 + rand() * 20, lon: -6 + rand() * 78, r: 4.5 + rand() * 4.5, turn: 2.2 + rand() * 1.6, ph: rand() * 6.28 });
-      }
-      // Атмосферные фронты: длинные изогнутые полосы
-      const fronts = [];
-      const frontCount = 3 + Math.floor(rand() * 3);
-      for (let i = 0; i < frontCount; i++) {
-        fronts.push({
-          lat: 18 + rand() * 34, lon: -4 + rand() * 80, ang: -0.9 + rand() * 1.5,
-          len: 9 + rand() * 13, wid: 0.9 + rand() * 1.5, bend: (rand() - 0.5) * 0.07
-        });
-      }
-
-      // Несколько кучевых полей всегда есть в районе Израиля, каждый раз в других местах
-      const local = [];
-      for (let i = 0; i < 5; i++) {
-        local.push({ lat: 29.4 + rand() * 5, lon: 31.6 + rand() * 6.4, rLat: 0.35 + rand() * 0.7, rLon: 0.5 + rand() * 1.1 });
-      }
-
-      const W = 768;
-      const H = Math.round((W * rect.w) / rect.z);
-      const data = new Uint8Array(W * H * 4);
-      for (let y = 0; y < H; y++) {
-        for (let x = 0; x < W; x++) {
-          const ll = window.xzToLatLon(rect.x + ((x + 0.5) / W) * rect.z, rect.y + ((y + 0.5) / H) * rect.w);
-          const u = ll.lon * 0.11;
-          const v = ll.lat * 0.13;
-          // Искажение координат шумом даёт вытянутые, закрученные массивы вместо круглых пятен
-          const wx = (fbm(u + 31, v + 7, 3) - 0.5) * 3.4;
-          const wy = (fbm(u - 12, v + 53, 3) - 0.5) * 2.6;
-          let c = (fbm(u * 0.8 + wx, v * 1.25 + wy, 5) - 0.5) * 1.9 + 0.375;
-          const type = smooth(0.40, 0.58, fbm(u * 0.9 + 77 + wy * 0.4, v * 0.9 - 41, 3));
-          for (const z of zones) {
-            const dLat = (ll.lat - z.lat) / z.rLat;
-            const dLon = (ll.lon - z.lon) / z.rLon;
-            c += z.k * 1.35 * Math.exp(-(dLat * dLat + dLon * dLon));
-          }
-          // Поля мелких кучевых облаков хорошей погоды: рассыпаны везде, кроме сухих пустынь
-          const fair = fbm(u * 2.6 - wx * 0.6 + 140, v * 2.8 + wy * 0.6, 4);
-          c = Math.max(c, 0.36 + 0.28 * smooth(0.42, 0.64, fair) + (c < 0.22 ? -0.10 : 0));
-          for (const f of local) {
-            const dy = (ll.lat - f.lat) / f.rLat + wy * 0.5;
-            const dx = (ll.lon - f.lon) / f.rLon + wx * 0.4;
-            c = Math.max(c, 0.57 * Math.exp(-(dx * dx + dy * dy) * 0.7));
-          }
-          let strat = 0;
-          for (const s of storms) {
-            const dy = ll.lat - s.lat;
-            const dx = (ll.lon - s.lon) * 0.76;
-            const r = Math.hypot(dx, dy) / s.r;
-            if (r > 1.5) continue;
-            const arm = Math.cos(2 * (Math.atan2(dy, dx) + s.turn * Math.log(r + 0.12)) + s.ph + wx * 0.5);
-            const k = (smooth(1.5, 0.55, r) * (0.10 + 0.34 * smooth(-0.1, 0.9, arm)) + 0.22 * smooth(0.32, 0.1, r)) - 0.12 * smooth(1.5, 0.8, r) * smooth(0.1, -0.8, arm);
-            c += k;
-            strat = Math.max(strat, smooth(1.3, 0.4, r));
-          }
-          for (const f of fronts) {
-            const dy = ll.lat - f.lat + wy * 0.5;
-            const dx = (ll.lon - f.lon) * 0.85;
-            const along = dx * Math.cos(f.ang) + dy * Math.sin(f.ang);
-            const across = -dx * Math.sin(f.ang) + dy * Math.cos(f.ang) + f.bend * along * along;
-            const k = Math.exp(-Math.pow(along / f.len, 4) - Math.pow(across / f.wid, 2));
-            c += k * 0.30;
-            strat = Math.max(strat, k * 0.7);
-          }
-          const q = (y * W + x) * 4;
-          data[q] = Math.round(255 * Math.max(0, Math.min(0.90, c)));
-          data[q + 1] = Math.round(255 * type * (1 - strat * 0.8) * 0.9);
-          // Плавный сдвиг координат шума: узор не повторяется и не выстраивается в решётку
-          data[q + 2] = Math.round(255 * fbm(u * 1.9 + 211, v * 1.9 + 17, 2));
-          data[q + 3] = Math.round(255 * fbm(u * 1.9 - 63, v * 1.9 + 129, 2));
-        }
-      }
-      const tex = new THREE.DataTexture(data, W, H, THREE.RGBAFormat);
+      const W = 768, H = Math.round((W * rect.w) / rect.z);
+      const lons = Float64Array.from({ length: W }, (_, x) => window.xzToLatLon(rect.x + ((x + 0.5) / W) * rect.z, 0).lon);
+      const lats = Float64Array.from({ length: H }, (_, y) => window.xzToLatLon(0, rect.y + ((y + 0.5) / H) * rect.w).lat);
+      const tex = new THREE.DataTexture(new Uint8Array(W * H * 4), W, H, THREE.RGBAFormat);
       tex.minFilter = tex.magFilter = THREE.LinearFilter;
       tex.generateMipmaps = false;
       tex.needsUpdate = true;
+      this._cloudMap(tex, cloudWeatherData, [W, H, lons, lats, (Math.random() * 0x7fffffff) | 0]);
       return tex;
+    }
+
+    // Карты облаков считаются в отдельном потоке (offload.js); облачка расставляются, когда готовы обе
+    _cloudMap(tex, fn, args) {
+      this._cloudMapsLeft = (this._cloudMapsLeft || 0) + 1;
+      window.offload(fn, args, (data) => { tex.image.data.set(data); tex.needsUpdate = true; this._cloudMapsLeft--; });
     }
 
     // Бесшовная текстура шума 512×512: R — мягкий фрактальный шум, G — «клубы» (обратный ячеистый шум) для кучевых облаков
     _makeCloudNoise() {
       const N = 512;
-      const data = new Uint8Array(N * N * 4);
-      const hash = (x, y, o) => {
-        let n = (Math.imul(x, 374761393) + Math.imul(y, 668265263) + Math.imul(o, 1442695041)) | 0;
-        n = Math.imul(n ^ (n >>> 13), 1274126177);
-        return ((n ^ (n >>> 16)) >>> 0) / 4294967295;
-      };
-      const R = new Float32Array(N * N);
-      const G = new Float32Array(N * N);
-      const addValue = (per, amp, o) => {
-        for (let y = 0; y < N; y++) {
-          const fy0 = (y / N) * per, iy = Math.floor(fy0), fy = fy0 - iy, uy = fy * fy * (3 - 2 * fy);
-          for (let x = 0; x < N; x++) {
-            const fx0 = (x / N) * per, ix = Math.floor(fx0), fx = fx0 - ix, ux = fx * fx * (3 - 2 * fx);
-            const x1 = (ix + 1) % per, y1 = (iy + 1) % per;
-            const a = hash(ix, iy, o), b = hash(x1, iy, o), c = hash(ix, y1, o), d = hash(x1, y1, o);
-            R[y * N + x] += (a + (b - a) * ux + (c - a) * uy + (a - b - c + d) * ux * uy) * amp;
-          }
-        }
-      };
-      const addWorley = (per, amp, o) => {
-        const px = new Float32Array(per * per), py = new Float32Array(per * per);
-        for (let j = 0; j < per; j++) for (let i = 0; i < per; i++) {
-          px[j * per + i] = hash(i, j, o);
-          py[j * per + i] = hash(i, j, o + 50);
-        }
-        for (let y = 0; y < N; y++) {
-          const fy = (y / N) * per, iy = Math.floor(fy);
-          for (let x = 0; x < N; x++) {
-            const fx = (x / N) * per, ix = Math.floor(fx);
-            let best = 9;
-            for (let j = -1; j <= 1; j++) for (let i = -1; i <= 1; i++) {
-              const k = ((iy + j + per) % per) * per + ((ix + i + per) % per);
-              const dx = ix + i + px[k] - fx, dy = iy + j + py[k] - fy;
-              const d = dx * dx + dy * dy;
-              if (d < best) best = d;
-            }
-            G[y * N + x] += Math.max(0, 1 - Math.sqrt(best)) * amp;
-          }
-        }
-      };
-      [[4, 0.5], [8, 0.27], [16, 0.14], [32, 0.08], [64, 0.045], [128, 0.025]].forEach(([p, a], i) => addValue(p, a, i + 1));
-      [[7, 0.5], [15, 0.28], [31, 0.15], [63, 0.07]].forEach(([p, a], i) => addWorley(p, a, i + 11));
-      // Растягиваем на весь диапазон 0..1, чтобы порог покрытия в шейдере работал предсказуемо
-      const norm = (src, ch) => {
-        let lo = Infinity, hi = -Infinity;
-        for (let i = 0; i < src.length; i++) { lo = Math.min(lo, src[i]); hi = Math.max(hi, src[i]); }
-        for (let i = 0; i < src.length; i++) data[i * 4 + ch] = Math.round((255 * (src[i] - lo)) / (hi - lo));
-      };
-      norm(R, 0);
-      norm(G, 1);
-      for (let i = 3; i < data.length; i += 4) data[i] = 255;
-      const tex = new THREE.DataTexture(data, N, N, THREE.RGBAFormat);
+      const tex = new THREE.DataTexture(new Uint8Array(N * N * 4), N, N, THREE.RGBAFormat);
       tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
       tex.minFilter = THREE.LinearMipmapLinearFilter;
       tex.magFilter = THREE.LinearFilter;
       tex.generateMipmaps = true;
       tex.needsUpdate = true;
+      this._cloudMap(tex, cloudNoiseData, [N]);
       return tex;
     }
 
@@ -6625,6 +6687,7 @@ ${LOG_V}${air}${traj}
       const mesh = new THREE.Mesh(is3DRelief ? new THREE.BufferGeometry() : buildGeo(), mat);
       mesh.position.set(cx, 0, cz);
       mesh.renderOrder = renderOrder;
+      if (!transparent) mesh.userData.tile = { z, x: tx, y: ty };
       const show = (tex) => {
         if (mesh.geometry.attributes.position === undefined) mesh.geometry = buildGeo();
         mat.map = tex;
@@ -7454,6 +7517,52 @@ ${LOG_V}${air}${traj}
     }
 
     // Удаляет старые тайлы только после полной загрузки и проявления новых (0 вспышек и 0 зависаний на 404/заглушках!)
+    // Плитки грубых слоёв, целиком закрытые готовыми плитками точного слоя, не рисуются: на экране их не видно, а стоили
+    // они треть всех отрисовок и по лишнему полному проходу экрана на каждый слой. Закрывают только слои Z ≤ 10: у Z11+
+    // вода прозрачная. Соседи по краю тоже должны быть закрыты, иначе под приподнятый рельеф был бы виден просвет
+    _hideCoveredTiles() {
+      const solid = this._solidTiles || (this._solidTiles = [new Map(), new Map()]);
+      const cells = [this.dynamicBaseGroup, this.midBaseGroup];
+      let sig = '';
+      cells.forEach((g, i) => {
+        const byZ = solid[i];
+        for (const set of byZ.values()) set.clear();
+        let n = 0, h = 0;
+        for (const m of g.children) {
+          const t = m.userData.tile, ud = m.material.userData;
+          if (!t || t.z > 10 || !ud.loaded || !ud.is3DRelief || !m.visible || m.material.opacity < ud.targetOpacity || ud.targetOpacity < 1) continue;
+          let set = byZ.get(t.z);
+          if (!set) byZ.set(t.z, (set = new Set()));
+          const k = t.x * 65536 + t.y;
+          set.add(k);
+          n++;
+          h = (h + Math.imul(k + t.z, 2654435761)) | 0;
+        }
+        sig += `${n}:${h}|${g.visible ? 1 : 0}|`;
+      });
+      sig += `${this.midBaseGroup.children.length}:${this.baseGroup5.children.length}:${this.baseGroup4.children.length}`;
+      if (sig === this._solidSig) return;
+      this._solidSig = sig;
+      const covered = (t, byZ) => {
+        for (const [z, set] of byZ) {
+          const d = z - t.z;
+          if (d < 1 || set.size < (1 << d) * (1 << d)) continue;
+          const x0 = (t.x << d) - 1, x1 = ((t.x + 1) << d), y0 = (t.y << d) - 1, y1 = ((t.y + 1) << d);
+          let all = true;
+          for (let x = x0; x <= x1 && all; x++) for (let y = y0; y <= y1; y++) if (!set.has(x * 65536 + y)) { all = false; break; }
+          if (all) return true;
+        }
+        return false;
+      };
+      const mark = (g, over) => {
+        for (const m of g.children) if (m.userData.tile) m.layers.mask = over.some((b) => covered(m.userData.tile, b)) ? 0 : 1;
+      };
+      const dyn = this.dynamicBaseGroup.visible ? [solid[0]] : [], both = this.midBaseGroup.visible ? [...dyn, solid[1]] : dyn;
+      mark(this.midBaseGroup, dyn);
+      mark(this.baseGroup5, both);
+      mark(this.baseGroup4, both);
+    }
+
     _cleanupRetiredTiles(tileMap, baseGroup, labelGroup) {
       let activeTotal = 0;
       let activeReady = 0;
@@ -7863,48 +7972,89 @@ ${LOG_V}${air}${traj}
         this._warmMesh = null;
       }
       const type = this._warmQueue.pop();
-      if (!type) return;
-      const m = this._createVehicleMesh(type, 0xffffff);
-      m.traverse((o) => (o.frustumCulled = false));
-      m.scale.setScalar(1e-7);
+      if (type) { // сначала модели собираются, а их шейдеры уходят видеокарте
+        const m = this._createVehicleMesh(type, 0xffffff);
+        m.traverse((o) => (o.frustumCulled = false));
+        m.scale.setScalar(1e-7);
+        (this._warmModels = this._warmModels || []).push([m, this.shaderWarm.add(this.scene, this.camera, (fn) => m.traverse(fn))]);
+        return;
+      }
+      const i = this._warmModels.findIndex(([, ready]) => ready() || this._warmLate());
+      if (i < 0) return;
+      const m = this._warmModels.splice(i, 1)[0][0];
       m.position.copy(this.camera.position).addScaledVector(this.camera.getWorldDirection(new THREE.Vector3()), 5);
       this.scene.add(m);
       this._warmMesh = m;
     }
 
+    // Видеокарта так и не ответила, что шейдеры готовы: дальше ждать нечего, они дособираются при отрисовке
+    _warmLate() { return performance.now() - this._firstDraw > 30000; }
+
+    // Шейдеры всего скрытого (взрывы, ступени, эффекты) уходят видеокарте разом
+    _warmBlasts() {
+      const undo = this.spentStages && this.spentStages.fall && this.spentStages.fall.warm();
+      this._blastsReady = this.shaderWarm.add(this.scene, this.camera, (fn) => this.scene.traverse(fn));
+      if (undo) undo();
+      this._buildWarmList();
+      const tiles = this.shaderWarm.add(this._warmScene, this.camera, (fn) => this._warmList.forEach(fn)), rest = this._blastsReady;
+      this._blastsReady = () => rest() && tiles();
+    }
+
+    // Первый кадр рисуется, когда готовы шейдеры того, что на нём видно. До этого меню и кнопки уже работают
+    _firstFrameReady() {
+      if (this._firstDraw) return true;
+      const now = performance.now();
+      if (!this._firstWait) {
+        this._firstWait = this.shaderWarm.add(this.scene, this.camera, (fn) => this.scene.traverseVisible((o) => { if (o.layers.test(this.camera.layers)) fn(o); }));
+        this._firstWaitAt = now;
+      }
+      if (!this._firstWait() && now - this._firstWaitAt < 15000) return false;
+      this._firstDraw = now;
+      return true;
+    }
+
     // Шейдеры плиток карты собирались по 0,25–0,3 с прямо в игре: на старте, при первом спуске к земле и при первом
     // отдалении. Здесь все варианты собираются заранее, по одному за несколько кадров. Затем каждый скрытый эффект один раз
     // рисуется в крошечную картинку: видеокарта готовит его до боя, а не в миг первого удара
-    _warmDraws() {
-      if (!this._warmList) {
-        const list = (this._warmList = []), geo = new THREE.PlaneGeometry(1e-6, 1e-6), px = new THREE.DataTexture(new Uint8Array(4), 1, 1);
-        geo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(12), 3));
-        px.needsUpdate = true;
-        const tile = { z: 8, x: 0, y: 0 };
-        for (const [sea, flat, map, am] of [['tint', false, 1, 0], ['cut', false, 1, 0], ['tint', true, 0, 1], ['tint', true, 1, 1]]) {
-          const m = new THREE.MeshBasicMaterial({ vertexColors: !flat, transparent: true, opacity: 0, map: map ? px : null, alphaMap: am ? px : null, depthWrite: false });
-          setupTileShader(m, sea, 0, tile, flat);
-          list.push(new THREE.Mesh(geo, m)); // материалы остаются в памяти: пока они есть, шейдер не выгружается
-        }
-        const seen = new Set();
-        const walk = (o, hidden) => {
-          const h = hidden || !o.visible || !o.layers.test(this.camera.layers), m = o.material, g = o.geometry;
-          if (h && m && !Array.isArray(m) && !m.lights && (m.isShaderMaterial || m.isMeshBasicMaterial || m.isPointsMaterial || m.isLineBasicMaterial) && g && g.attributes.position && !seen.has(m)) {
-            seen.add(m);
-            const q = o.isInstancedMesh ? new THREE.InstancedMesh(g, m, 1) : o.isPoints ? new THREE.Points(g, m) : o.isLineSegments ? new THREE.LineSegments(g, m) : o.isLine ? new THREE.Line(g, m) : o.isMesh ? new THREE.Mesh(g, m) : null;
-            if (q && o.instanceColor) q.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(3), 3);
-            if (q) list.push(q);
-          }
-          for (const c of o.children) walk(c, h);
-        };
-        walk(this.scene, false);
-        this._warmLeft = list.length;
-        this._warmScene = new THREE.Scene();
-        this._warmScene.fog = this.scene.fog;
-        this.scene.traverseVisible((o) => { if (o.isLight) this._warmScene.add(o.clone()); }); // число ламп входит в ключ шейдера
-        this._warmTarget = new THREE.WebGLRenderTarget(4, 4);
-        this._warmTarget.texture.encoding = this.renderer.outputEncoding;
+    _buildWarmList() {
+      const list = (this._warmList = []), geo = new THREE.PlaneGeometry(1e-6, 1e-6), px = new THREE.DataTexture(new Uint8Array(4), 1, 1);
+      geo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(12), 3));
+      px.needsUpdate = true;
+      const tile = { z: 8, x: 0, y: 0 };
+      for (const [sea, flat, map, am] of [['tint', false, 1, 0], ['cut', false, 1, 0], ['tint', true, 0, 1], ['tint', true, 1, 1]]) {
+        const m = new THREE.MeshBasicMaterial({ vertexColors: !flat, transparent: true, opacity: 0, map: map ? px : null, alphaMap: am ? px : null, depthWrite: false });
+        setupTileShader(m, sea, 0, tile, flat);
+        list.push(new THREE.Mesh(geo, m)); // материалы остаются в памяти: пока они есть, шейдер не выгружается
       }
+      // По одному объекту на шейдер с его текстурами: полторы тысячи одинаковых заготовок грелись больше 15 с
+      const seen = new Set(), keys = new Set();
+      const fresh = (m) => {
+        const s = this.renderer.properties.get(m), tex = [];
+        for (const k in s.uniforms) { const v = s.uniforms[k].value; if (v && v.isTexture) tex.push(v.uuid); }
+        if (m.map) tex.push(m.map.uuid);
+        const k = (s.currentProgram ? s.currentProgram.id : m.uuid) + tex.join();
+        return !keys.has(k) && !!keys.add(k);
+      };
+      const walk = (o, hidden) => {
+        const h = hidden || !o.visible || !o.layers.test(this.camera.layers), m = o.material, g = o.geometry;
+        if (h && m && !Array.isArray(m) && !m.lights && (m.isShaderMaterial || m.isMeshBasicMaterial || m.isPointsMaterial || m.isLineBasicMaterial) && g && g.attributes.position && !seen.has(m)) {
+          seen.add(m);
+          const q = !fresh(m) ? null : o.isInstancedMesh ? new THREE.InstancedMesh(g, m, 1) : o.isPoints ? new THREE.Points(g, m) : o.isLineSegments ? new THREE.LineSegments(g, m) : o.isLine ? new THREE.Line(g, m) : o.isMesh ? new THREE.Mesh(g, m) : null;
+          if (q && o.instanceColor) q.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(3), 3);
+          if (q) list.push(q);
+        }
+        for (const c of o.children) walk(c, h);
+      };
+      walk(this.scene, false);
+      this._warmLeft = list.length;
+      this._warmScene = new THREE.Scene();
+      this._warmScene.fog = this.scene.fog;
+      this.scene.traverseVisible((o) => { if (o.isLight) this._warmScene.add(o.clone()); }); // число ламп входит в ключ шейдера
+      this._warmTarget = new THREE.WebGLRenderTarget(4, 4);
+      this._warmTarget.texture.encoding = this.renderer.outputEncoding;
+    }
+
+    _warmDraws() {
       this._warmTick = (this._warmTick || 0) + 1;
       if (this._warmTick % 3) return;
       const done = this._warmList.length - this._warmLeft, n = done < 4 ? 1 : 4, was = this.renderer.getRenderTarget();
@@ -8932,7 +9082,7 @@ ${LOG_V}${air}${traj}
         launcher.rig.rotation.y = yawToTarget;
         launcher.root.updateMatrixWorld(true);
         if (launcher.kind === 'rocket' && launcher.podGroup) {
-          launcher.muzzlePos = launcher.podGroup.localToWorld(new THREE.Vector3(0, 0.15, 3.45 * 0.5 + 0.12));
+          launcher.muzzlePos = launcher.podGroup.localToWorld(new THREE.Vector3(0, 0.15, 0.18 + 3.28 * 0.5 + 0.12));
           const p0 = launcher.podGroup.localToWorld(new THREE.Vector3(0, 0, 0));
           const p1 = launcher.podGroup.localToWorld(new THREE.Vector3(0, 0, 1));
           launcher.launchDir = p1.sub(p0).normalize();
@@ -9485,6 +9635,185 @@ ${LOG_V}${air}${traj}
       this._createMlrsLauncherAt(preset.originLatLon[0], preset.originLatLon[1]);
     }
 
+    _getGradV4Assets() {
+      if (this._gradV4Assets) return this._gradV4Assets;
+      const makeSeamless4BO = (hexStr, seed0) => {
+        const S = 256;
+        const c = document.createElement('canvas'); c.width = S; c.height = S;
+        const cx = c.getContext('2d');
+        const col = new THREE.Color(hexStr);
+        const r0 = Math.round(col.r * 255), g0 = Math.round(col.g * 255), b0 = Math.round(col.b * 255);
+        const img = cx.createImageData(S, S);
+        let s = seed0;
+        const rn = () => { s = (s * 1664525 + 1013904223) >>> 0; return s / 4294967296; };
+        for (let i = 0; i < S * S; i++) {
+          const idx = i * 4;
+          const n = (rn() - 0.5) * 14;
+          img.data[idx]     = Math.max(0, Math.min(255, Math.round(r0 + n)));
+          img.data[idx + 1] = Math.max(0, Math.min(255, Math.round(g0 + n)));
+          img.data[idx + 2] = Math.max(0, Math.min(255, Math.round(b0 + n)));
+          img.data[idx + 3] = 255;
+        }
+        cx.putImageData(img, 0, 0);
+        for (let i = 0; i < 42; i++) {
+          cx.fillStyle = rn() > 0.45 ? 'rgba(26,28,22,0.16)' : 'rgba(148,136,112,0.14)';
+          cx.fillRect(rn() * S, rn() * S, 2 + rn() * 6, 1 + rn() * 3);
+        }
+        const tex = new THREE.CanvasTexture(c);
+        tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+        return tex;
+      };
+      const makeDustyTireTex = () => {
+        const S = 128;
+        const c = document.createElement('canvas'); c.width = S; c.height = S;
+        const cx = c.getContext('2d');
+        cx.fillStyle = '#1e1f1d'; cx.fillRect(0, 0, S, S);
+        let s = 9182; const rn = () => { s = (s * 1664525 + 1013904223) >>> 0; return s / 4294967296; };
+        for (let i = 0; i < 2400; i++) {
+          cx.fillStyle = rn() > 0.36 ? 'rgba(136,124,100,0.24)' : 'rgba(10,11,11,0.28)';
+          cx.fillRect(rn() * S, rn() * S, 2, 2);
+        }
+        const tex = new THREE.CanvasTexture(c);
+        tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+        return tex;
+      };
+      const makeTextTex = (w, h, bg, border, fg, font, txt, transparent = false) => {
+        const c = document.createElement('canvas'); c.width = w; c.height = h;
+        const cx = c.getContext('2d');
+        if (!transparent) { cx.fillStyle = bg; cx.fillRect(0, 0, w, h); }
+        if (border) { cx.strokeStyle = border; cx.lineWidth = 4; cx.strokeRect(4, 4, w - 8, h - 8); }
+        cx.fillStyle = fg; cx.font = font; cx.textAlign = 'center'; cx.textBaseline = 'middle';
+        cx.fillText(txt, w * 0.5, h * 0.53);
+        return new THREE.CanvasTexture(c);
+      };
+
+      const oliveMap = makeSeamless4BO('#47503b', 44819);
+      const darkMap  = makeSeamless4BO('#363d2c', 77321);
+      const dustyMap = makeSeamless4BO('#525844', 99103);
+      const tireMap  = makeDustyTireTex();
+      const badgeMap = makeTextTex(256, 64, '#383f2f', '#1f231a', '#9aa28a', 'bold 34px sans-serif', 'У Р А Л');
+      const plateMap = makeTextTex(256, 96, '#121415', '#d4d4cc', '#e5e5dc', 'bold 42px monospace', '42-18 БМ');
+      const stenMap  = makeTextTex(256, 128, '', '', 'rgba(232,230,218,0.85)', 'bold 78px monospace', '214', true);
+
+      const m = {
+        olive:     new THREE.MeshStandardMaterial({ map: oliveMap, roughness: 0.84, metalness: 0.16 }),
+        darkOlive: new THREE.MeshStandardMaterial({ map: darkMap,  roughness: 0.86, metalness: 0.22 }),
+        dusty:     new THREE.MeshStandardMaterial({ map: dustyMap, roughness: 0.90, metalness: 0.10 }),
+        stencil:   new THREE.MeshStandardMaterial({ map: stenMap, transparent: true, roughness: 0.85, metalness: 0.05, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2 }),
+        badge:     new THREE.MeshStandardMaterial({ map: badgeMap, roughness: 0.70, metalness: 0.24 }),
+        plate:     new THREE.MeshStandardMaterial({ map: plateMap, roughness: 0.65, metalness: 0.15 }),
+        chassis:   new THREE.MeshStandardMaterial({ color: 0x101213, roughness: 0.84, metalness: 0.36 }),
+        steel:     new THREE.MeshStandardMaterial({ color: 0x262b30, roughness: 0.50, metalness: 0.68 }),
+        chrome:    new THREE.MeshStandardMaterial({ color: 0x9aa3ab, roughness: 0.22, metalness: 0.92 }),
+        cable:     new THREE.MeshStandardMaterial({ color: 0x3b3e40, roughness: 0.65, metalness: 0.55 }),
+        rust:      new THREE.MeshStandardMaterial({ color: 0x453022, roughness: 0.78, metalness: 0.42 }),
+        wood:      new THREE.MeshStandardMaterial({ color: 0x6a5036, roughness: 0.88, metalness: 0.04 }),
+        tire:      new THREE.MeshStandardMaterial({ map: tireMap, roughness: 0.95, metalness: 0.03 }),
+        lug:       new THREE.MeshStandardMaterial({ color: 0x141514, roughness: 0.96, metalness: 0.03 }),
+        glass:     new THREE.MeshStandardMaterial({ color: 0x1c2c36, roughness: 0.08, metalness: 0.84, transparent: true, opacity: 0.86 }),
+        red:       new THREE.MeshStandardMaterial({ color: 0x821810, roughness: 0.44, metalness: 0.16 }),
+        amber:     new THREE.MeshStandardMaterial({ color: 0xc86b08, emissive: 0x3c1900, roughness: 0.28, metalness: 0.10 }),
+        lamp:      new THREE.MeshStandardMaterial({ color: 0xeae0bc, emissive: 0x342912, roughness: 0.16, metalness: 0.22 }),
+        muzzleRim: new THREE.MeshStandardMaterial({ color: 0x22201d, roughness: 0.40, metalness: 0.74 }),
+        rocketBody:new THREE.MeshStandardMaterial({ color: 0x3a4033, roughness: 0.68, metalness: 0.28 }),
+        fuze:      new THREE.MeshStandardMaterial({ color: 0x7e8385, roughness: 0.34, metalness: 0.78 }),
+        bore:      new THREE.MeshBasicMaterial({ color: 0x050607 })
+      };
+
+      // Общие геометрии для высокой производительности при множестве ПУ «Град»
+      const tirePts = [
+        new THREE.Vector2(0.34, -0.18), new THREE.Vector2(0.46, -0.23),
+        new THREE.Vector2(0.58, -0.24), new THREE.Vector2(0.65, -0.21),
+        new THREE.Vector2(0.665, -0.15), new THREE.Vector2(0.665,  0.15),
+        new THREE.Vector2(0.65,  0.21), new THREE.Vector2(0.58,  0.24),
+        new THREE.Vector2(0.46,  0.23), new THREE.Vector2(0.34,  0.18)
+      ];
+      const tireLathe = new THREE.LatheGeometry(tirePts, 20);
+      tireLathe.rotateZ(Math.PI / 2);
+
+      const hoodShape = new THREE.Shape();
+      hoodShape.moveTo(-0.71, 0.0); hoodShape.lineTo(-0.71, 0.76);
+      hoodShape.quadraticCurveTo(-0.71, 0.99, -0.44, 1.03);
+      hoodShape.quadraticCurveTo(0.0, 1.09, 0.44, 1.03);
+      hoodShape.quadraticCurveTo(0.71, 0.99, 0.71, 0.76);
+      hoodShape.lineTo(0.71, 0.0); hoodShape.closePath();
+      const hoodGeo = new THREE.ExtrudeGeometry(hoodShape, { depth: 2.02, bevelEnabled: true, bevelThickness: 0.05, bevelSize: 0.04, bevelSegments: 3 });
+      hoodGeo.translate(0, 1.24, 1.24);
+
+      const fenderShape = new THREE.Shape();
+      fenderShape.moveTo(0.0, -0.02); fenderShape.lineTo(0.32, 0.42);
+      fenderShape.lineTo(1.78, 0.42); fenderShape.lineTo(1.94, 0.22);
+      fenderShape.lineTo(1.94, 0.12); fenderShape.lineTo(1.74, 0.34);
+      fenderShape.lineTo(0.36, 0.34); fenderShape.lineTo(0.06, -0.06);
+      fenderShape.closePath();
+      const fenderGeo = new THREE.ExtrudeGeometry(fenderShape, { depth: 0.62, bevelEnabled: true, bevelThickness: 0.018, bevelSize: 0.018, bevelSegments: 2 });
+      fenderGeo.rotateY(-Math.PI / 2);
+
+      const cabShape = new THREE.Shape();
+      cabShape.moveTo(-1.06, 0.0); cabShape.lineTo(-1.06, 1.40);
+      cabShape.quadraticCurveTo(-1.06, 1.62, -0.78, 1.65);
+      cabShape.quadraticCurveTo(0.0, 1.72, 0.78, 1.65);
+      cabShape.quadraticCurveTo(1.06, 1.62, 1.06, 1.40);
+      cabShape.lineTo(1.06, 0.0); cabShape.closePath();
+      const cabGeo = new THREE.ExtrudeGeometry(cabShape, { depth: 1.54, bevelEnabled: true, bevelThickness: 0.06, bevelSize: 0.05, bevelSegments: 3 });
+      cabGeo.translate(0, 1.34, -0.34);
+
+      const TUBE_LEN = 3.28, TUBE_R = 0.088;
+      const tubeGeo = new THREE.CylinderGeometry(TUBE_R, TUBE_R, TUBE_LEN, 10); tubeGeo.rotateX(Math.PI / 2);
+      const rimGeo  = new THREE.CylinderGeometry(TUBE_R * 1.04, TUBE_R * 1.04, 0.06, 10); rimGeo.rotateX(Math.PI / 2);
+      const boreGeo = new THREE.CylinderGeometry(TUBE_R * 0.80, TUBE_R * 0.80, 0.05, 8); boreGeo.rotateX(Math.PI / 2);
+      const rktNoseGeo = new THREE.ConeGeometry(TUBE_R * 0.64, 0.22, 8); rktNoseGeo.rotateX(Math.PI / 2);
+      const fuzeGeo    = new THREE.ConeGeometry(TUBE_R * 0.22, 0.075, 6); fuzeGeo.rotateX(Math.PI / 2);
+
+      this._gradV4Assets = {
+        m,
+        g: {
+          tireLathe,
+          lugGeo: new THREE.BoxGeometry(0.21, 0.048, 0.082),
+          hoodGeo,
+          fenderGeo,
+          cabGeo,
+          tubeGeo,
+          rimGeo,
+          boreGeo,
+          rktNoseGeo,
+          fuzeGeo,
+          latchGeo: new THREE.BoxGeometry(0.036, 0.044, 0.065),
+          TUBE_LEN,
+          TUBE_R
+        }
+      };
+      return this._gradV4Assets;
+    }
+
+    // Неподвижные детали группы собираются в одну сетку на материал: вид тот же, а отрисовок десятки вместо сотен
+    _bakeStatic(group, keep) {
+      group.updateMatrixWorld(true);
+      const inv = group.matrixWorld.clone().invert(), byMat = new Map(), m4 = new THREE.Matrix4();
+      const walk = (o) => {
+        if (o === keep) return;
+        if (o.isMesh) {
+          const g = o.geometry.index ? o.geometry.toNonIndexed() : o.geometry.clone();
+          g.applyMatrix4(m4.multiplyMatrices(inv, o.matrixWorld));
+          if (!byMat.has(o.material)) byMat.set(o.material, []);
+          byMat.get(o.material).push(g);
+        }
+        o.children.forEach(walk);
+      };
+      group.children.forEach(walk);
+      group.children.slice().forEach((c) => { if (c !== keep) group.remove(c); });
+      for (const [mat, list] of byMat) {
+        const out = new THREE.BufferGeometry();
+        for (const [name, size] of [["position", 3], ["normal", 3], ["uv", 2]]) {
+          const arr = new Float32Array(list.reduce((n, g) => n + g.attributes.position.count, 0) * size);
+          let at = 0;
+          for (const g of list) { arr.set(g.attributes[name].array, at); at += g.attributes.position.count * size; }
+          out.setAttribute(name, new THREE.BufferAttribute(arr, size));
+        }
+        group.add(new THREE.Mesh(out, mat));
+      }
+    }
+
     _createMlrsLauncherAt(lat, lon) {
       const preset = window.THREAT_PRESETS && window.THREAT_PRESETS.rocket;
       if (!preset) return null;
@@ -9514,181 +9843,301 @@ ${LOG_V}${air}${traj}
       pad.renderOrder = 16;
       mlrsGroup.add(pad);
 
-      // Материалы БМ-21 «Град» (оливковый военный Урал + тёмная резина + стёкла + ржаво-тёмные срезы стволов)
-      const oliveMat = new THREE.MeshStandardMaterial({ color: 0x4c5d3f, roughness: 0.72, metalness: 0.18, transparent: true, opacity: 1 });
-      const darkOliveMat = new THREE.MeshStandardMaterial({ color: 0x394730, roughness: 0.78, metalness: 0.15, transparent: true, opacity: 1 });
-      const chassisMat = new THREE.MeshStandardMaterial({ color: 0x1e242b, roughness: 0.85, metalness: 0.25, transparent: true, opacity: 1 });
-      const tireMat = new THREE.MeshStandardMaterial({ color: 0x16191e, roughness: 0.92, metalness: 0.08, transparent: true, opacity: 1 });
-      const glassMat = new THREE.MeshStandardMaterial({ color: 0x7fa3b8, roughness: 0.15, metalness: 0.65, transparent: true, opacity: 0.82 });
-      const lampMat = new THREE.MeshBasicMaterial({ color: 0xfef3c7, transparent: true, opacity: 0.95 });
-      const amberMat = new THREE.MeshBasicMaterial({ color: 0xf59e0b, transparent: true, opacity: 0.95 });
-      const muzzleRimMat = new THREE.MeshStandardMaterial({ color: 0x5c2c24, roughness: 0.65, metalness: 0.35, transparent: true, opacity: 1 });
-      const boreDarkMat = new THREE.MeshBasicMaterial({ color: 0x0b0e12, transparent: true, opacity: 1 });
-      const steelMat = new THREE.MeshStandardMaterial({ color: 0x475569, roughness: 0.55, metalness: 0.5, transparent: true, opacity: 1 });
-
+      // Детализированная модель БМ-21 «Град» (Урал-375Д 6×6) v4
+      const { m, g } = this._getGradV4Assets();
       const truck = new THREE.Group();
       truck.rotation.y = yawToTarget;
       truck.scale.setScalar(scale);
 
-      // 1. Рама шасси и 3 моста (6×6)
-      const frame = new THREE.Mesh(new THREE.BoxGeometry(1.38, 0.3, 7.1), chassisMat);
-      frame.position.set(0, 0.85, -0.15);
-      truck.add(frame);
+      const addBox = (parent, w, h, d, x, y, z, mat, rx = 0, ry = 0, rz = 0) => {
+        const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
+        mesh.position.set(x, y, z); mesh.rotation.set(rx, ry, rz);
+        parent.add(mesh); return mesh;
+      };
+      const addCyl = (parent, rt, rb, h, x, y, z, mat, seg = 14, rx = 0, rz = 0) => {
+        const mesh = new THREE.Mesh(new THREE.CylinderGeometry(rt, rb, h, seg), mat);
+        mesh.position.set(x, y, z); mesh.rotation.set(rx, 0, rz);
+        parent.add(mesh); return mesh;
+      };
+      const addRod = (parent, a, b, r, mat, seg = 8) => {
+        const mesh = new THREE.Mesh(new THREE.CylinderGeometry(r, r, a.distanceTo(b), seg), mat);
+        mesh.position.copy(a).add(b).multiplyScalar(0.5);
+        mesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), b.clone().sub(a).normalize());
+        parent.add(mesh); return mesh;
+      };
 
-      const wheelGeo = new THREE.CylinderGeometry(0.68, 0.68, 0.52, 20);
-      wheelGeo.rotateZ(Math.PI / 2);
-      const hubGeo = new THREE.CylinderGeometry(0.32, 0.32, 0.56, 14);
-      hubGeo.rotateZ(Math.PI / 2);
-      const capGeo = new THREE.CylinderGeometry(0.14, 0.14, 0.6, 10);
-      capGeo.rotateZ(Math.PI / 2);
-      const axleGeo = new THREE.CylinderGeometry(0.12, 0.12, 2.25, 10);
-      axleGeo.rotateZ(Math.PI / 2);
+      // 1. Рама шасси (С-профиль), раздатка, карданы, ресиверы, глушитель и 6×6 колёса О-47А с 3D-грунтозацепами
+      for (const sx of [-0.46, 0.46]) {
+        addBox(truck, 0.13, 0.28, 7.30, sx, 0.96, -0.10, m.chassis);
+        addBox(truck, 0.16, 0.035, 7.30, sx, 1.09, -0.10, m.steel);
+        addBox(truck, 0.16, 0.035, 7.30, sx, 0.83, -0.10, m.steel);
+      }
+      for (const cz of [3.2, 1.5, -0.2, -1.8, -3.55]) addBox(truck, 1.04, 0.22, 0.14, 0, 0.96, cz, m.chassis);
+      addBox(truck, 0.56, 0.42, 0.70, 0, 0.80, 0.55, m.steel);
+      addCyl(truck, 0.055, 0.055, 1.65, 0, 0.72, 1.45, m.steel, 8, Math.PI / 2);
+      addCyl(truck, 0.055, 0.055, 3.25, 0, 0.72, -1.10, m.steel, 8, Math.PI / 2);
+      addCyl(truck, 0.035, 0.035, 1.85, 0, 0.64, 2.38, m.steel, 8, 0, Math.PI / 2);
+      addCyl(truck, 0.145, 0.145, 0.94, 0.66, 0.78, 0.35, m.rust, 12, Math.PI / 2);
+      addCyl(truck, 0.045, 0.045, 1.25, 0.66, 0.76, -0.58, m.rust, 8, Math.PI / 2);
+      for (const ty of [0.75, 0.93]) addCyl(truck, 0.085, 0.085, 0.82, -0.66, ty, 0.58, m.chassis, 10, Math.PI / 2);
 
-      [2.15, -1.18, -2.62].forEach((az) => {
-        const axle = new THREE.Mesh(axleGeo, chassisMat);
-        axle.position.set(0, 0.68, az);
-        truck.add(axle);
+      const buildUralWheel = (ax, az, isSpare = false) => {
+        const wg = new THREE.Group();
+        if (!isSpare) wg.position.set(ax, 0.68, az);
+        const side = isSpare ? 1 : Math.sign(ax);
+        wg.add(new THREE.Mesh(g.tireLathe, m.tire));
+        const N_LUGS = 20;
+        for (let i = 0; i < N_LUGS; i++) {
+          const a = (i / N_LUGS) * Math.PI * 2;
+          for (const s of [-1, 1]) {
+            const ang = a + (s > 0 ? Math.PI / N_LUGS : 0);
+            const lug = new THREE.Mesh(g.lugGeo, m.lug);
+            lug.position.set(s * 0.11, Math.cos(ang) * 0.665, Math.sin(ang) * 0.665);
+            lug.rotation.set(ang, s * 0.38, 0);
+            wg.add(lug);
+          }
+        }
+        addCyl(wg, 0.35, 0.35, 0.28, 0, 0, 0, m.darkOlive, 16, 0, Math.PI / 2);
+        addCyl(wg, 0.35, 0.31, 0.08, side * 0.14, 0, 0, m.steel, 16, 0, Math.PI / 2);
+        addCyl(wg, 0.16, 0.18, 0.36, side * 0.06, 0, 0, m.darkOlive, 12, 0, Math.PI / 2);
+        addCyl(wg, 0.095, 0.105, 0.44, side * 0.08, 0, 0, m.chassis, 10, 0, Math.PI / 2);
+        addBox(wg, 0.04, 0.16, 0.034, side * 0.26, -0.04, 0.04, m.steel, 0.48, 0, 0);
+        for (let n = 0; n < 8; n++) {
+          const a = (n / 8) * Math.PI * 2;
+          addCyl(wg, 0.017, 0.017, 0.075, side * 0.18, Math.cos(a) * 0.23, Math.sin(a) * 0.23, m.steel, 6, 0, Math.PI / 2);
+        }
+        if (!isSpare) truck.add(wg);
+        return wg;
+      };
 
-        [-1.08, 1.08].forEach((ax) => {
-          const tire = new THREE.Mesh(wheelGeo, tireMat);
-          tire.position.set(ax, 0.68, az);
-          const hub = new THREE.Mesh(hubGeo, oliveMat);
-          hub.position.set(ax, 0.68, az);
-          const cap = new THREE.Mesh(capGeo, chassisMat);
-          cap.position.set(ax, 0.68, az);
-          truck.add(tire, hub, cap);
-        });
-      });
-
-      // Массивный передний стальной бампер (как на фото Урала)
-      const bumper = new THREE.Mesh(new THREE.BoxGeometry(2.68, 0.34, 0.36), steelMat);
-      bumper.position.set(0, 0.94, 3.55);
-      truck.add(bumper);
-
-      // 2. Характерный капот Урал-4320 с вертикальной решёткой радиатора и крыльями
-      const hood = new THREE.Mesh(new THREE.BoxGeometry(1.56, 0.92, 1.98), oliveMat);
-      hood.position.set(0, 1.66, 2.22);
-      truck.add(hood);
-
-      const hoodTop = new THREE.Mesh(new THREE.BoxGeometry(1.42, 0.14, 1.92), oliveMat);
-      hoodTop.position.set(0, 2.15, 2.2);
-      truck.add(hoodTop);
-
-      // Решётка радиатора (9 вертикальных прорезей)
-      const grilleBack = new THREE.Mesh(new THREE.BoxGeometry(1.26, 0.72, 0.08), chassisMat);
-      grilleBack.position.set(0, 1.66, 3.22);
-      truck.add(grilleBack);
-      for (let i = -4; i <= 4; i++) {
-        const slat = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.66, 0.1), oliveMat);
-        slat.position.set(i * 0.135, 1.66, 3.24);
-        truck.add(slat);
+      for (const az of [2.16, -1.16, -2.62]) {
+        addCyl(truck, 0.085, 0.085, 2.12, 0, 0.68, az, m.chassis, 10, 0, Math.PI / 2);
+        const diff = new THREE.Mesh(new THREE.SphereGeometry(0.22, 10, 8), m.chassis);
+        diff.position.set(0, 0.68, az); truck.add(diff);
+        for (const bx of [-0.62, 0.62]) addCyl(truck, 0.08, 0.08, 0.14, bx, 0.78, az + 0.16, m.steel, 8, Math.PI / 2);
+        buildUralWheel(-1.05, az);
+        buildUralWheel( 1.05, az);
+      }
+      for (const sx of [-0.64, 0.64]) {
+        addBox(truck, 0.10, 0.13, 1.38, sx, 0.84, 2.16, m.steel);
+        addRod(truck, new THREE.Vector3(sx * 1.08, 0.72, 2.12), new THREE.Vector3(sx * 0.92, 1.18, 2.02), 0.04, m.chassis);
+        addBox(truck, 0.13, 0.18, 1.92, sx, 0.84, -1.89, m.steel);
       }
 
-      // Передние крылья, круглые фары и оранжевые поворотники
-      [-1.05, 1.05].forEach((fx) => {
-        const fenderTop = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.14, 1.85), oliveMat);
-        fenderTop.position.set(fx, 1.54, 2.22);
-        const fenderFront = new THREE.Mesh(new THREE.BoxGeometry(0.58, 0.48, 0.56), oliveMat);
-        fenderFront.position.set(fx, 1.32, 2.98);
-        const lamp = new THREE.Mesh(new THREE.CylinderGeometry(0.13, 0.13, 0.08, 12), lampMat);
-        lamp.rotation.x = Math.PI / 2;
-        lamp.position.set(fx, 1.3, 3.28);
-        const turn = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.12, 0.08), amberMat);
-        turn.position.set(fx + Math.sign(fx) * 0.15, 1.48, 3.27);
-        truck.add(fenderTop, fenderFront, lamp, turn);
-      });
+      // Передний бампер, барабан лебёдки со стальным тросом, серьги, номер и нижняя решётка защиты
+      addBox(truck, 2.56, 0.28, 0.22, 0, 1.02, 3.60, m.chassis);
+      addBox(truck, 2.58, 0.04, 0.24, 0, 1.15, 3.60, m.steel);
+      addBox(truck, 2.58, 0.04, 0.24, 0, 0.89, 3.60, m.steel);
+      addCyl(truck, 0.14, 0.14, 0.54, 0, 1.03, 3.42, m.cable, 14, 0, Math.PI / 2);
+      for (const rx of [-0.18, 0.18]) addCyl(truck, 0.026, 0.026, 0.22, rx, 1.02, 3.72, m.chrome, 8);
+      for (const sx of [-0.62, 0.62]) {
+        addBox(truck, 0.08, 0.14, 0.22, sx, 1.18, 3.62, m.steel);
+        const shackle = new THREE.Mesh(new THREE.TorusGeometry(0.065, 0.018, 6, 12), m.steel);
+        shackle.position.set(sx, 0.96, 3.75); shackle.rotation.x = 0.35; truck.add(shackle);
+      }
+      addBox(truck, 0.44, 0.17, 0.02, -0.82, 1.01, 3.72, m.plate);
+      addBox(truck, 1.50, 0.30, 0.06, 0, 0.72, 3.38, m.chassis, 0.40, 0, 0);
+      for (let i = -3; i <= 3; i++) addBox(truck, 0.038, 0.32, 0.08, i * 0.21, 0.72, 3.38, m.steel, 0.40, 0, 0);
 
-      // Воздушный фильтр/шноркель на правом крыле и антенна на кабине
-      const snorkel = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.1, 0.78, 10), darkOliveMat);
-      snorkel.position.set(0.95, 2.15, 1.45);
-      const snorkelCap = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.12, 0.14, 10), chassisMat);
-      snorkelCap.position.set(0.95, 2.58, 1.45);
-      const antenna = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.03, 1.6, 6), chassisMat);
-      antenna.position.set(0.75, 3.35, 1.12);
-      truck.add(snorkel, snorkelCap, antenna);
+      // 2. Скульптурный капот Урал-375Д, жабры, решётка радиатора, шильдик «УРАЛ», крылья и клетки защиты фар
+      truck.add(new THREE.Mesh(g.hoodGeo, m.olive));
+      addBox(truck, 0.055, 0.036, 2.00, 0, 2.31, 2.25, m.darkOlive);
+      for (const sx of [-1, 1]) {
+        addBox(truck, 0.025, 0.035, 1.96, sx * 0.73, 2.06, 2.25, m.darkOlive);
+        for (let i = 0; i < 8; i++) {
+          const lz = 1.46 + i * 0.21;
+          addBox(truck, 0.035, 0.28, 0.085, sx * 0.72, 1.78, lz, m.bore);
+          addBox(truck, 0.036, 0.28, 0.042, sx * 0.742, 1.78, lz + 0.022, m.darkOlive, 0, sx * 0.32, 0);
+        }
+        for (const hz of [1.54, 2.98]) addBox(truck, 0.055, 0.15, 0.045, sx * 0.735, 1.66, hz, m.chassis);
+      }
+      addBox(truck, 1.14, 0.74, 0.08, 0, 1.68, 3.27, m.bore);
+      for (let i = -4; i <= 4; i++) addBox(truck, 0.044, 0.74, 0.095, i * 0.122, 1.68, 3.29, m.darkOlive);
+      addBox(truck, 0.56, 0.11, 0.04, 0, 2.13, 3.30, m.badge);
 
-      // 3. Кабина Урала с разделённым лобовым стеклом и зеркалами
-      const cab = new THREE.Mesh(new THREE.BoxGeometry(2.26, 1.5, 1.72), oliveMat);
-      cab.position.set(0, 2.04, 0.36);
-      const cabRoof = new THREE.Mesh(new THREE.BoxGeometry(2.14, 0.16, 1.64), oliveMat);
-      cabRoof.position.set(0, 2.83, 0.34);
-      truck.add(cab, cabRoof);
+      for (const sx of [-1, 1]) {
+        const fMesh = new THREE.Mesh(g.fenderGeo, m.dusty);
+        fMesh.position.set(sx > 0 ? 1.31 : -0.69, 1.24, 1.22);
+        truck.add(fMesh);
+        addBox(truck, 0.54, 0.40, 0.46, sx * 0.99, 1.40, 2.94, m.olive);
+        addCyl(truck, 0.128, 0.138, 0.15, sx * 0.94, 1.38, 3.20, m.chassis, 12, Math.PI / 2);
+        addCyl(truck, 0.098, 0.098, 0.05, sx * 0.94, 1.38, 3.265, m.lamp, 12, Math.PI / 2);
+        addBox(truck, 0.23, 0.032, 0.13, sx * 0.94, 1.49, 3.27, m.chassis);
+        for (const gy of [1.26, 1.36, 1.46, 1.54]) addBox(truck, 0.46, 0.016, 0.016, sx * 1.03, gy, 3.33, m.chassis);
+        for (const gx of [0.80, 1.04, 1.26]) {
+          addBox(truck, 0.016, 0.30, 0.016, sx * gx, 1.40, 3.33, m.chassis);
+          addBox(truck, 0.016, 0.016, 0.18, sx * gx, 1.54, 3.24, m.chassis);
+        }
+        addCyl(truck, 0.052, 0.052, 0.08, sx * 1.18, 1.46, 3.20, m.amber, 8, Math.PI / 2);
+        addBox(truck, 0.04, 0.06, 0.10, sx * 1.31, 1.56, 2.68, m.amber);
+        addBox(truck, 0.56, 0.38, 0.04, sx * 1.00, 0.98, 1.24, m.chassis);
+      }
+      // Огнетушитель и шноркель с воздушным фильтром
+      addCyl(truck, 0.075, 0.075, 0.46, -0.82, 1.94, 1.32, m.red, 10);
+      addCyl(truck, 0.028, 0.042, 0.08, -0.82, 2.21, 1.32, m.chassis, 8);
+      addCyl(truck, 0.115, 0.115, 0.40, 0.96, 1.90, 1.66, m.darkOlive, 12);
+      addCyl(truck, 0.058, 0.058, 0.64, 0.96, 2.35, 1.66, m.chassis, 8);
+      addCyl(truck, 0.115, 0.095, 0.08, 0.96, 2.69, 1.66, m.chassis, 10);
 
-      // Двухсекционное лобовое стекло
-      [-0.5, 0.5].forEach((wx) => {
-        const ws = new THREE.Mesh(new THREE.BoxGeometry(0.9, 0.58, 0.06), glassMat);
-        ws.position.set(wx, 2.4, 1.24);
-        ws.rotation.x = -0.14;
-        truck.add(ws);
-      });
-      // Боковые окна и зеркала заднего вида
-      [-1.14, 1.14].forEach((sx) => {
-        const sideWin = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.54, 0.96), glassMat);
-        sideWin.position.set(sx, 2.4, 0.38);
-        const mirror = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.36, 0.2), chassisMat);
-        mirror.position.set(sx + Math.sign(sx) * 0.24, 2.42, 0.92);
-        const arm = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.04, 0.04), chassisMat);
-        arm.position.set(sx + Math.sign(sx) * 0.12, 2.42, 0.92);
-        truck.add(sideWin, mirror, arm);
-      });
+      // 3. Кабина Урала: откидные бронещитки на лобовых стёклах, люк, петли, номер 214, фара-искатель, антенна
+      truck.add(new THREE.Mesh(g.cabGeo, m.olive));
+      addBox(truck, 2.18, 0.025, 1.58, 0, 2.84, 0.44, m.darkOlive);
+      addBox(truck, 0.56, 0.06, 0.46, 0.18, 3.06, 0.42, m.darkOlive);
+      for (const lx of [-0.28, 0, 0.28]) addCyl(truck, 0.036, 0.042, 0.065, lx, 3.07, 1.04, m.amber, 8);
+      for (const wx of [-0.45, 0.45]) {
+        addBox(truck, 0.84, 0.54, 0.05, wx, 2.46, 1.25, m.chassis, -0.12, 0, 0);
+        addBox(truck, 0.78, 0.48, 0.055, wx, 2.46, 1.255, m.glass, -0.12, 0, 0);
+        addBox(truck, 0.020, 0.30, 0.022, wx - 0.12, 2.38, 1.29, m.chassis, -0.12, 0, 0.24);
+        addBox(truck, 0.82, 0.045, 0.48, wx, 2.86, 1.48, m.darkOlive, -0.22, 0, 0);
+        addBox(truck, 0.80, 0.055, 0.04, wx, 2.80, 1.25, m.steel);
+        addRod(truck, new THREE.Vector3(wx + (wx < 0 ? -0.36 : 0.36), 2.52, 1.26), new THREE.Vector3(wx + (wx < 0 ? -0.36 : 0.36), 2.84, 1.56), 0.012, m.steel);
+      }
+      addBox(truck, 0.075, 0.56, 0.08, 0, 2.46, 1.25, m.olive, -0.12, 0, 0);
+      for (const sx of [-1, 1]) {
+        addBox(truck, 0.05, 0.50, 0.94, sx * 1.09, 2.44, 0.44, m.chassis);
+        addBox(truck, 0.055, 0.44, 0.88, sx * 1.095, 2.44, 0.44, m.glass);
+        addBox(truck, 0.06, 0.46, 0.032, sx * 1.098, 2.44, 0.68, m.chassis);
+        addBox(truck, 0.022, 0.032, 1.48, sx * 1.11, 2.04, 0.42, m.darkOlive);
+        addBox(truck, 0.022, 1.26, 0.02, sx * 1.11, 2.04, -0.10, m.chassis);
+        addBox(truck, 0.022, 1.26, 0.02, sx * 1.11, 2.04,  0.96, m.chassis);
+        for (const hy of [1.62, 2.08]) addBox(truck, 0.05, 0.09, 0.06, sx * 1.12, hy, 0.94, m.darkOlive);
+        addBox(truck, 0.045, 0.038, 0.16, sx * 1.125, 1.92, 0.06, m.chassis);
+        addCyl(truck, 0.016, 0.016, 0.44, sx * 1.155, 2.04, -0.22, m.chassis, 6);
+        const stPlane = new THREE.Mesh(new THREE.PlaneGeometry(0.56, 0.28), m.stencil);
+        stPlane.position.set(sx * 1.125, 1.72, 0.42);
+        stPlane.rotation.y = sx > 0 ? Math.PI / 2 : -Math.PI / 2;
+        truck.add(stPlane);
+        addBox(truck, 0.055, 0.30, 0.16, sx * 1.35, 2.44, 0.94, m.chassis);
+        addBox(truck, 0.26, 0.024, 0.024, sx * 1.22, 2.57, 0.94, m.chassis);
+        addBox(truck, 0.26, 0.024, 0.024, sx * 1.22, 2.31, 0.94, m.chassis);
+        addBox(truck, 0.36, 0.045, 0.58, sx * 1.04, 1.02, 0.42, m.steel);
+        addBox(truck, 0.03, 0.32, 0.04, sx * 1.06, 1.18, 0.18, m.steel);
+        addBox(truck, 0.03, 0.32, 0.04, sx * 1.06, 1.18, 0.66, m.steel);
+      }
+      addBox(truck, 0.92, 0.38, 0.05, 0, 2.46, -0.36, m.chassis);
+      addBox(truck, 0.86, 0.32, 0.055, 0, 2.46, -0.365, m.glass);
+      addCyl(truck, 0.105, 0.078, 0.15, -1.16, 2.68, 1.16, m.chassis, 12, Math.PI / 2);
+      addCyl(truck, 0.088, 0.088, 0.04, -1.16, 2.68, 1.235, m.lamp, 12, Math.PI / 2);
+      addCyl(truck, 0.035, 0.04, 0.12, 1.02, 2.94, -0.28, m.steel, 8);
+      addCyl(truck, 0.011, 0.022, 1.95, 1.02, 3.92, -0.28, m.chassis, 6);
 
-      // Боковые инструментальные ящики и платформа за кабиной
-      const rearBed = new THREE.Mesh(new THREE.BoxGeometry(2.26, 0.24, 3.65), darkOliveMat);
-      rearBed.position.set(0, 1.4, -1.85);
-      truck.add(rearBed);
-      [-1.08, 1.08].forEach((bx) => {
-        const box = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.58, 1.15), oliveMat);
-        box.position.set(bx, 1.14, -0.35);
-        truck.add(box);
-      });
+      // Запасное колесо, 2 канистры 20 л и сапёрная лопата за кабиной
+      const spare = buildUralWheel(0, 0, true);
+      spare.scale.setScalar(0.90);
+      spare.position.set(-0.54, 1.98, -0.72);
+      spare.rotation.y = Math.PI / 2;
+      truck.add(spare);
+      addBox(truck, 0.08, 0.96, 0.08, -0.54, 1.72, -0.46, m.steel);
+      for (const jz of [-0.66, -0.88]) {
+        addBox(truck, 0.36, 0.48, 0.17, 0.72, 1.82, jz, m.darkOlive);
+        addBox(truck, 0.16, 0.06, 0.04, 0.72, 2.09, jz, m.darkOlive);
+        addCyl(truck, 0.028, 0.028, 0.06, 0.82, 2.08, jz, m.steel, 8);
+      }
+      addCyl(truck, 0.02, 0.02, 0.88, -0.96, 2.02, -0.42, m.wood, 6);
+      addBox(truck, 0.22, 0.28, 0.025, -0.96, 1.56, -0.42, m.steel);
 
-      // Поворотная тумба и люлька артиллерийской части БМ-21
-      const pedestal = new THREE.Mesh(new THREE.CylinderGeometry(0.75, 0.92, 0.65, 16), darkOliveMat);
-      pedestal.position.set(0, 1.82, -1.75);
-      truck.add(pedestal);
+      // 4. Топливный бак, ящики, задняя платформа, фонари и винтовые домкраты-аутригеры
+      addBox(truck, 0.56, 0.50, 1.18, -0.96, 1.18, -0.22, m.darkOlive);
+      addCyl(truck, 0.048, 0.048, 0.08, -1.06, 1.47, 0.16, m.steel, 8);
+      for (const sz of [-0.54, -0.22, 0.10]) addBox(truck, 0.59, 0.53, 0.04, -0.96, 1.18, sz, m.chassis);
+      addBox(truck, 0.54, 0.46, 0.98, 0.96, 1.18, -0.22, m.darkOlive);
+      addBox(truck, 2.30, 0.14, 3.18, 0, 1.56, -2.06, m.darkOlive);
+      for (const sx of [-1, 1]) {
+        addBox(truck, 0.64, 0.07, 2.98, sx * 1.05, 1.52, -1.92, m.dusty);
+        addBox(truck, 0.04, 0.14, 2.98, sx * 1.36, 1.48, -1.92, m.darkOlive);
+        addBox(truck, 0.58, 0.48, 0.045, sx * 1.05, 1.24, -3.40, m.chassis);
+      }
+      addBox(truck, 1.54, 0.26, 0.14, 0, 1.02, -3.62, m.chassis);
+      for (const sx of [-0.56, 0.56]) {
+        addCyl(truck, 0.052, 0.052, 0.07, sx, 1.04, -3.70, m.red, 8, Math.PI / 2);
+        addCyl(truck, 0.042, 0.042, 0.06, sx * 0.76, 1.04, -3.70, m.amber, 8, Math.PI / 2);
+      }
+      for (const sx of [-0.78, 0.78]) {
+        addCyl(truck, 0.072, 0.072, 0.66, sx, 1.00, -3.55, m.darkOlive, 10);
+        addCyl(truck, 0.044, 0.044, 0.46, sx, 0.62, -3.55, m.chrome, 8);
+        addBox(truck, 0.28, 0.055, 0.28, sx, 0.39, -3.55, m.chassis);
+        addBox(truck, 0.20, 0.03, 0.03, sx + Math.sign(sx) * 0.10, 1.26, -3.55, m.steel);
+      }
 
-      // 4. Пакет из 40 направляющих труб (4 ряда × 10 стволов), наклонённый вперёд над кабиной (~39°)
+      // 5. Артиллерийская тумба 2Б5, уравновешиватели, рабочее место наводчика (ПГ-1М, маховики, 9В370) и пакет 40 труб
+      addCyl(truck, 0.88, 0.96, 0.14, 0, 1.66, -2.02, m.steel, 20);
+      addCyl(truck, 0.74, 0.84, 0.38, 0, 1.90, -2.02, m.darkOlive, 18);
+      addBox(truck, 1.54, 0.54, 1.38, 0, 2.28, -2.02, m.olive);
+      for (const sx of [-0.94, 0.94]) addBox(truck, 0.14, 0.88, 0.94, sx, 2.50, -2.02, m.darkOlive);
+      for (const sx of [-0.74, 0.74]) {
+        addRod(truck, new THREE.Vector3(sx, 1.92, -1.52), new THREE.Vector3(sx, 2.56, -1.04), 0.068, m.darkOlive, 10);
+        addRod(truck, new THREE.Vector3(sx, 2.52, -1.07), new THREE.Vector3(sx, 2.94, -0.78), 0.036, m.chrome, 8);
+      }
+      addBox(truck, 0.38, 0.05, 0.36, -1.24, 2.02, -2.05, m.chassis);
+      addBox(truck, 0.05, 0.34, 0.32, -1.42, 2.20, -2.05, m.chassis);
+      addBox(truck, 0.30, 0.04, 0.28, -1.22, 1.66, -2.05, m.steel);
+      addCyl(truck, 0.038, 0.038, 0.56, -1.16, 2.74, -2.26, m.steel, 8);
+      addBox(truck, 0.14, 0.19, 0.16, -1.16, 3.06, -2.26, m.chassis);
+      addCyl(truck, 0.036, 0.036, 0.14, -1.16, 3.08, -2.14, m.glass, 8, Math.PI / 2);
+      for (const [hy, hz] of [[2.38, -1.78], [2.14, -2.18]]) {
+        const wr = new THREE.Mesh(new THREE.TorusGeometry(0.16, 0.022, 6, 16), m.steel);
+        wr.rotation.y = Math.PI / 2; wr.position.set(-1.12, hy, hz); truck.add(wr);
+        addBox(truck, 0.02, 0.30, 0.02, -1.12, hy, hz, m.steel);
+        addBox(truck, 0.02, 0.02, 0.30, -1.12, hy, hz, m.steel);
+        addCyl(truck, 0.016, 0.016, 0.10, -1.18, hy + 0.15, hz, m.chassis, 6, 0, Math.PI / 2);
+      }
+      addBox(truck, 0.20, 0.26, 0.24, -1.06, 2.28, -2.44, m.chassis);
+      addRod(truck, new THREE.Vector3(-1.02, 2.18, -2.44), new THREE.Vector3(-0.72, 1.68, -1.20), 0.024, m.chassis, 6);
+
+      // Пакет из 40 направляющих (4 ряда × 10 стволов) с 122-мм снарядами и задними стопорами
       const podGroup = new THREE.Group();
-      podGroup.position.set(0, 2.68, -1.55);
-      podGroup.rotation.x = -0.68; // +Z пакета смотрит вперёд и вверх под углом ~39°!
+      podGroup.position.set(0, 2.76, -1.96);
+      podGroup.rotation.x = -0.68; // +Z пакета смотрит вперёд и вверх под углом ~39°
 
-      const tubeLen = 3.45;
-      const tubeR = 0.095;
-      const tubeGeo = new THREE.CylinderGeometry(tubeR, tubeR, tubeLen, 10);
-      tubeGeo.rotateX(Math.PI / 2);
-      const rimGeo = new THREE.CylinderGeometry(tubeR * 1.04, tubeR * 1.04, 0.14, 10);
-      rimGeo.rotateX(Math.PI / 2);
-      const boreGeo = new THREE.CylinderGeometry(tubeR * 0.72, tubeR * 0.72, 0.06, 8);
-      boreGeo.rotateX(Math.PI / 2);
-
-      // Боковые стяжные щиты пакета стволов
-      [-1.12, 1.12].forEach((px) => {
-        const sidePlate = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.94, 2.75), darkOliveMat);
-        sidePlate.position.set(px, 0, -0.1);
-        podGroup.add(sidePlate);
-      });
-      const cradleBottom = new THREE.Mesh(new THREE.BoxGeometry(2.26, 0.12, 2.7), darkOliveMat);
-      cradleBottom.position.set(0, -0.5, -0.1);
-      podGroup.add(cradleBottom);
-
+      const tubeLen = g.TUBE_LEN;
+      const tubeR = g.TUBE_R;
       const tubeLocalMuzzles = [];
       for (let row = 0; row < 4; row++) {
         for (let col = 0; col < 10; col++) {
-          const tx = (col - 4.5) * 0.215;
-          const ty = (row - 1.5) * 0.215;
-          const tube = new THREE.Mesh(tubeGeo, oliveMat);
-          tube.position.set(tx, ty, 0);
-          const rim = new THREE.Mesh(rimGeo, muzzleRimMat);
-          rim.position.set(tx, ty, tubeLen * 0.5 - 0.04);
-          const bore = new THREE.Mesh(boreGeo, boreDarkMat);
-          bore.position.set(tx, ty, tubeLen * 0.5 + 0.02);
-          podGroup.add(tube, rim, bore);
+          const tx = (col - 4.5) * 0.200;
+          const ty = (row - 1.5) * 0.200;
+          const tMesh = new THREE.Mesh(g.tubeGeo, m.olive);
+          tMesh.position.set(tx, ty, 0.18);
+          const fRim = new THREE.Mesh(g.rimGeo, m.muzzleRim);
+          fRim.position.set(tx, ty, 0.18 + tubeLen * 0.5 - 0.02);
+          const fBore = new THREE.Mesh(g.boreGeo, m.bore);
+          fBore.position.set(tx, ty, 0.18 + tubeLen * 0.5 + 0.005);
+          const rNose = new THREE.Mesh(g.rktNoseGeo, m.rocketBody);
+          rNose.position.set(tx, ty, 0.18 + tubeLen * 0.5 - 0.10);
+          const rFuze = new THREE.Mesh(g.fuzeGeo, m.fuze);
+          rFuze.position.set(tx, ty, 0.18 + tubeLen * 0.5 + 0.025);
+          const rRim = new THREE.Mesh(g.rimGeo, m.muzzleRim);
+          rRim.position.set(tx, ty, 0.18 - tubeLen * 0.5 + 0.02);
+          const rBore = new THREE.Mesh(g.boreGeo, m.bore);
+          rBore.position.set(tx, ty, 0.18 - tubeLen * 0.5 - 0.01);
+          const latch = new THREE.Mesh(g.latchGeo, m.steel);
+          latch.position.set(tx, ty + tubeR * 0.92, 0.18 - tubeLen * 0.5 - 0.01);
+          podGroup.add(tMesh, fRim, fBore, rNose, rFuze, rRim, rBore, latch);
 
-          tubeLocalMuzzles.push(new THREE.Vector3(tx, ty, tubeLen * 0.5 + 0.12));
+          tubeLocalMuzzles.push(new THREE.Vector3(tx, ty, 0.18 + tubeLen * 0.5 + 0.12));
         }
+      }
+      for (const bz of [-1.18, -0.34, 0.52, 1.32]) {
+        addBox(podGroup, 2.14, 0.06, 0.12, 0,  0.42, bz, m.darkOlive);
+        addBox(podGroup, 2.14, 0.06, 0.12, 0, -0.42, bz, m.darkOlive);
+        addBox(podGroup, 0.06, 0.88, 0.12, -1.05, 0, bz, m.darkOlive);
+        addBox(podGroup, 0.06, 0.88, 0.12,  1.05, 0, bz, m.darkOlive);
+      }
+      for (const sx of [-1.07, 1.07]) {
+        addBox(podGroup, 0.048, 0.095, 2.66, sx,  0.22, 0.08, m.olive);
+        addBox(podGroup, 0.048, 0.095, 2.66, sx, -0.22, 0.08, m.olive);
+      }
+      addBox(podGroup, 2.10, 0.12, 2.58, 0, -0.50, -0.02, m.darkOlive);
+      addBox(podGroup, 1.92, 0.065, 1.24, 0, -0.68, 0.72, m.steel, 0.22, 0, 0);
+      for (const sx of [-0.70, 0.70]) {
+        const arc = new THREE.Mesh(new THREE.TorusGeometry(0.68, 0.048, 6, 14, Math.PI * 0.46), m.steel);
+        arc.rotation.y = Math.PI / 2; arc.rotation.z = -Math.PI * 0.72;
+        arc.position.set(sx, -0.45, -0.22); podGroup.add(arc);
       }
 
       truck.add(podGroup);
+      this._bakeStatic(podGroup);
+      this._bakeStatic(truck, podGroup);
       truck.traverse((c) => {
         c.renderOrder = 18;
       });
@@ -9697,7 +10146,7 @@ ${LOG_V}${air}${traj}
 
       // Вычисляем точные мировые координаты среза пакета и вектор пуска
       mlrsGroup.updateMatrixWorld(true);
-      const muzzlePos = podGroup.localToWorld(new THREE.Vector3(0, 0.15, tubeLen * 0.5 + 0.12));
+      const muzzlePos = podGroup.localToWorld(new THREE.Vector3(0, 0.15, 0.18 + tubeLen * 0.5 + 0.12));
       const p0 = podGroup.localToWorld(new THREE.Vector3(0, 0, 0));
       const p1 = podGroup.localToWorld(new THREE.Vector3(0, 0, 1));
       const launchDir = p1.sub(p0).normalize();
@@ -12553,6 +13002,7 @@ ${LOG_V}${air}${traj}
     _resize() {
       const rect = this.canvas.parentElement.getBoundingClientRect();
       this.renderer.setSize(rect.width, rect.height, false);
+      this._viewH = this.canvas.clientHeight; // читать размер у страницы каждый кадр дорого
       BORDER_PX.value.set(2 / rect.width, 2 / rect.height).multiplyScalar(this.touchUi ? 0.8 : 1);
       this.camera.aspect = rect.width / Math.max(1, rect.height);
       this.camera.updateProjectionMatrix();
@@ -12916,6 +13366,78 @@ ${LOG_V}${air}${traj}
       return fAtB + (tClamped - B);
     }
 
+    // Плавная анимация отображаемой скорости только для «Хец-2» и «Хец-3» по ARROW_SPEED_ANIM_CONFIG
+    _updateArrowDisplaySpeed(ic, stepDt) {
+      if (!ic || !(stepDt > 0)) return;
+      const sid = ic.system ? (ic.system.typeId || ic.system.id) : '';
+      const cfg = ARROW_SPEED_ANIM_CONFIG[sid];
+      if (!cfg) return;
+      const atm = ARROW_SPEED_ANIM_CONFIG.atmosphere;
+      const vMax = Math.max(0.5, ic.maxSpeedKmS || 2.5);
+      const boostSec = Math.max(4.0, ic.boostSec || (sid === 'arrow-3' ? 50 : 35));
+      const altKm = Math.max(0, (ic.pos ? ic.pos.y : 0) / window.KM_TO_UNITS);
+
+      if (!Number.isFinite(ic.displaySpeedKmS)) {
+        ic.displaySpeedKmS = Math.min(vMax * 0.25, cfg.startSpeedKmS);
+      }
+      if (!Number.isFinite(ic._dispStage2T)) ic._dispStage2T = -1;
+      if (!Number.isFinite(ic._dispBurnoutT)) ic._dispBurnoutT = -1;
+      if (!Number.isFinite(ic._dispLastAccel)) ic._dispLastAccel = 0;
+
+      // Определяем, работает ли сейчас двигатель перехватчика
+      let motorActive = ic.elapsedSim < boostSec;
+      if (sid === 'arrow-2') {
+        if (ic.burnout) motorActive = false;
+        else if (ic.stage1Sep && ic.ign2 && ic.elapsedSim > Math.max(boostSec, ic.ign2 + 6)) motorActive = false;
+      } else if (sid === 'arrow-3') {
+        if (ic.stage2Sep) motorActive = false;
+      }
+
+      if (ic.stage1Sep && ic._dispStage2T < 0) ic._dispStage2T = ic.elapsedSim;
+      if (!motorActive && ic._dispBurnoutT < 0) ic._dispBurnoutT = ic.elapsedSim;
+
+      const sstep = (e0, e1, x) => {
+        const u = Math.max(0, Math.min(1, (x - e0) / Math.max(1e-6, e1 - e0)));
+        return u * u * (3 - 2 * u);
+      };
+
+      const v = ic.displaySpeedKmS;
+      const baseAccel = ((vMax - cfg.startSpeedKmS) / boostSec) * (cfg.burnGain || 1);
+      const altFrac = 1 - Math.exp(-altKm / Math.max(1, cfg.altGainKm));
+      const altMul = cfg.groundAccelMul + (1 - cfg.groundAccelMul) * altFrac;
+      const prog = Math.max(0, Math.min(1, ic.elapsedSim / boostSec));
+      const massMul = 0.62 + 0.95 * Math.pow(prog, cfg.massProgPower);
+      const st2Ramp = ic._dispStage2T >= 0 ? sstep(0, cfg.stage2RampSec, ic.elapsedSim - ic._dispStage2T) : 0;
+      const stageMul = 1 + (cfg.stage2AccelBoost - 1) * st2Ramp;
+
+      // Плотность воздуха (ISA) и плавное обнуление сопротивления при выходе в космос
+      const rho = atm.rho0 * Math.exp(-altKm / Math.max(1, atm.scaleHeightKm));
+      const atmoMask = 1 - sstep(atm.exoAltKm * 0.72, atm.exoAltKm, altKm);
+      const climbSin = ic.velDir ? Math.max(0, ic.velDir.y) : 0;
+
+      if (motorActive) {
+        // Мягкое приближение к vMax без скачка, но строго > 0 пока двигатель работает
+        const headroom = Math.max(0.015, (vMax - v) / vMax);
+        const capSoft = Math.min(1, Math.pow(headroom / 0.22, 0.72));
+        const targetAccel = Math.max(0.004, baseAccel * altMul * massMul * stageMul * capSoft);
+        ic._dispLastAccel = ic._dispLastAccel > 0
+          ? ic._dispLastAccel + (targetAccel - ic._dispLastAccel) * Math.min(1, stepDt * 3.5)
+          : targetAccel;
+        ic.displaySpeedKmS = Math.min(vMax, v + Math.max(0.002, ic._dispLastAccel) * stepDt);
+      } else {
+        // Плавный спад остаточной тяги за burnoutTailoffSec → плавное торможение в атмосфере / постоянство в космосе
+        const sinceBurnout = Math.max(0, ic.elapsedSim - ic._dispBurnoutT);
+        const tailU = Math.max(0, 1 - sinceBurnout / Math.max(0.05, cfg.burnoutTailoffSec));
+        const tailK = tailU * tailU * (3 - 2 * tailU);
+        const residualThrust = ic._dispLastAccel * tailK;
+        const dragKmS2 = (rho / (2 * cfg.betaKgM2)) * (v * 1000) * v * atmoMask;
+        const gravKmS2 = atm.g0KmS2 * climbSin * cfg.gravCoastMul * (0.15 + 0.85 * atmoMask);
+        const coastDecel = (dragKmS2 + gravKmS2) * (1 - tailK);
+        const minCoastKmS = vMax * 0.22;
+        ic.displaySpeedKmS = Math.max(minCoastKmS, Math.min(vMax, v + (residualThrust - coastDecel) * stepDt));
+      }
+    }
+
     // Единый профиль скорости БР (Шахаб-3 / Гадр): используется ОДИНАКОВО в физике, _solveExactIntercept и упреждении → 0 погони сзади!
     _ballisticSpeedMod(threat, tVal, altKmVal) {
       if (!threat || (threat.modelType !== 'ballistic' && threat.modelType !== 'ghadr')) return 1.0;
@@ -13020,11 +13542,11 @@ ${LOG_V}${air}${traj}
       let hitHiDt = maxDt;
       let hitLoT = simT;
       let hitHiT = Math.min(0.995, simT);
+      let curPos = isBallistic ? this._threatPosAt(threat, hitHiT) : null; // дальше это точка прошлого шага, второй раз не считается
 
       for (let s = 1; s <= samples; s++) {
         const midEl = simEl + dtStep * 0.5;
         const accel = this._accelFactor(midEl, threat.boostSec);
-        const curPos = this._threatPosAt(threat, Math.min(0.995, simT));
         const mod = isBallistic ? this._ballisticSpeedMod(threat, simT, curPos.y / window.KM_TO_UNITS) : 1.0;
         const nextT = Math.min(0.995, simT + (dtStep / threat.durationSec) * accel * mod);
         const curDt = s * dtStep;
@@ -13042,6 +13564,7 @@ ${LOG_V}${air}${traj}
         prevDt = curDt;
         prevT = nextT;
         prevEl = simEl + dtStep;
+        curPos = pTh;
         simT = nextT;
         simEl += dtStep;
         if (simT >= 0.995) {
@@ -13239,7 +13762,7 @@ ${LOG_V}${air}${traj}
                 ? `${t.assignedSystem.name} (подготовка)`
                 : 'Нет активного ПВО',
             interceptorSpeed: activeIc
-              ? this._formatSpeed(activeIc.currentSpeedKmS || 0)
+              ? this._formatSpeed(Number.isFinite(activeIc.displaySpeedKmS) ? activeIc.displaySpeedKmS : (activeIc.currentSpeedKmS || 0))
               : t.assignedSystem
                 ? '0 км/ч (на пусковой)'
                 : '—',
@@ -13261,7 +13784,7 @@ ${LOG_V}${air}${traj}
             kind: 'interceptor',
             label: `🚀 ${ic.system.name}`,
             missileName: ic.system.interceptor,
-            speedLabel: this._formatSpeed(ic.currentSpeedKmS || 0),
+            speedLabel: this._formatSpeed(Number.isFinite(ic.displaySpeedKmS) ? ic.displaySpeedKmS : (ic.currentSpeedKmS || 0)),
             maxSpeedLabel: ic.system.speed,
             altitudeKm: Number((Math.max(0, (ic.pos ? ic.pos.y : 0) / window.KM_TO_UNITS)).toFixed(2)),
             ttiLabel: ttiSec !== null ? this._formatCountdown(ttiSec) : '—',
@@ -15008,6 +15531,21 @@ ${LOG_V}${air}${traj}
         return { sys, rule, solved: null, readyToFire: false, scoreT: 1 };
       }
 
+      // Проверка, пролетает ли вообще траектория угрозы в пределах радиуса этой батареи (до решателя встречи: он в десятки раз дороже)
+      const minDistToTrajKm = (() => {
+        let best = Infinity;
+        for (let k = 0; k <= 12; k++) {
+          const tt = threat.t + (1 - threat.t) * (k / 12);
+          const p = this._threatPosAt(threat, Math.min(1, tt));
+          const d = Math.hypot(p.x - batPos.x, p.z - batPos.z) / window.KM_TO_UNITS;
+          if (d < best) best = d;
+        }
+        return best;
+      })();
+      if (minDistToTrajKm > rule.maxRangeKm * 1.02) {
+        return null;
+      }
+
       const solved = this._solveExactIntercept(batPos, 0, sid === 'davids-sling' ? 'stunner' : boostSec, icSpeedKmS, threat);
       const hitPt = solved.point;
       const hitAltKm = hitPt.y / window.KM_TO_UNITS;
@@ -15046,21 +15584,6 @@ ${LOG_V}${air}${traj}
         if (chaseDot > 0.75 && impactFromBatKm > 45 && icSpeedKmS <= (threat.maxSpeedKmS || 1) * 1.45) {
           return null;
         }
-      }
-
-      // Проверка, пролетает ли вообще траектория угрозы в пределах радиуса этой батареи
-      const minDistToTrajKm = (() => {
-        let best = Infinity;
-        for (let k = 0; k <= 12; k++) {
-          const tt = threat.t + (1 - threat.t) * (k / 12);
-          const p = this._threatPosAt(threat, Math.min(1, tt));
-          const d = Math.hypot(p.x - batPos.x, p.z - batPos.z) / window.KM_TO_UNITS;
-          if (d < best) best = d;
-        }
-        return best;
-      })();
-      if (minDistToTrajKm > rule.maxRangeKm * 1.02) {
-        return null;
       }
 
       const inEnvelopeNow =
@@ -16820,6 +17343,10 @@ const flash0 = this.particles.length;
         lowAltitudeMode,
         maxSpeedKmS: icSpeedKmS,
         currentSpeedKmS: icSpeedKmS * 0.18,
+        displaySpeedKmS: ARROW_SPEED_ANIM_CONFIG[sid] ? Math.min(icSpeedKmS * 0.25, ARROW_SPEED_ANIM_CONFIG[sid].startSpeedKmS) : null,
+        _dispStage2T: -1,
+        _dispBurnoutT: -1,
+        _dispLastAccel: 0,
         duration: realIcDuration,
         arc: null,
         plan: sid === 'iron-dome' ? this._createTamirPlan(launchOrigin, dir, threat, solved.hitT, realIcDuration) : null,
@@ -17337,7 +17864,9 @@ const flash0 = this.particles.length;
           // Система боевого управления (BMC — Multi-Battery Layered Defense Handoff / Shoot-Look-Shoot):
           // выбирает ближайшую/лучшую батарею без погони вдогон и перенацеливает при отключении верхнего эшелона!
           if (!threat.interceptorLaunched && threat.elapsedSim - (threat.lastBmcCheckSim || -1) >= 0.25) {
-            threat.lastBmcCheckSim = threat.elapsedSim;
+            // Цели одного залпа проверяются вразнобой: раньше все попадали в один кадр, и он замирал каждые 0,25 с
+            const spread = threat.lastBmcCheckSim === -1 && this._simFxOn() ? (this._bmcPhase = ((this._bmcPhase || 0) + 0.618034) % 1) * 0.25 : 0;
+            threat.lastBmcCheckSim = threat.elapsedSim - spread;
             const bmcNow = this._selectBmcAssignment(threat, pos);
             const prevSys = threat.assignedSystem;
             const nextSys = bmcNow ? bmcNow.sys : null;
@@ -17689,6 +18218,7 @@ const flash0 = this.particles.length;
               );
             }
           }
+          if (Number.isFinite(ic.displaySpeedKmS)) this._updateArrowDisplaySpeed(ic, stepDt);
 
           }
 
@@ -18451,10 +18981,12 @@ const flash0 = this.particles.length;
         this._updateDynamicTiles(groundDist, fastChase);
       }
 
-      if (this._warmMesh || this._warmQueue.length) this._prewarmModels();
-      else if (!this._blastsWarm) { this._blastsWarm = true; const undo = this.spentStages && this.spentStages.fall && this.spentStages.fall.warm(); this.renderer.compile(this.scene, this.camera); if (undo) undo(); } // шейдеры взрывов собираются заранее, чтобы первый удар о землю не замирал
-      else if (this._warmLeft !== 0) this._warmDraws();
+      if (!this._firstDraw) { /* сначала карта */ }
+      else if (this._warmMesh || this._warmQueue.length || this._warmModels.length) this._prewarmModels();
+      else if (!this._blastsWarm) { this._blastsWarm = true; this._warmBlasts(); } // шейдеры взрывов собираются заранее, чтобы первый удар о землю не замирал
+      else if (this._warmLeft !== 0 && (this._blastsReady() || this._warmLate())) this._warmDraws();
       this._runTileJobs();
+      if (this._mapReady && this._firstDraw && ((!this._tileInFlight && !this._tileQueue.length) || this.threats.length || performance.now() - this._firstDraw > 8000)) { this._mapReady(); this._mapReady = null; }
       this._hideTinyModels();
       if (this.borderGroup && this.borderGroup.visible) {
         const film = !!(this.powerRunning || this.trailerRunning || (this.power4 && this.power4.active)); // в роликах границы прежние, тонкие
@@ -18487,6 +19019,7 @@ const flash0 = this.particles.length;
       this._cleanupRetiredTiles(this.detailTiles, this.detailBaseGroup, null);
       this._cleanupRetiredTiles(this.dynamicTiles, this.dynamicBaseGroup, this.dynamicLabelGroup);
       this._cleanupRetiredTiles(this.midTiles, this.midBaseGroup, null);
+      this._hideCoveredTiles();
 
       // Живое обновление текущей скорости и высоты в карточке слежения (~6 раз в секунду)
       if (this.focusedThreatId && this.time - this.lastTelemetryPush > 0.16) {
@@ -18551,7 +19084,7 @@ const flash0 = this.particles.length;
         this.explosions = this.explosions.filter((e) => e.life > 0);
 
         // Обновление объёмных частиц вспышек, искр и дыма
-        const pxUnit = this.canvas.clientHeight / (2 * Math.tan((this.camera.fov * Math.PI) / 360));
+        const pxUnit = this._viewH / (2 * Math.tan((this.camera.fov * Math.PI) / 360));
         for (const pt of this.particles) {
           pt.life -= fxDt;
           if (pt.life <= 0) {
@@ -18618,6 +19151,7 @@ const flash0 = this.particles.length;
       const dt = Math.min(0.05, Math.max(0, (ts - this.lastTs) / 1000));
       this.lastTs = ts;
       this._update(dt);
+      if (!this._firstFrameReady()) return;
       this.renderer.render(this.scene, this.camera);
       if (this.filmGrain) this.filmGrain.draw(); // film-grain.js, по умолчанию выключено
       if (this.touchUi) this._adaptResolution(dt);

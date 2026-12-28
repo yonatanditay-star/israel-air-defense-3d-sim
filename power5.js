@@ -26,7 +26,7 @@
       // Стоим у батареи, провожаем ракету взглядом, затем поднимаемся вслед за «Тамирами» и встаём на высоте перехватов
       // сбоку от них, в 1–2 км: попадания прямо перед глазами. Здесь второе число — сам курс взгляда (abs)
       { from: 'battery', abs: true, tall: [0, 0, 11],
-        keys: [[6.2, 36, 13, 2.4, 46, 216, 105, 0.05], [8.4, 42, 18, 2.4, 46, 216, 105, 0.05], [12.6, 80, 14, 2.4, 46, 216, 105, 0.05],
+        keys: [[6.2, 36, 13, 2.4, 46, 216, 32, 0.05], [8.4, 42, 18, 2.4, 46, 216, 105, 0.05], [12.6, 80, 14, 2.4, 46, 216, 105, 0.05],
           [14.6, 112, 11, 900, 54, 290, 1100, 0.5], [16.8, 80, 6, 2320, 52, 356, 2600, 0.7], [24, 79, 6, 2350, 48, 359, 2600, 0.7], [32, 81, 5, 2420, 52, 361, 2450, 0.7]] }
     ],
     // Камера провожает «Тамир»: n — какой по счёту пуск, in/out — секунды перевода взгляда на ракету и обратно, zoom — приближения
@@ -108,6 +108,7 @@
   };
   const wave = (x, z) => Math.sin(x * 0.071 + z * 0.043) * 0.5 + Math.sin(x * 0.031 - z * 0.087 + 2) * 0.3 + Math.sin(x * 0.19 + z * 0.23 + 1) * 0.2;
   const MT = 0.00025; // метр в единицах сцены
+  const LIFT = { launcher: 0.002, battery: 0.00002 }; // на какой высоте над рельефом движок ставит модель
   class Site {
     constructor(e, name, tex) {
       this.e = e;
@@ -141,7 +142,7 @@
       gr.addColorStop(0, 'rgba(0,0,0,.8)'); gr.addColorStop(0.5, 'rgba(0,0,0,.5)'); gr.addColorStop(1, 'rgba(0,0,0,0)');
       sg.fillStyle = gr;
       sg.fillRect(0, 0, 128, 128);
-      const sh = name === 'launcher' ? [6, 13] : [30, 30];
+      const sh = name === 'launcher' ? [6, 13] : [9, 9];
       this.shade = new THREE.Mesh(new THREE.PlaneGeometry(sh[0] * MT, sh[1] * MT).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ map: new THREE.CanvasTexture(sc), transparent: true, depthWrite: false }));
       this.shade.renderOrder = 16;
       this.group.add(this.shade);
@@ -256,7 +257,7 @@
       V.rocket = { ...V.rocket };
       for (const k in CFG.rocketSmoke) V.rocket[k] = { ...V.rocket[k], ...CFG.rocketSmoke[k] };
       CFG.shots.forEach((S) => {
-        const o = CFG[S.from], p = window.latLonToXZ(o.lat, o.lon), y = e.getTerrainY(p.x, p.z) + 0.002;
+        const o = CFG[S.from], p = window.latLonToXZ(o.lat, o.lon), y = e.getTerrainY(p.x, p.z) + LIFT[S.from];
         const to = window.latLonToXZ(CFG.aim[0], CFG.aim[1]);
         const path = S.keys.map((k) => { const [a, b] = place(S.from, k[5], k[6]), q = window.latLonToXZ(a, b); return [(q.x - p.x) / MT, (q.z - p.z) / MT]; });
         this.sites[S.from].place(p, y, S.from === 'launcher' ? Math.atan2(to.x - p.x, to.z - p.z) : 0, path);
@@ -739,7 +740,7 @@
       const o = CFG[S.from], brg = this._key(K, t, 5), m = Math.exp(this._key(S.logM || (S.logM = K.map((k) => [k[0], Math.log(k[6])])), t, 1)); // отъезд ровный на глаз
       const [lat, lon] = place(S.from, brg, m), p = window.latLonToXZ(lat, lon);
       this._obs.set(p.x, 0, p.z);
-      if (cut) { const b = window.latLonToXZ(o.lat, o.lon); this.ground = e.getTerrainY(b.x, b.z) + 0.002; } // высота считается от колёс ПУ
+      if (cut) { const b = window.latLonToXZ(o.lat, o.lon); this.ground = e.getTerrainY(b.x, b.z) + LIFT[S.from]; } // высота считается от колёс ПУ
       const toward = brg + 180, near = this._key(K, t, 7);
       this.sites[S.from].fade(m);
       this._obs.y = this.ground + (this._key(K, t, 3) / 1000) * window.KM_TO_UNITS;

@@ -613,6 +613,7 @@
  "СТУПЕНЬ ПРОПУЩЕНА": "STAGE IGNORED",
  "ПАДЕНИЕ СТУПЕНИ": "STAGE IMPACT",
  "Точка падения:": "Predicted impact:",
+ "км от города": "km from",
  "защищаемая зона, пуск разрешён": "protected area, cleared to fire",
  "открытая местность, ракеты сбережены": "open area, interceptors saved",
  "недолёт": "short by",

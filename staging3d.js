@@ -759,7 +759,7 @@
       const pts = [];
       for (let k = 0; k < 24; k++) pts.push(this._histAt(w, 1 - Math.pow(1 - k / 23, 2.1), CFG.wakeSec));
       const fit = this._fitWidth(0.0006, b.pos);
-      this.e._fillSmoothRibbon(s, pts, this.e.camera.position, (u) => fit.w * (0.7 + 7 * Math.pow(1 - u, 0.8)), () => [0.8, 0.81, 0.84]);
+      this.e._fillSmoothRibbon(s, pts, this.e.camera.position, (u) => fit.w * (0.7 + 7 * Math.pow(1 - u, 0.8)) * Math.sqrt(clamp01(u / 0.3)) * Math.min(1, 0.25 + (1 - u) * 12), () => [0.8, 0.81, 0.84]);
       s.mat.opacity = 0.75 * fade * fit.dim;
       s.mesh.visible = true;
     }

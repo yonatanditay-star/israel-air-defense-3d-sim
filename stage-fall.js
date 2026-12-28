@@ -37,6 +37,11 @@
     ['Йокнеам', 32.655, 35.1, 3], ['Назарет', 32.702, 35.3, 4.5], ['Афула', 32.608, 35.29, 3.5], ['Тверия', 32.79, 35.53, 3], ['Цфат', 32.965, 35.497, 3],
     ['Кирьят-Шмона', 33.207, 35.571, 2.5], ['Бейт-Шеан', 32.497, 35.498, 2.5], ['Беэр-Шева', 31.25, 34.79, 6.5], ['Димона', 31.069, 35.033, 3.5], ['Арад', 31.26, 35.213, 3], ['Эйлат', 29.557, 34.95, 4]
   ];
+  // Города, которые ПВО здесь не защищает: нужны только для подписи места. [название, широта, долгота, радиус застройки, км]
+  const TOWNS = [
+    ['Маалот-Таршиха', 33.017, 35.272, 2.5], ['Кацрин (Голаны)', 32.993, 35.691, 2], ['Мицпе-Рамон', 30.61, 34.801, 2], ['Дженин', 32.46, 35.3, 3],
+    ['Тулькарм', 32.311, 35.028, 3], ['Шхем', 32.222, 35.262, 4], ['Рамалла', 31.903, 35.203, 4], ['Хеврон', 31.532, 35.099, 5]
+  ];
   const rnd = (a, b) => a + Math.random() * (b - a);
   const clamp01 = (x) => Math.max(0, Math.min(1, x));
   const ss = (a, b, x) => { const k = clamp01((x - a) / (b - a)); return k * k * (3 - 2 * k); };
@@ -104,7 +109,7 @@
     uniform vec4 uWreck; // лежит на земле 0…1, конец удара по оси, случайный сдвиг дыр и царапин, сколько копоти на лежащей
     #endif
     float sBare = 0.0;
-    uniform float uHeat, uChar, uEmber, uRad, uSunY, uSeed;
+    uniform float uHeat, uChar, uEmber, uRad, uSunY, uSeed, uPlain; // uPlain: 1 — ступень перехватчика, её окраска гладкая, без нарисованных швов и потёртостей
     uniform vec2 uEnds;   // концы корпуса по оси
     uniform vec4 uCut;    // какой кусок виден: от, до, рваность, —
     uniform vec3 uFlow;   // откуда набегает воздух, в осях камеры
@@ -162,8 +167,8 @@
     float sAlong = vStage.z - uEnds.x, sBlot = sFbm(sP * vec3(4.2, 4.2, 1.5)), sRun = sFbm(sP * vec3(15.0, 15.0, 1.1) + 5.0);
     float sFromCut = min(vStage.z + sJag - uCut.x, uCut.y - vStage.z - sJag);
     float sNear = max(max(1.0 - smoothstep(0.05, 0.75 + 1.8 * (1.0 - sGrow), sAlong), 0.8 * sTear), max(uCut.z * 4.0 * (1.0 - smoothstep(0.0, 0.55, sFromCut)), 0.75 * (1.0 - smoothstep(0.0, 0.3, sHit)))); // у подгоревшей копоть тянется от сопла вверх
-    float sDirt = smoothstep(0.34, 0.86, sNear * 0.62 + (sBlot - 0.5) * 1.25 + (sRun - 0.5) * 0.85 + 0.35 - 0.2 * (1.0 - sGrow)) * (0.8 + 0.2 * sFine);
-    float sSoot = mix(clamp(sCut, 0.0, 1.0) * step(0.001, uChar), min(sDirt, 0.93), sAge);
+    float sDirt = smoothstep(0.34, 0.86, sNear * 0.62 + (sBlot - 0.5) * 1.25 + (sRun - 0.5) * (0.85 - 0.6 * uPlain) + 0.35 - 0.2 * (1.0 - sGrow)) * (0.8 + 0.2 * sFine);
+    float sSoot = mix(clamp(sCut, 0.0, 1.0) * step(0.001, uChar), min(sDirt, 0.93 - 0.35 * uPlain), sAge);
     #ifdef STAGE_WRECK
     // Царапины до металла: тонкие, вдоль и наискось
     float sScr = smoothstep(0.735, 0.80, sNoise(vec3(atan(vStage.y, vStage.x) * 26.0 + vStage.z * 3.0, vStage.z * 2.3, uWreck.z))) + smoothstep(0.76, 0.82, sNoise(vec3(vStage.z * 34.0 + vStage.x * 20.0, vStage.y * 5.0, uWreck.z + 9.0)));
@@ -172,6 +177,15 @@
     vec3 sPaint = mix(diffuseColor.rgb, vec3(dot(diffuseColor.rgb, vec3(0.3, 0.59, 0.11))), 0.34) * vec3(0.50, 0.52, 0.52) * (0.84 + 0.32 * sFine); // выгоревшая и пыльная, примерно на 30% темнее
     sPaint = mix(sPaint, sPaint * vec3(0.80, 0.66, 0.52), 0.55 * smoothstep(0.12, 0.45, sDirt) * (1.0 - smoothstep(0.45, 0.8, sDirt))); // побуревшая кайма вокруг пятен
     diffuseColor.rgb = mix(diffuseColor.rgb, mix(sPaint, vec3(0.33, 0.33, 0.32), sBare), sAge);
+    float sMatte = uPlain * min(1.0, sAge * 1.25);
+    if (sMatte > 0.001) { // гладкая краска выгорает: тёмно-коричневая «Хец-3» светлеет до пепельно-бронзовой, появляются потёки, пузыри и пятна голого металла
+      float lum = dot(diffuseColor.rgb, vec3(0.3, 0.59, 0.11)), mott = sFbm(sP * vec3(4.5, 4.5, 4.0) + 21.0), grit = sNoise(sP * vec3(64.0, 64.0, 40.0));
+      vec3 ash = mix(vec3(0.285, 0.255, 0.225), vec3(0.42, 0.39, 0.35), smoothstep(0.3, 0.72, mott)) * (0.82 + 0.36 * grit);
+      diffuseColor.rgb = mix(diffuseColor.rgb, ash, sMatte * (1.0 - smoothstep(0.12, 0.30, lum)));
+      diffuseColor.rgb *= mix(1.0, (0.84 + 0.32 * mott) * (0.92 + 0.16 * grit), sMatte);
+      float worn = smoothstep(0.60, 0.72, sFbm(sP * vec3(4.0, 4.0, 3.6) + 41.0)) * smoothstep(0.35, 0.6, grit + 0.25 * mott);
+      diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.27, 0.255, 0.235) * (0.8 + 0.4 * sFine), 0.6 * worn * sMatte);
+    }
     vec3 sBurnt = mix(vec3(0.050, 0.045, 0.042), vec3(0.17, 0.150, 0.135), sN * sN * 1.5) * (0.65 + 0.7 * sFine);
     sBurnt = mix(sBurnt, vec3(0.30, 0.28, 0.265), smoothstep(0.62, 0.84, sFbm(vStage * vec3(4.0, 4.0, 9.0) + 11.0)) * 0.55); // пепельно-серые потёки окалины
     diffuseColor.rgb = mix(diffuseColor.rgb, sBurnt, sSoot);
@@ -184,7 +198,11 @@
       float wind = max(dot(normalize(normal), uFlow), 0.0);
       totalEmissiveRadiance += vec3(1.0, 0.52, 0.22) * uHeat * (0.15 * wind * wind + 0.03 * sEd * sN);
     }
-    float sFill = 0.12 * sAge; // рассеянный свет неба в тени
+    if (uHeat > 0.01) { // плазма рядом с корпусом подсвечивает его тёплым светом
+      float lit = 0.35 + 0.65 * max(dot(normalize(normal), uFlow), 0.0);
+      totalEmissiveRadiance += diffuseColor.rgb * vec3(1.0, 0.62, 0.34) * uHeat * 1.3 * lit;
+    }
+    float sFill = (0.12 + 0.06 * uPlain) * sAge; // рассеянный свет неба в тени
     totalEmissiveRadiance += diffuseColor.rgb * sFill * smoothstep(-0.12, 0.2, uSunY);
     if (uEmber > 0.004) { // тление на кромках обломка
       #ifndef STAGE_WRECK
@@ -204,17 +222,17 @@
       s.fragmentShader = s.fragmentShader
         .replace('void main() {', BURN_FRAG_HEAD + '\nvoid main() {')
         .replace('#include <color_fragment>', '#include <color_fragment>\n' + BURN_COLOR)
-        .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\n roughnessFactor = mix(roughnessFactor, mix(mix(0.58, 0.95, sSoot), 0.36, sBare), sAge);')
+        .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\n roughnessFactor = mix(roughnessFactor, mix(mix(0.58, 0.95, sSoot), 0.36, sBare), sAge);\n roughnessFactor = mix(roughnessFactor, 0.72, 0.75 * uPlain * sAge);')
         .replace('#include <metalnessmap_fragment>', '#include <metalnessmap_fragment>\n metalnessFactor = mix(metalnessFactor, mix(mix(0.3, 0.05, sSoot), 0.55, sBare), sAge);')
         .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\n' + BURN_EMIT);
     };
     if (u.uPaint) mat.defines = Object.assign(mat.defines || {}, { STAGE_WRECK: 1 });
-    mat.customProgramCacheKey = () => (u.uPaint ? 'stage-wreck-3' : 'stage-burn-5');
+    mat.customProgramCacheKey = () => (u.uPaint ? 'stage-wreck-4' : 'stage-burn-6');
     mat.needsUpdate = true;
   }
   const SUN = { value: 1 }; // высота Солнца, общая для всех кусков
   const burnUniforms = (info) => ({
-    uSunY: SUN, uSeed: { value: 0 }, uHeat: { value: 0 }, uChar: { value: 0 }, uEmber: { value: 0 }, uRad: { value: info.rad }, uEnds: { value: new THREE.Vector2(info.z0, info.z1) },
+    uSunY: SUN, uSeed: { value: 0 }, uPlain: { value: info.plain ? 1 : 0 }, uHeat: { value: 0 }, uChar: { value: 0 }, uEmber: { value: 0 }, uRad: { value: info.rad }, uEnds: { value: new THREE.Vector2(info.z0, info.z1) },
     uCut: { value: new THREE.Vector4(-99, 99, 0, 0) }, uFlow: { value: new THREE.Vector3(0, 1, 0) }
   });
 
@@ -354,9 +372,9 @@
       s.uCut.value.set(-99, 99, 0, 0);
     }
     _aim(f) {
-      const p = f.path.end, ll = window.xzToLatLon(p.x, p.z);
+      const p = f.path.end;
       f.zone = this._zone(p);
-      f.place = f.zone || this.e._guessLocationName(ll.lat, ll.lon);
+      f.place = this._place(p);
     }
     // Струя следующей ступени толкнула пустую: путь считается заново от этого места
     rebase(b) {
@@ -376,10 +394,10 @@
       const dot = this.makeDot(threat.dot, b.pos);
       b.color = '#B5BDC4';
       const vol = e.uavExplosion && e.uavExplosion.vol, cocoon = window.StagePlasma && vol && e.renderer.capabilities.isWebGL2 ? new window.StagePlasma(e.simGroup, vol) : null;
-      const ll = window.xzToLatLon(path.end.x, path.end.z), zone = this._zone(path.end);
+      const zone = this._zone(path.end);
       const f = (b.fall = {
         path, dot, cocoon, near: 0, sec: 0, seen: 0, plasma: 0, char: 0, shed: 0, spark: 0, phase: rnd(0, 50), seed: rnd(0, 40), w: new THREE.Vector3(), zone,
-        place: zone || e._guessLocationName(ll.lat, ll.lon), alive: true, id: b.id, told: false, nextCheck: 0
+        place: this._place(path.end), alive: true, id: b.id, told: false, nextCheck: 0
       });
       // Для перехватчиков ступень — обычная цель с известной траекторией. В список угроз она не входит
       b.tgt = f.tgt = {
@@ -406,6 +424,17 @@
       dot.position.copy(pos);
       this.e.simGroup.add(dot);
       return dot;
+    }
+
+    // Название места для журнала. Общий определитель называет город и за 10–14 км от него, а ступень там падает в поле:
+    // за чертой города пишем расстояние до него
+    _place(p) {
+      const zone = this._zone(p);
+      if (zone) return zone;
+      const ll = window.xzToLatLon(p.x, p.z), name = this.e._guessLocationName(ll.lat, ll.lon);
+      const c = CITIES.find((q) => q[0] === name) || TOWNS.find((q) => q[0] === name);
+      const km = c ? Math.hypot((ll.lat - c[1]) * 111, (ll.lon - c[2]) * 111 * Math.cos((ll.lat * Math.PI) / 180)) : 0;
+      return c && km > c[3] ? `${Math.round(km)} км от города ${name}` : name;
     }
 
     // Город или батарея в точке падения; null — открытая местность
@@ -466,8 +495,7 @@
       f.pip = (f.pip || new THREE.Vector3()).copy(pip);
       f.zone = this._zone(f.pip);
       if (f.zone !== was) {
-        const ll = window.xzToLatLon(f.pip.x, f.pip.z);
-        f.place = g.impactArea = f.zone || e._guessLocationName(ll.lat, ll.lon);
+        f.place = g.impactArea = this._place(f.pip);
         if (f.zone) f.told = false; // прогноз вошёл в защищаемую зону: сразу целеуказание
       }
       const cover = (s, km) => { const q = s.launcherPos || s.centerXZ; return Math.hypot(q.x - f.pip.x, q.z - f.pip.z) / U < km; };
@@ -758,6 +786,10 @@
         if (s.pos.y > y) continue;
         if (s.size < 0.55) { gone = s.dead = true; continue; } // мелочь на земле уже не видна
         const g = this._ground(s.pos.x, s.pos.z);
+        if ((s.hops = (s.hops || 0) + 1) < 3 && dt < 1) { // лист обшивки отскакивает раз-другой, прежде чем лечь
+          s.pos.y = y; s.vel.y = Math.abs(s.vel.y) * rnd(0.13, 0.26); s.vel.x = s.vel.x * 0.45 + rnd(-3, 3) * u; s.vel.z = s.vel.z * 0.45 + rnd(-3, 3) * u; s.spin *= 0.7;
+          continue;
+        }
         s.pos.y = g.y + 0.04 * s.size * u;
         s.q.setFromUnitVectors(this._a.set(0, 1, 0), this._b.set(-g.sx + rnd(-0.25, 0.25), 1, -g.sz + rnd(-0.25, 0.25)).normalize()).multiply(this._q.setFromAxisAngle(this._a, rnd(0, 6.283)));
         s.rest = true; s.down = s.age;
@@ -835,9 +867,11 @@
       let w = this.wrecks.find((x) => x.group === q.group);
       if (!w) w = this._newWreck(q.pos, q.group, 0.35);
       const torn = this._breakFins(q);
-      this._rest(q, q.pos.x, q.pos.z, 0.5);
+      const at = q.pos.clone(), was = q.mesh.quaternion.clone(), way = Math.atan2(q.vel.z, q.vel.x) + rnd(-0.6, 0.6), go = rnd(5, 16) / 4000, first = w.pieces.length;
+      this._rest(q, at.x + Math.cos(way) * go, at.z + Math.sin(way) * go, 0.5);
       w.pieces.push(q);
       this._strewFins(q, torn, w);
+      for (const p of w.pieces.slice(first)) this._toss(p, at, was, rnd(1.6, 4.5), 1 + Math.floor(Math.random() * 3));
     }
 
     // ---------- Удар о землю ----------
@@ -864,6 +898,8 @@
       const info = this.info[b.kind], w = this._newWreck(pos, null, own ? 0.5 : 1), yaw = rnd(0, Math.PI * 2);
       const split = Math.random() < 0.6 ? info.z0 + (info.z1 - info.z0) * rnd(0.36, 0.62) : null; // раскололась надвое или осталась целой
       const parts = split === null ? [[info.z0 - 1, info.z1 + 1]] : [[info.z0 - 1, split], [split, info.z1 + 1]];
+      // Удар подбрасывает ступень: части летят вперёд по ходу падения, кувыркаются, ударяются ещё раз-другой и лишь потом ложатся
+      const head = Math.hypot(b.vel.x, b.vel.z) > 1e-7 ? Math.atan2(b.vel.z, b.vel.x) : yaw, hop = own ? rnd(3, 5.5) : rnd(8, 13), far = own ? rnd(9, 17) : rnd(24, 42);
       const soot = own ? Math.max(f.char, 0.35) : 1; // первые ступени перехватчиков только подгорели — такими и лежат
       parts.forEach(([a, c], i) => {
         const p = this._piece(b.kind, a, c, b.scale, soot, 1);
@@ -872,12 +908,14 @@
         const turn = yaw + (i ? rnd(0.35, 1.1) * (Math.random() < 0.5 ? -1 : 1) : 0), r = i ? (rnd(7, 11) * k) / 4000 : 0;
         p.axisYaw = turn;
         const torn = this._breakFins(p);
-        this._rest(p, pos.x + Math.cos(yaw + 0.4) * r, pos.z + Math.sin(yaw + 0.4) * r, 1);
+        const way = head + rnd(-0.35, 0.35), go = (far * (i ? rnd(0.55, 1.25) : 1)) / 4000, first = w.pieces.length;
+        this._rest(p, pos.x + Math.cos(way) * go + Math.cos(yaw + 0.4) * r, pos.z + Math.sin(way) * go + Math.sin(yaw + 0.4) * r, 1);
         w.pieces.push(p);
-        this._strewFins(p, torn, w, k);
+        this._strewFins(p, torn, w, 1.6 * k);
+        for (const q of w.pieces.slice(first)) this._toss(q, pos, b.m.mesh.quaternion, hop * (q.fin ? rnd(0.8, 1.7) : i ? rnd(0.6, 1.2) : 1), q.fin ? rnd(2, 5) : 1 + Math.round(Math.random()));
+        if (!i) this.landed[this.landed.length - 1].pos = p.pos; // камера идёт за главной частью
       });
-      const ll = window.xzToLatLon(pos.x, pos.z);
-      e._log(`ПАДЕНИЕ СТУПЕНИ [${b.label}]`, `${f.zone || e._guessLocationName(ll.lat, ll.lon)} · ${ms} м/с${own ? '' : ` · недолёт ${Math.round(f.path.undershootKm)} км`}`, f.zone ? '#f59e0b' : '#94a3b8');
+      e._log(`ПАДЕНИЕ СТУПЕНИ [${b.label}]`, `${f.zone || this._place(pos)} · ${ms} м/с${own ? '' : ` · недолёт ${Math.round(f.path.undershootKm)} км`}`, f.zone ? '#f59e0b' : '#94a3b8');
       e._emitThreats();
     }
 
@@ -901,7 +939,44 @@
       p.pos = new THREE.Vector3(x, g.y, z).addScaledVector(up, half * (0.62 - 0.2 * sink * Math.random()));
       p.resting = true;
     }
+    // Отлёт куска после удара: он уже знает, где и как ляжет (_rest), и прилетает туда тремя затухающими прыжками.
+    // hop — высота первого прыжка, м; turns — сколько оборотов сделает по дороге
+    _toss(p, from, q0, hop, turns) {
+      const u = KM() / 1000, to = p.pos.clone(), hops = [hop, hop * 0.2, hop * 0.035].map((h) => ({ h: h * u, T: 2 * Math.sqrt((2 * h) / 9.81) }));
+      let way = 0;
+      hops.forEach((q, i) => { q.s0 = way; way += q.T * Math.pow(0.72, i); q.s1 = way; });
+      hops.forEach((q) => { q.s0 /= way; q.s1 /= way; });
+      const dx = to.x - from.x, dz = to.z - from.z, l = Math.hypot(dx, dz) || 1;
+      p.fly = {
+        t: 0, k: 0, hops, from: from.clone(), to, q0: q0.clone(), q1: p.mesh.quaternion.clone(), turns: Math.round(turns) * Math.PI * 2, rise: to.y - this._ground(to.x, to.z).y,
+        axis: new THREE.Vector3(dz / l + rnd(-0.3, 0.3), rnd(-0.3, 0.3), -dx / l + rnd(-0.3, 0.3)).normalize(), half: p.fin ? 0.2 * p.scale : ((p.z1 - p.z0) / 2) * p.scale, r: p.fin ? 0.03 * p.scale : p.rad * p.scale * 0.8
+      };
+      this._fly(p, 0);
+    }
+    _fly(p, dt) {
+      const f = p.fly;
+      f.t += dt;
+      let t = f.t, k = 0;
+      while (k < f.hops.length && t >= f.hops[k].T) t -= f.hops[k++].T;
+      if (k > f.k) { if (!p.fin && dt < 1) this._thump(p, f.hops[f.k].h); f.k = k; }
+      if (k >= f.hops.length) { p.pos.copy(f.to); p.mesh.quaternion.copy(f.q1); p.fly = null; return; }
+      const q = f.hops[k], v = t / q.T, s = q.s0 + (q.s1 - q.s0) * v, x = f.from.x + (f.to.x - f.from.x) * s, z = f.from.z + (f.to.z - f.from.z) * s;
+      p.mesh.quaternion.copy(f.q0).slerp(f.q1, s).premultiply(this._q.setFromAxisAngle(f.axis, f.turns * s));
+      const lean = Math.abs(this._n.set(0, 0, 1).applyQuaternion(p.mesh.quaternion).y), end = ss(0.85, 1, s); // торчащий конец не уходит под землю
+      p.pos.set(x, this._ground(x, z).y + ((lean * f.half + f.r) * (1 - end) + f.rise * end) * ss(0, 0.12, f.t) + 4 * q.h * v * (1 - v), z);
+    }
+    // Повторный удар о землю: только пыль, без вспышки и звука
+    _thump(p, h) {
+      const u = KM() / 1000, near = this.e.camera.position.distanceTo(p.pos);
+      if (near > 0.5) return;
+      const size = Math.min(1, Math.sqrt(h / u / 8)), g = this._ground(p.pos.x, p.pos.z).y;
+      for (let i = 0; i < 16; i++) {
+        const a = rnd(0, 6.283), c = rnd(0.8, 1.1), v = this._b.set(Math.cos(a) * rnd(1, 5), rnd(0.6, 3.2), Math.sin(a) * rnd(1, 5)).multiplyScalar(size * u);
+        this.m._emit(this._a.set(p.pos.x + Math.cos(a) * u, g + 0.3 * u, p.pos.z + Math.sin(a) * u), v, rnd(1.6, 3.6), 0.8 * size * u, rnd(4, 8) * size * u, 0.50 * c, 0.43 * c, 0.34 * c, 0.34, 1, 0.8);
+      }
+    }
     _stepWrecks(dt) {
+      if (dt > 0) for (const w of this.wrecks) for (const p of w.pieces) if (p.fly) this._fly(p, dt);
       for (const w of this.wrecks) { w.age += dt; if (w.out < 0 && w.age > CFG.wreckLifeSec - CFG.wreckFadeSec) w.out = 0; if (w.out >= 0) w.out += dt; else if (dt > 0) this._wreckSmoke(w, dt); }
       const dead = this.wrecks.filter((w) => w.out > CFG.wreckFadeSec);
       if (!dead.length) return;
@@ -1077,7 +1152,7 @@
 
     // ---------- Модель ступени: вызывается из _acquire в staging3d.js ----------
     dress(kind, m) {
-      const info = this.info[kind] || (this.info[kind] = this._measure(m));
+      const info = this.info[kind] || (this.info[kind] = Object.assign(this._measure(m, kind !== 'ballistic' && kind !== 'ghadr'), { plain: kind !== 'ballistic' && kind !== 'ghadr' }));
       const u = (m.burn = burnUniforms(info));
       m.mesh.updateMatrixWorld(true);
       const inv = m.mesh.matrixWorld.clone().invert(), M = new THREE.Matrix4(), v = this._a, seen = new Set();
@@ -1094,14 +1169,28 @@
     _under(o, g) { for (; o; o = o.parent) if (o === g) return true; return false; }
 
     // Размеры и одна общая сетка корпуса, разбитая на мелкие грани: её потом мнут и ломают
-    _measure(m) {
+    _measure(m, plain) {
       m.mesh.updateMatrixWorld(true);
       const inv = m.mesh.matrixWorld.clone().invert(), M = new THREE.Matrix4(), v = new THREE.Vector3(), tri = [];
       let paint = null;
+      const mean = new Map(); // средний цвет остальных картинок корпуса
+      if (plain) { // на обломок попадает одна картинка: берём с самой крупной детали, там надписи и швы
+        let big = 0;
+        m.mesh.traverse((o) => {
+          if (!o.isMesh || !o.material.map || !o.geometry.attributes.uv || (m.plumeGroup && this._under(o, m.plumeGroup))) return;
+          if (!o.geometry.boundingSphere) o.geometry.computeBoundingSphere();
+          if (o.geometry.boundingSphere.radius > big) { big = o.geometry.boundingSphere.radius; paint = o.material.map; }
+          if (mean.has(o.material.map)) return;
+          const c = document.createElement('canvas'), g = c.getContext('2d');
+          c.width = c.height = 1;
+          g.drawImage(o.material.map.image, 0, 0, 1, 1);
+          mean.set(o.material.map, Array.from(g.getImageData(0, 0, 1, 1).data).slice(0, 3).map((q) => q / 255));
+        });
+      }
       m.mesh.traverse((o) => {
         if (!o.isMesh || (m.plumeGroup && this._under(o, m.plumeGroup))) return;
         M.multiplyMatrices(inv, o.matrixWorld);
-        const g = o.geometry, p = g.attributes.position, t = g.attributes.uv, own = !!(o.material.map && t && (!paint || paint === o.material.map)), c = o.material.map && !own ? [0.50, 0.49, 0.38] : o.material.color.toArray();
+        const g = o.geometry, p = g.attributes.position, t = g.attributes.uv, own = !!(o.material.map && t && (!paint || paint === o.material.map)), c = o.material.map && !own ? (mean.get(o.material.map) || [0.50, 0.49, 0.38]).slice() : o.material.color.toArray();
         const dye = own && o.material.vertexColors && g.attributes.color, tint = (k, i) => (dye ? k.map((q, j) => (j < 3 ? q * [dye.getX(i), dye.getY(i), dye.getZ(i)][j] : q)) : k);
         const at = (i) => [...v.fromBufferAttribute(p, i).applyMatrix4(M).toArray(), own ? t.getX(i) : 0, own ? t.getY(i) : 0];
         if (own) paint = o.material.map;
@@ -1218,7 +1307,7 @@
       for (const q of this.frags) { q.mesh.position.copy(q.pos); q.mesh.visible = cam.distanceTo(q.pos) < 0.6; }
       this._drawShards(cam);
       for (const w of this.wrecks) {
-        const near = cam.distanceTo(w.pos) < 1.2, k = w.out < 0 ? ss(0.35, 0.8, w.age) : 1 - ss(0, CFG.wreckFadeSec, w.out), ember = w.size >= 1 ? Math.pow(clamp01(1 - w.age / CFG.emberSec), 0.7) : 0;
+        const near = cam.distanceTo(w.pos) < 1.2, k = w.out < 0 ? ss(0, 0.05, w.age) : 1 - ss(0, CFG.wreckFadeSec, w.out), ember = w.size >= 1 ? Math.pow(clamp01(1 - w.age / CFG.emberSec), 0.7) : 0;
         for (const p of w.pieces) {
           p.mesh.visible = near && k > 0.01;
           if (!p.mesh.visible) continue;

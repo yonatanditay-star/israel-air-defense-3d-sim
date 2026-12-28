@@ -312,6 +312,80 @@
     'davids-sling': [['cruise', 'КР'], ['drone', 'Дрон'], ['ghadr', 'Гадр'], ['sh3', 'Шахаб-3'], [null, 'Град']],
     'iron-dome': [['grad', 'Град'], ['drone', 'Дрон'], ['cruise', 'КР'], [null, 'БЧ']]
   };
+
+  const popovers = [];
+  const attachPopover = (btn, tip, onUpdate, keepOpenWithin) => {
+    document.body.appendChild(tip);
+    let pinned = false, hideTimer = 0;
+    const place = () => {
+      const r = btn.getBoundingClientRect();
+      if (!r.width && !r.height) { close(true); return; }
+      const pad = 10, gap = 10;
+      const w = tip.offsetWidth || 300, h = tip.offsetHeight || 90;
+      let left = Math.max(pad, Math.min(window.innerWidth - w - pad, r.right - w + 8));
+      let top = r.top - h - gap;
+      let below = false;
+      if (top < pad) { top = Math.min(window.innerHeight - h - pad, r.bottom + gap); below = true; }
+      const ax = Math.max(14, Math.min(w - 14, r.left + r.width / 2 - left));
+      tip.style.left = `${Math.round(left)}px`;
+      tip.style.top = `${Math.round(top)}px`;
+      tip.style.setProperty('--ax', `${Math.round(ax)}px`);
+      tip.classList.toggle('below', below);
+    };
+    const show = () => {
+      clearTimeout(hideTimer);
+      popovers.forEach((p) => { if (p.tip !== tip && !p.isPinned()) p.close(false); });
+      if (onUpdate) onUpdate();
+      place();
+      tip.classList.add('open');
+      btn.classList.add('hover');
+    };
+    const close = (force) => {
+      clearTimeout(hideTimer);
+      if (pinned && !force) return;
+      pinned = false;
+      tip.classList.remove('open', 'pinned');
+      btn.classList.remove('on', 'hover');
+    };
+    const scheduleHide = () => {
+      clearTimeout(hideTimer);
+      if (pinned) return;
+      hideTimer = setTimeout(() => close(false), 120);
+    };
+    btn.addEventListener('mouseenter', show);
+    btn.addEventListener('mouseleave', scheduleHide);
+    tip.addEventListener('mouseenter', () => clearTimeout(hideTimer));
+    tip.addEventListener('mouseleave', scheduleHide);
+    btn.addEventListener('click', (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      if (pinned) { close(true); return; }
+      popovers.forEach((p) => { if (p.tip !== tip) p.close(true); });
+      pinned = true;
+      btn.classList.add('on');
+      tip.classList.add('pinned');
+      show();
+    });
+    const entry = { tip, btn, keepOpenWithin, isPinned: () => pinned, close, place };
+    popovers.push(entry);
+    return entry;
+  };
+  document.addEventListener('pointerdown', (ev) => {
+    popovers.forEach((p) => {
+      if (!p.tip.classList.contains('open')) return;
+      if (p.tip.contains(ev.target) || p.btn.contains(ev.target)) return;
+      if (p.keepOpenWithin && p.keepOpenWithin.contains(ev.target)) return;
+      p.close(true);
+    });
+  }, true);
+  document.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Escape') popovers.forEach((p) => p.close(true));
+  });
+  const repositionPopovers = () => popovers.forEach((p) => { if (p.tip.classList.contains('open')) p.place(); });
+  window.addEventListener('resize', repositionPopovers);
+  document.addEventListener('scroll', repositionPopovers, true);
+  syncs.push(repositionPopovers);
+
   const chance = (all) => {
     const box = el('div', 'u-pk-wrap');
     if (all) add(box, slider('Все комплексы', $('smPkAll'), $('smPkAllVal'), { about: PK_RULE }));
@@ -320,7 +394,7 @@
       const row = slider(ru, src, document.querySelector(`[data-pk-val="${id}"]`), { color: COLORS[id], about: PK_RULE });
       const infoBtn = el('button', 'u-pk-info-btn', 'i');
       infoBtn.type = 'button';
-      text(infoBtn, 'Расчёт шанса перехвата', 'title');
+      infoBtn.style.setProperty('--c', COLORS[id]);
       text(infoBtn, 'Расчёт шанса перехвата', 'aria-label');
       const tip = el('div', 'u-pk-tip');
       tip.style.setProperty('--c', COLORS[id]);
@@ -339,17 +413,10 @@
           add(grid, item);
         });
       };
-      infoBtn.addEventListener('click', (ev) => {
-        ev.preventDefault();
-        ev.stopPropagation();
-        const open = !tip.classList.contains('open');
-        box.querySelectorAll('.u-pk-tip.open').forEach((n) => n.classList.remove('open'));
-        box.querySelectorAll('.u-pk-info-btn.on').forEach((n) => n.classList.remove('on'));
-        if (open) { tip.classList.add('open'); infoBtn.classList.add('on'); updateTip(); }
-      });
+      attachPopover(infoBtn, tip, updateTip, box);
       row.appendChild(infoBtn);
       syncs.push(updateTip);
-      add(box, row, tip);
+      add(box, row);
     });
     return box;
   };
@@ -411,7 +478,6 @@
       'Полупрозрачные зоны приоритета ПВО на карте (красная, оранжевая, фиолетовая, синяя).');
     const infoBtn = el('button', 'u-pk-info-btn', 'i');
     infoBtn.type = 'button';
-    text(infoBtn, 'Легенда зон обороны', 'title');
     text(infoBtn, 'Легенда зон обороны', 'aria-label');
     const tip = el('div', 'u-pk-tip');
     const list = el('div', 'u-zone-legend');
@@ -427,18 +493,11 @@
       });
       add(list, el('div', 'u-zone-note', t('Железный купол не работает по БЧ (Шахаб-3 / Гадр).')));
     };
-    infoBtn.addEventListener('click', (ev) => {
-      ev.preventDefault();
-      ev.stopPropagation();
-      const open = !tip.classList.contains('open');
-      tip.classList.toggle('open', open);
-      infoBtn.classList.toggle('on', open);
-      if (open) renderLegend();
-    });
-    syncs.push(renderLegend);
     add(tip, list);
+    attachPopover(infoBtn, tip, renderLegend, wrap);
+    syncs.push(renderLegend);
     add(row, sw, infoBtn);
-    add(wrap, row, tip);
+    add(wrap, row);
     return wrap;
   };
 

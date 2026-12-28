@@ -345,3 +345,36 @@ html:not(.ui2) .la-fire { display: none; }
 .u-peek-slot { display: flex; max-width: 0; overflow: hidden; transition: max-width .25s; }
 .u-peek.open .u-peek-slot { max-width: 260px; }
 .ui2 .u-peek .restore-hud-btn { position: static; white-space: nowrap; padding: 5px 9px; gap: 6px; font-size: 11px; border-radius: 0; box-shadow: none; }
+
+/* Подсказки i для ползунков эффективности и легенда зон обороны */
+.u-pk-info-btn {
+  flex: 0 0 18px; width: 18px; height: 18px; border-radius: 999px;
+  border: 1px solid #ffffff2b; background: #ffffff10; color: #b6c0ca;
+  font: 600 11px/1 ui-serif, Georgia, serif; font-style: italic;
+  display: inline-flex; align-items: center; justify-content: center;
+  cursor: pointer; transition: background .14s, color .14s, border-color .14s;
+}
+.u-pk-info-btn:hover, .u-pk-info-btn.on {
+  background: color-mix(in srgb, var(--c, #38bdf8) 26%, #0f172a);
+  border-color: var(--c, #38bdf8); color: #fff;
+}
+.u-pk-tip {
+  display: none; margin: 2px 0 8px; padding: 8px 10px; border-radius: 9px;
+  background: #0c121cf0; border: 1px solid color-mix(in srgb, var(--c, #38bdf8) 38%, #ffffff18);
+  font-size: 11.5px; line-height: 1.4; color: #cbd5e1;
+}
+.u-pk-tip.open { display: block; }
+.u-pk-tip-rule { color: #94a3b8; margin-bottom: 6px; }
+.u-pk-tip-grid { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; }
+.u-pk-item { white-space: nowrap; }
+.u-pk-k { color: #94a3b8; }
+.u-pk-v { color: #f8fafc; font-weight: 600; }
+.u-pk-na .u-pk-v { color: #64748b; font-weight: 500; }
+.u-pk-sep { color: #475569; }
+.u-zone-row { display: flex; align-items: center; gap: 6px; }
+.u-zone-row .u-toggle { flex: 1; min-width: 0; }
+.u-zone-legend { display: flex; flex-direction: column; gap: 4px; }
+.u-zone-line { display: flex; align-items: center; gap: 7px; font-size: 11.5px; color: #cbd5e1; }
+.u-zone-dot { width: 8px; height: 8px; border-radius: 999px; flex: 0 0 8px; }
+.u-zone-note { margin-top: 4px; padding-top: 4px; border-top: 1px solid #ffffff14; color: #94a3b8; font-size: 11px; }
+

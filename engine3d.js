@@ -270,6 +270,62 @@ float hazeLimit(float d, float camKm, float elev) {
   window.INTERCEPT_BASE_MATRIX = INTERCEPT_BASE_MATRIX;
   window.calcInterceptChance = calcInterceptChance;
 
+  // Единый каскад приоритетов по зонам обороны (red → orange → purple → blue)
+  const DEFENSE_ZONE_PRESETS = {
+    red: ['arrow-3', 'arrow-2', 'davids-sling', 'iron-dome'],
+    orange: ['arrow-2', 'davids-sling', 'iron-dome'],
+    purple: ['davids-sling', 'iron-dome'],
+    blue: ['iron-dome']
+  };
+  const DEFENSE_ZONE_PRIORITY = { red: 0, orange: 1, purple: 2, blue: 3 };
+  const DEFENSE_ZONE_COLORS = { red: 0xef4444, orange: 0xf59e0b, purple: 0xa78bfa, blue: 0x38bdf8 };
+  const DEFAULT_DEFENSE_ZONES = [
+    {
+      id: 'zone-center-red',
+      preset: 'red',
+      isDefault: true,
+      points: [[32.36, 34.72], [32.36, 35.34], [31.66, 35.34], [31.66, 34.56]]
+    },
+    {
+      id: 'zone-north-orange',
+      preset: 'orange',
+      isDefault: true,
+      points: [[33.04, 34.90], [33.04, 35.58], [32.36, 35.54], [32.36, 34.76]]
+    },
+    {
+      id: 'zone-south-purple',
+      preset: 'purple',
+      isDefault: true,
+      points: [[31.66, 34.52], [31.66, 35.34], [30.88, 35.22], [30.88, 34.48]]
+    },
+    {
+      id: 'zone-gaza-blue',
+      preset: 'blue',
+      isDefault: true,
+      points: [[31.74, 34.42], [31.74, 34.74], [31.20, 34.62], [31.20, 34.28]]
+    },
+    {
+      id: 'zone-galilee-blue',
+      preset: 'blue',
+      isDefault: true,
+      points: [[33.32, 35.06], [33.32, 35.72], [32.96, 35.68], [32.96, 35.02]]
+    }
+  ];
+  function pointInPolygonXZ(x, z, polyXZ) {
+    if (!polyXZ || polyXZ.length < 3) return false;
+    let inside = false;
+    for (let i = 0, j = polyXZ.length - 1; i < polyXZ.length; j = i++) {
+      const xi = polyXZ[i].x, zi = polyXZ[i].z;
+      const xj = polyXZ[j].x, zj = polyXZ[j].z;
+      const intersect = (zi > z) !== (zj > z) && x < ((xj - xi) * (z - zi)) / (zj - zi + 1e-12) + xi;
+      if (intersect) inside = !inside;
+    }
+    return inside;
+  }
+  window.DEFENSE_ZONE_PRESETS = DEFENSE_ZONE_PRESETS;
+  window.DEFAULT_DEFENSE_ZONES = DEFAULT_DEFENSE_ZONES;
+  window.pointInPolygonXZ = pointInPolygonXZ;
+
   const KV_FOLDED = 0.4; // размер боевого блока «Хец-3» под обтекателем, доля полного
   const LIMB_CONFIG = {
     thicknessKm: 36,         // высота, на которой синий слой слабеет в e раз
@@ -1473,6 +1529,8 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       this.showAtmosphere = true; // Реалистичная 1:1 видимая атмосфера (0–100 км до линии Кармана)
       this.showTerrain3D = true; // Реалистичный 1:1 3D-рельеф гор (Хермон, Кармель, Голаны, Галилея, Иерусалим, Негев)
       this.showBorders = true; // Видимые границы стран (прилегают к 3D-рельефу и скрываются за горами)
+      this.showDefenseZones = true; // Дефолтные зоны обороны (red / orange / purple / blue)
+      this.defenseZones = [];
       this.showHaze = true; // Воздушная перспектива: дальние участки карты растворяются в голубоватой дымке
       this.showClouds = true; // прежние «Облака»: включены по умолчанию
       this.showClouds2 = false; // «Облака 2» (clouds2.js): включаются переключателем
@@ -1623,6 +1681,8 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       this.clouds2 = new window.Clouds2(this.scene, HAZE_UNIFORMS, HAZE_COLOR_GLSL);
       this._loadRealCountryBorders();
       this._buildRangeRings();
+      this._initDefaultDefenseZones();
+      this._buildDefenseZones3D();
       this.altitudeLabels = [];
       this._buildDomes();
       this._buildBatteryModels();
@@ -3481,6 +3541,114 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
           ? this.systemPk[systemId]
           : 100;
       return calcInterceptChance(systemId, threatType, pct);
+    }
+
+    _initDefaultDefenseZones() {
+      this.defenseZones = DEFAULT_DEFENSE_ZONES.map((z) => {
+        const xz = z.points.map(([lat, lon]) => window.latLonToXZ(lat, lon));
+        return {
+          id: z.id,
+          preset: z.preset,
+          points: z.points.map((pt) => pt.slice()),
+          isDefault: !!z.isDefault,
+          _xz: xz
+        };
+      });
+    }
+
+    _buildDefenseZones3D() {
+      if (this.defenseZonesGroup) {
+        this.scene.remove(this.defenseZonesGroup);
+        this.defenseZonesGroup.traverse((o) => {
+          if (o.geometry) o.geometry.dispose();
+          if (o.material) o.material.dispose();
+        });
+      }
+      const group = new THREE.Group();
+      group.name = 'defenseZonesGroup';
+      for (const zone of this.defenseZones) {
+        const pts = zone._xz || zone.points.map(([lat, lon]) => window.latLonToXZ(lat, lon));
+        zone._xz = pts;
+        if (pts.length < 3) continue;
+        const hex = DEFENSE_ZONE_COLORS[zone.preset] || 0x38bdf8;
+        const prio = DEFENSE_ZONE_PRIORITY[zone.preset] ?? 3;
+        const yOff = 0.00055 + (3 - prio) * 0.00012;
+
+        // Полупрозрачный полигон зоны (не мешает обзору траекторий и дыма)
+        const shape = new THREE.Shape();
+        pts.forEach((p, i) => {
+          if (i === 0) shape.moveTo(p.x, -p.z);
+          else shape.lineTo(p.x, -p.z);
+        });
+        shape.closePath();
+        const fillGeo = new THREE.ShapeGeometry(shape);
+        fillGeo.rotateX(-Math.PI / 2);
+        const posAttr = fillGeo.attributes.position;
+        for (let i = 0; i < posAttr.count; i++) {
+          const vx = posAttr.getX(i), vz = posAttr.getZ(i);
+          posAttr.setY(i, this.getTerrainY(vx, vz) + yOff);
+        }
+        fillGeo.computeVertexNormals();
+        const fillMat = new THREE.MeshBasicMaterial({
+          color: hex,
+          transparent: true,
+          opacity: 0.11,
+          depthWrite: false,
+          side: THREE.DoubleSide
+        });
+        const fillMesh = new THREE.Mesh(fillGeo, fillMat);
+        fillMesh.renderOrder = 12;
+        fillMesh.userData.zoneId = zone.id;
+        group.add(fillMesh);
+
+        // Тонкий контур полигона по рельефу (с разбиением сторон для плавного прилегания)
+        const borderPts = [];
+        for (let i = 0; i < pts.length; i++) {
+          const a = pts[i], b = pts[(i + 1) % pts.length];
+          for (let s = 0; s < 10; s++) {
+            const u = s / 10;
+            const bx = a.x + (b.x - a.x) * u;
+            const bz = a.z + (b.z - a.z) * u;
+            borderPts.push(new THREE.Vector3(bx, this.getTerrainY(bx, bz) + yOff + 0.00018, bz));
+          }
+        }
+        const lineGeo = new THREE.BufferGeometry().setFromPoints(borderPts);
+        const lineMat = new THREE.LineBasicMaterial({
+          color: hex,
+          transparent: true,
+          opacity: 0.62,
+          depthWrite: false
+        });
+        const outline = new THREE.LineLoop(lineGeo, lineMat);
+        outline.renderOrder = 13;
+        outline.userData.zoneId = zone.id;
+        group.add(outline);
+      }
+      group.visible = !!this.showDefenseZones;
+      this.defenseZonesGroup = group;
+      this.scene.add(group);
+    }
+
+    setShowDefenseZones(visible) {
+      this.showDefenseZones = !!visible;
+      if (this.defenseZonesGroup) this.defenseZonesGroup.visible = this.showDefenseZones;
+    }
+
+    // Определение приоритетной зоны обороны по прогнозируемой точке падения (red → orange → purple → blue)
+    resolveDefenseZoneAt(x, z) {
+      if (!this.defenseZones || !this.defenseZones.length) return null;
+      let best = null;
+      let bestPrio = Infinity;
+      for (const zone of this.defenseZones) {
+        const poly = zone._xz || (zone._xz = zone.points.map(([lat, lon]) => window.latLonToXZ(lat, lon)));
+        if (!pointInPolygonXZ(x, z, poly)) continue;
+        const prio = DEFENSE_ZONE_PRIORITY[zone.preset] ?? 99;
+        if (prio < bestPrio) {
+          bestPrio = prio;
+          best = zone;
+        }
+      }
+      return best;
     }
 
     setMenuIdleOrbit(val) {
@@ -16174,6 +16342,39 @@ ${LOG_V}${air}${traj}
       };
     }
 
+    // Построение единого каскада эшелонов для цели с учётом приоритетной зоны обороны (red → orange → purple → blue)
+    _getZoneDefenseChain(threat) {
+      const baseChain = this._getDefenseChainForThreat(threat.modelType);
+      const tgt = threat.target || threat.currentPos;
+      const zone = tgt ? this.resolveDefenseZoneAt(tgt.x, tgt.z) : null;
+      threat.defenseZoneId = zone ? zone.id : null;
+      threat.defenseZonePreset = zone ? zone.preset : null;
+      if (!zone || !DEFENSE_ZONE_PRESETS[zone.preset]) return baseChain;
+
+      const cfg = this.scenarioConfig || {};
+      const a3MinAlt = cfg.arrow3MinAltKm || 100;
+      const byId = {};
+      for (const r of baseChain) byId[r.id] = r;
+      const fallbackRules = {
+        'arrow-3': { id: 'arrow-3', minAltKm: a3MinAlt, maxAltKm: 400, maxRangeKm: 2400, terminalOnly: false },
+        'arrow-2': { id: 'arrow-2', minAltKm: 10, maxAltKm: 50, maxRangeKm: 150, terminalOnly: false },
+        'davids-sling': { id: 'davids-sling', minAltKm: threat.modelType === 'cruise' ? 0.2 : 1, maxAltKm: 25, maxRangeKm: threat.modelType === 'cruise' ? 180 : 75, terminalOnly: threat.modelType === 'ballistic' || threat.modelType === 'ghadr' },
+        'iron-dome': { id: 'iron-dome', minAltKm: 0, maxAltKm: 10.5, maxRangeKm: 70, terminalOnly: false }
+      };
+
+      const isBallistic = threat.modelType === 'ballistic' || threat.modelType === 'ghadr';
+      const cascade = [];
+      for (const sysId of DEFENSE_ZONE_PRESETS[zone.preset]) {
+        // Для баллистических угроз (sh3, ghadr) iron-dome всегда строго исключён
+        if (isBallistic && sysId === 'iron-dome') continue;
+        if (threat.modelType === 'uav' && cfg.noUavForDavidsSling && sysId === 'davids-sling') continue;
+        if (calcInterceptChance(sysId, threat.modelType, 100) <= 0) continue;
+        const rule = byId[sysId] || fallbackRules[sysId];
+        if (rule) cascade.push(rule);
+      }
+      return cascade;
+    }
+
     // Выбор лучшей активной батареи ПВО системой BMC с реальным секторным распределением и балансировкой нагрузки!
     _selectBmcAssignment(threat, curPos = null) {
       // «Железный купол» — последний эшелон: после его промаха цель никому не передаётся и летит до земли
@@ -16205,7 +16406,7 @@ ${LOG_V}${air}${traj}
         );
       }
 
-      const chain = this._getDefenseChainForThreat(threat.modelType);
+      const chain = this._getZoneDefenseChain(threat);
       const pos = curPos || threat.currentPos || (threat.t > 0 ? this._threatPosAt(threat, Math.min(1, threat.t)) : null);
       const altNowKm = pos ? pos.y / window.KM_TO_UNITS : (threat.peakY || 0) / window.KM_TO_UNITS;
       const isDescending = threat.t > 0.52;
@@ -16224,7 +16425,10 @@ ${LOG_V}${air}${traj}
         }
       }
 
+      let pendingHold = null;
       for (const rule of chain) {
+        // Если верхний эшелон уже промахнулся по этой цели — сразу передаём следующему в каскаде
+        if (threat.failedSystems && threat.failedSystems.has(rule.id)) continue;
         if (isDescending && altNowKm < rule.minAltKm) continue;
         if (peakKm > 0 && peakKm < rule.minAltKm) continue;
 
@@ -16246,27 +16450,21 @@ ${LOG_V}${air}${traj}
           const ev = this._evaluateBatteryForThreat(threat, sys, rule, true);
           if (!ev) continue;
           const load = loadBySys[sys.id] || 0;
-          // Балансировка нагрузки при залпе: если стоят 2–3 батареи ПВО, цели плавно распределяются между ними
-          // (но далёкая батарея НЕ перехватывает цель над чужим городом, пока местная справляется!)
           const loadPenalty = rule.id === 'iron-dome' ? load * 4.2 : load * 12;
           ev.totalScore = ev.scoreT + loadPenalty;
           evals.push(ev);
         }
         if (!evals.length) continue;
 
-        // Сортируем строго по стратегической пригодности + загрузке (а НЕ по тому, кто раньше мигнул readyToFire!)
-        // Благодаря этому ЖК в Хайфе сбивает ракеты на Хайфу, ЖК в Нагарии — на Нагарию, ЖК в Кармиэле — на Кармиэль,
-        // а при перегрузке одной батареи соседняя автоматически подхватывает часть залпа!
         evals.sort((a, b) => a.totalScore - b.totalScore);
         const top = evals[0];
-        if (!top.readyToFire) {
-          // Если лучшая батарея ещё ждёт окна пуска, но другая почти такая же близкая (разница ≤ 10 км) уже готова — отдаём ей
-          const readyAlt = evals.find((e) => e.readyToFire && e.totalScore <= top.totalScore + 10);
-          if (readyAlt) return readyAlt;
-        }
-        return top;
+        if (top.readyToFire) return top;
+        const readyAlt = evals.find((e) => e.readyToFire && e.totalScore <= top.totalScore + 10);
+        if (readyAlt) return readyAlt;
+        // Не зависаем на неподготовленном верхнем эшелоне: запоминаем его и проверяем следующий валидный эшелон
+        if (!pendingHold) pendingHold = top;
       }
-      return null;
+      return pendingHold;
     }
 
     _logNoTarget(presetKey) {
@@ -17268,9 +17466,15 @@ const flash0 = this.particles.length;
 
     _missPassed(ic) {
       this._startCoast(ic, 1 + Math.random());
+      const sid = ic.system.typeId || ic.system.id;
       ic.threat.interceptorLaunched = false;
       ic.threat.missCount = (ic.threat.missCount || 0) + 1;
-      if ((ic.system.typeId || ic.system.id) === 'iron-dome' && this._simFxOn()) ic.threat.ironDomeMissed = true;
+      if (!ic.threat.failedSystems) ic.threat.failedSystems = new Set();
+      ic.threat.failedSystems.add(sid);
+      ic.threat.assignedSystem = null;
+      ic.threat.assignedRule = null;
+      ic.threat.lastBmcCheckSim = -1; // немедленная передача следующему эшелону в каскаде без зависания
+      if (sid === 'iron-dome' && this._simFxOn()) ic.threat.ironDomeMissed = true;
       this._log(`ПРОМАХ · ${ic.system.name}`, `КПД ${ic.pkPct}% — цель «${ic.threat.label}» ушла от перехватчика`, '#f59e0b');
       this._emitThreats();
     }

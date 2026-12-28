@@ -26,6 +26,13 @@
     'Батареи ПВО': 'Defense batteries', 'Поставить ПВО': 'Place battery', 'Выключить все': 'Turn all off', 'Включить все': 'Turn all on',
     'Шанс перехвата': 'Intercept chance', 'Все комплексы': 'All systems', 'Железный купол': 'Iron Dome', 'Праща Давида': "David's Sling",
     'Хец-2': 'Arrow 2', 'Хец-3': 'Arrow 3', 'Метки батарей на карте': 'Battery markers',
+    '100% — штатная эффективность системы, а не гарантированное попадание. Снижение ползунка уменьшает базовый шанс по всем целям системы (минимум 0%).': '100% is the system\'s nominal efficiency, not a guaranteed hit. Lowering the slider reduces base hit chance across all targets (minimum 0%).',
+    'Шахаб-3': 'Shahab-3', 'Гадр': 'Ghadr', 'КР': 'Cruise', 'Дрон': 'Drone', 'Град': 'Grad', 'БЧ': 'Warheads',
+    'не перехватывает': 'does not intercept', 'Другие цели': 'Other targets', 'Расчёт шанса перехвата': 'Intercept chance breakdown',
+    'Зоны обороны': 'Defense zones', 'Легенда зон обороны': 'Defense zones legend',
+    'Красный': 'Red', 'Оранжевый': 'Orange', 'Фиолетовый': 'Purple', 'Синий': 'Blue',
+    'Железный купол не работает по БЧ (Шахаб-3 / Гадр).': 'Iron Dome never engages ballistic warheads (Shahab-3 / Ghadr).',
+    'Полупрозрачные зоны приоритета ПВО на карте (красная, оранжевая, фиолетовая, синяя).': 'Semi-transparent priority defense zones on the map (red, orange, purple, blue).',
     'Пусковые установки': 'Launch sites', 'Новая пусковая': 'New launch site', 'Метки пусковых на карте': 'Launch site markers',
     'Батарей пока нет. Поставьте первую на карту.': 'No batteries yet. Place the first one on the map.',
     'Пусковых пока нет. Поставьте первую на карту.': 'No launch sites yet. Place the first one on the map.',
@@ -298,11 +305,52 @@
   const soundDelay = () => delayBox && toggle('Задержка звука', () => delayBox.checked, () => delayBox.click(), 'Далёкий взрыв сначала виден, а слышен позже, как в жизни.');
 
   const COLORS = { 'iron-dome': '#4fb3e8', 'davids-sling': '#a994f0', 'arrow-2': '#eaa23c', 'arrow-3': '#ee7486' };
+  const PK_RULE = '100% — штатная эффективность системы, а не гарантированное попадание. Снижение ползунка уменьшает базовый шанс по всем целям системы (минимум 0%).';
+  const PK_ROWS = {
+    'arrow-3': [['sh3', 'Шахаб-3'], [null, 'Другие цели']],
+    'arrow-2': [['sh3', 'Шахаб-3'], ['ghadr', 'Гадр'], [null, 'Другие цели']],
+    'davids-sling': [['cruise', 'КР'], ['drone', 'Дрон'], ['ghadr', 'Гадр'], ['sh3', 'Шахаб-3'], [null, 'Град']],
+    'iron-dome': [['grad', 'Град'], ['drone', 'Дрон'], ['cruise', 'КР'], [null, 'БЧ']]
+  };
   const chance = (all) => {
-    const box = el('div');
-    if (all) add(box, slider('Все комплексы', $('smPkAll'), $('smPkAllVal')));
-    [['arrow-3', 'Хец-3'], ['arrow-2', 'Хец-2'], ['davids-sling', 'Праща Давида'], ['iron-dome', 'Железный купол']].forEach(([id, ru]) =>
-      add(box, slider(ru, document.querySelector(`[data-pk-sys="${id}"]`), document.querySelector(`[data-pk-val="${id}"]`), { color: COLORS[id] })));
+    const box = el('div', 'u-pk-wrap');
+    if (all) add(box, slider('Все комплексы', $('smPkAll'), $('smPkAllVal'), { about: PK_RULE }));
+    [['arrow-3', 'Хец-3'], ['arrow-2', 'Хец-2'], ['davids-sling', 'Праща Давида'], ['iron-dome', 'Железный купол']].forEach(([id, ru]) => {
+      const src = document.querySelector(`[data-pk-sys="${id}"]`);
+      const row = slider(ru, src, document.querySelector(`[data-pk-val="${id}"]`), { color: COLORS[id], about: PK_RULE });
+      const infoBtn = el('button', 'u-pk-info-btn', 'i');
+      infoBtn.type = 'button';
+      text(infoBtn, 'Расчёт шанса перехвата', 'title');
+      text(infoBtn, 'Расчёт шанса перехвата', 'aria-label');
+      const tip = el('div', 'u-pk-tip');
+      tip.style.setProperty('--c', COLORS[id]);
+      const ruleEl = span(PK_RULE, 'u-pk-tip-rule', 'div');
+      const grid = el('div', 'u-pk-tip-grid');
+      add(tip, ruleEl, grid);
+      const updateTip = () => {
+        const pct = src ? Number(src.value) : 100;
+        const calc = window.calcInterceptChance;
+        grid.textContent = '';
+        (PK_ROWS[id] || []).forEach(([k, lbl], idx) => {
+          if (idx > 0) add(grid, el('span', 'u-pk-sep', '|'));
+          const item = el('span', k ? 'u-pk-item' : 'u-pk-item u-pk-na');
+          const v = k && calc ? `${calc(id, k, pct)}%` : t('не перехватывает');
+          add(item, el('span', 'u-pk-k', `${t(lbl)}: `), el('b', 'u-pk-v', v));
+          add(grid, item);
+        });
+      };
+      infoBtn.addEventListener('click', (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        const open = !tip.classList.contains('open');
+        box.querySelectorAll('.u-pk-tip.open').forEach((n) => n.classList.remove('open'));
+        box.querySelectorAll('.u-pk-info-btn.on').forEach((n) => n.classList.remove('on'));
+        if (open) { tip.classList.add('open'); infoBtn.classList.add('on'); updateTip(); }
+      });
+      row.appendChild(infoBtn);
+      syncs.push(updateTip);
+      add(box, row, tip);
+    });
     return box;
   };
 
@@ -350,9 +398,53 @@
   };
   const pair = (...b) => add(el('div', 'u-pair'), ...b);
 
+  const ZONE_LEGEND = [
+    ['#ef4444', 'Красный', ['Хец-3', 'Хец-2', 'Праща Давида', 'Железный купол']],
+    ['#f59e0b', 'Оранжевый', ['Хец-2', 'Праща Давида', 'Железный купол']],
+    ['#a78bfa', 'Фиолетовый', ['Праща Давида', 'Железный купол']],
+    ['#38bdf8', 'Синий', ['Железный купол']]
+  ];
+  const defenseZonesControl = () => {
+    const wrap = el('div', 'u-zone-wrap');
+    const row = el('div', 'u-zone-row');
+    const sw = toggle('Зоны обороны', () => !!engine.showDefenseZones, () => engine.setShowDefenseZones(!engine.showDefenseZones),
+      'Полупрозрачные зоны приоритета ПВО на карте (красная, оранжевая, фиолетовая, синяя).');
+    const infoBtn = el('button', 'u-pk-info-btn', 'i');
+    infoBtn.type = 'button';
+    text(infoBtn, 'Легенда зон обороны', 'title');
+    text(infoBtn, 'Легенда зон обороны', 'aria-label');
+    const tip = el('div', 'u-pk-tip');
+    const list = el('div', 'u-zone-legend');
+    const renderLegend = () => {
+      list.textContent = '';
+      ZONE_LEGEND.forEach(([col, nameRu, sysArr]) => {
+        const line = el('div', 'u-zone-line');
+        const dot = el('span', 'u-zone-dot');
+        dot.style.background = col;
+        const txt = el('span', '', `${t(nameRu)}: ${sysArr.map((s) => t(s)).join(' → ')}`);
+        add(line, dot, txt);
+        add(list, line);
+      });
+      add(list, el('div', 'u-zone-note', t('Железный купол не работает по БЧ (Шахаб-3 / Гадр).')));
+    };
+    infoBtn.addEventListener('click', (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      const open = !tip.classList.contains('open');
+      tip.classList.toggle('open', open);
+      infoBtn.classList.toggle('on', open);
+      if (open) renderLegend();
+    });
+    syncs.push(renderLegend);
+    add(tip, list);
+    add(row, sw, infoBtn);
+    add(wrap, row, tip);
+    return wrap;
+  };
+
   // --- Слои
   add(rail, section('layers', 'lay', 'Слои', 'Слои', [mapStyle(), caption('Природа'), layer('atmo'), layer('clouds2'), layer('clouds'), cloudCover(), layer('haze'), layer('terrain'),
-    caption('Обстановка'), layer('borders'), layer('domes'), layer('trails'), layer('labels'), caption('Отметки'), layer('dots'), layer('debris')], { width: 268 }));
+    caption('Обстановка'), layer('borders'), layer('domes'), defenseZonesControl(), layer('trails'), layer('labels'), caption('Отметки'), layer('dots'), layer('debris')], { width: 268 }));
 
   // --- ПВО: готовый список и карточка комплекса из прежней левой панели
   const defCount = el('span', 'u-dim');
@@ -810,7 +902,7 @@ const short = (s) => (s === 'БПЛА' ? t(s) : tr(s)).replace(/ \((?:космо
     set(start, t(started ? 'Начать заново' : 'Начать симуляцию'));
   });
   const colMap = add(el('div'), span('Карта и слои', 'u-h', 'b'), mapStyle(),
-    add(el('div', 'u-grid2'), ...['atmo', 'borders', 'clouds2', 'clouds', 'domes', 'haze', 'trails', 'terrain', 'dots', 'debris', 'labels'].map(layer)), cloudCover(), grain());
+    add(el('div', 'u-grid2'), ...['atmo', 'borders', 'clouds2', 'clouds', 'domes', 'haze', 'trails', 'terrain', 'dots', 'debris', 'labels'].map(layer)), defenseZonesControl(), cloudCover(), grain());
   const colSound = add(el('div'), span('Звук', 'u-h', 'b'), volumeRow(), soundDelay(), ...ambRows(), span('Шанс перехвата', 'u-h', 'b'), chance(true));
   add(menu, add(el('div', 'u-menu-head'), add(el('div'), span('Настройка симуляции', '', 'h2'), span('Изменения сразу видны на карте за окном', 'u-dim')), add(el('div', 'u-menu-tools'), langButton(), x)),
     add(el('div', 'u-menu-scroll'), cards, add(el('div', 'u-cols'), colMap, colSound)), hintCard(menu), add(el('div', 'u-menu-foot'), resume, start));

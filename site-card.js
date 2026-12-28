@@ -9,7 +9,8 @@
   if (!engine || !viewport) return;
 
   const HIDE_DIST = 0.2; // ед. сцены (≈800 м): дальше карточка не показывается
-  const PICK_DIST = 2; // ед. (≈8 км): по самой модели щёлкают только вблизи, по метке — с любой высоты
+  const PICK_DIST = 2; // ед. (≈8 км): ближе щелчок проверяется по самой модели, дальше она меньше пикселя
+  const FAR_PX = 24; // издалека достаточно щёлкнуть рядом с местом установки
   const PICK_PX = 45;
   const STAY_DIST = 0.08; // ед. (≈320 м): вблизи камера остаётся на месте, и между соседними установками переключаются щелчком
 
@@ -131,12 +132,13 @@
     let best = null;
     let bestPx = PICK_PX;
     const consider = (kind, id) => {
-      if (!anchor(kind, id, v) || engine.camera.position.distanceTo(v) > PICK_DIST) return;
+      if (!anchor(kind, id, v)) return;
+      const reach = engine.camera.position.distanceTo(v) > PICK_DIST ? FAR_PX : PICK_PX;
       v.y += 0.002;
       const c = screen(v);
       if (!c) return;
       const d = Math.hypot(mx - c.x, my - c.y);
-      if (d < bestPx) { bestPx = d; best = { kind, id }; }
+      if (d < bestPx && d < reach) { bestPx = d; best = { kind, id }; }
     };
     engine.getAllThreatLaunchers().forEach((x) => consider('pu', x.id));
     engine.systems.forEach((s) => consider('pvo', s.id));
@@ -475,6 +477,15 @@
     if (hit && sel && !card.hidden && hit.kind === sel.kind && hit.id === sel.id) return; // карточка уже открыта, камеру не дёргаем
     if (hit) open(hit);
     else if (sel) close();
+  });
+  // Над установкой или меткой курсор становится рукой: видно, что по ней можно щёлкнуть
+  let hoverAt = 0;
+  engine.canvas.addEventListener('pointermove', (e) => {
+    if (e.buttons || performance.now() - hoverAt < 80) return;
+    hoverAt = performance.now();
+    const off = engine.placementMode || engine.menuLocked || engine.trailerRunning || engine.powerRunning || (engine.power4 && engine.power4.active);
+    const r = engine.canvas.getBoundingClientRect();
+    engine.canvas.style.cursor = !off && pick(e.clientX - r.left, e.clientY - r.top) ? 'pointer' : '';
   });
   // Двойной щелчок по карте возвращает общий вид; по установке он не должен уносить камеру прочь
   window.addEventListener('dblclick', (e) => {

@@ -301,7 +301,7 @@
   const chance = (all) => {
     const box = el('div');
     if (all) add(box, slider('Все комплексы', $('smPkAll'), $('smPkAllVal')));
-    [['iron-dome', 'Железный купол'], ['davids-sling', 'Праща Давида'], ['arrow-2', 'Хец-2'], ['arrow-3', 'Хец-3']].forEach(([id, ru]) =>
+    [['arrow-3', 'Хец-3'], ['arrow-2', 'Хец-2'], ['davids-sling', 'Праща Давида'], ['iron-dome', 'Железный купол']].forEach(([id, ru]) =>
       add(box, slider(ru, document.querySelector(`[data-pk-sys="${id}"]`), document.querySelector(`[data-pk-val="${id}"]`), { color: COLORS[id] })));
     return box;
   };

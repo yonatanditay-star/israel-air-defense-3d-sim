@@ -233,6 +233,43 @@ float hazeLimit(float d, float camKm, float elev) {
     }
   };
   window.ARROW_SPEED_ANIM_CONFIG = ARROW_SPEED_ANIM_CONFIG;
+
+  // Динамическая базовая матрица вероятности перехвата (при ползунке эффективности 100%)
+  const INTERCEPT_BASE_MATRIX = {
+    'arrow-3': { sh3: 90 },
+    'arrow-2': { sh3: 85, ghadr: 85 },
+    'davids-sling': { cruise: 85, drone: 85, ghadr: 80, sh3: 70 },
+    'iron-dome': { grad: 90, drone: 85, cruise: 70 }
+  };
+  const INTERCEPT_THREAT_ALIASES = {
+    sh3: 'sh3',
+    ballistic: 'sh3',
+    ballisticSpace: 'sh3',
+    'shahab-3': 'sh3',
+    ghadr: 'ghadr',
+    ballisticMid: 'ghadr',
+    cruise: 'cruise',
+    drone: 'drone',
+    uav: 'drone',
+    grad: 'grad',
+    rocket: 'grad'
+  };
+  function normalizeInterceptThreatType(threatType) {
+    if (!threatType) return null;
+    return INTERCEPT_THREAT_ALIASES[threatType] || INTERCEPT_THREAT_ALIASES[String(threatType).toLowerCase()] || null;
+  }
+  function calcInterceptChance(systemId, threatType, sliderPct = 100) {
+    const row = INTERCEPT_BASE_MATRIX[systemId];
+    const key = normalizeInterceptThreatType(threatType);
+    if (!row || !key || !Object.prototype.hasOwnProperty.call(row, key)) return 0;
+    const base = row[key];
+    const pct = Number.isFinite(Number(sliderPct)) ? Number(sliderPct) : 100;
+    const delta = pct - 100;
+    return Math.max(0, Math.min(100, base + delta));
+  }
+  window.INTERCEPT_BASE_MATRIX = INTERCEPT_BASE_MATRIX;
+  window.calcInterceptChance = calcInterceptChance;
+
   const KV_FOLDED = 0.4; // размер боевого блока «Хец-3» под обтекателем, доля полного
   const LIMB_CONFIG = {
     thicknessKm: 36,         // высота, на которой синий слой слабеет в e раз
@@ -1447,10 +1484,10 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       this._camBlendT = 0;
       this._camBlendDur = 0;
       this.systemPk = {
-        'iron-dome': 90,
-        'davids-sling': 92,
-        'arrow-2': 95,
-        'arrow-3': 96
+        'iron-dome': 100,
+        'davids-sling': 100,
+        'arrow-2': 100,
+        'arrow-3': 100
       };
       this.showTrails = false; // По умолчанию шлейфы скрыты
       this.autoFlyToLauncher = false; // По умолчанию автоподлёт камеры к ПУ выключен
@@ -3435,6 +3472,15 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       ['iron-dome', 'davids-sling', 'arrow-2', 'arrow-3'].forEach((k) => {
         this.systemPk[k] = clamped;
       });
+    }
+
+    calcInterceptChance(systemId, threatType, sliderPct) {
+      const pct = sliderPct !== undefined
+        ? sliderPct
+        : this.systemPk && Number.isFinite(this.systemPk[systemId])
+          ? this.systemPk[systemId]
+          : 100;
+      return calcInterceptChance(systemId, threatType, pct);
     }
 
     setMenuIdleOrbit(val) {
@@ -15900,46 +15946,41 @@ ${LOG_V}${air}${traj}
     _getDefenseChainForThreat(modelType) {
       const cfg = this.scenarioConfig || {};
       const a3MinAlt = cfg.arrow3MinAltKm || 100;
+      let chain;
       if (modelType === 'ballistic') {
-        // Шахаб-3 (космос): Хец-3 -> Хец-2 (в пределах <= 100 км) -> Праща Давида (конечная стадия 1..70 км)
-        return [
+        // Шахаб-3 (sh3): Хец-3 -> Хец-2 -> Праща Давида (строго без Железного купола)
+        chain = [
           { id: 'arrow-3', minAltKm: a3MinAlt, maxAltKm: 400, maxRangeKm: 2400, terminalOnly: false },
           { id: 'arrow-2', minAltKm: 10, maxAltKm: 50, maxRangeKm: 150, terminalOnly: true },
           { id: 'davids-sling', minAltKm: 1, maxAltKm: 25, maxRangeKm: 75, terminalOnly: true }
         ];
-      }
-      if (modelType === 'ghadr') {
-        // В сценариях 2024 года «Хец-3» работает по «Гадр» первым эшелоном (выше a3MinAlt), при промахе/исчерпании — Handoff на «Хец-2» / «Пращу Давида»
-        if (cfg.arrow3FirstForGhadr) {
-          return [
-            { id: 'arrow-3', minAltKm: a3MinAlt, maxAltKm: 400, maxRangeKm: 2400, terminalOnly: false },
-            { id: 'arrow-2', minAltKm: 10, maxAltKm: 50, maxRangeKm: 150, terminalOnly: true },
-            { id: 'davids-sling', minAltKm: 1, maxAltKm: 25, maxRangeKm: 75, terminalOnly: true }
-          ];
-        }
-        // Гадр (атм.): Хец-2 -> Хец-3 (строго свыше 100 км высоты!) -> Праща Давида (1..70 км)
-        return [
+      } else if (modelType === 'ghadr') {
+        // Гадр: Хец-2 -> Праща Давида (строго без Хец-3 и Железного купола по матрице перехвата)
+        chain = [
           { id: 'arrow-2', minAltKm: 10, maxAltKm: 50, maxRangeKm: 150, terminalOnly: false },
-          { id: 'arrow-3', minAltKm: a3MinAlt, maxAltKm: 400, maxRangeKm: 2400, terminalOnly: false },
           { id: 'davids-sling', minAltKm: 1, maxAltKm: 25, maxRangeKm: 75, terminalOnly: true }
         ];
-      }
-      if (modelType === 'cruise') {
+      } else if (modelType === 'cruise') {
         // Крылатая «Сумар»: Праща Давида -> Железный купол
-        return [
+        chain = [
           { id: 'davids-sling', minAltKm: 0.2, maxAltKm: 25, maxRangeKm: 180, terminalOnly: false },
           { id: 'iron-dome', minAltKm: 0, maxAltKm: 10.5, maxRangeKm: 70, terminalOnly: false }
         ];
-      }
-      if (modelType === 'uav' && cfg.noUavForDavidsSling) {
+      } else if (modelType === 'uav' && cfg.noUavForDavidsSling) {
         // Запрет «Праще Давида» тратить ракеты на БПЛА — только «Железный купол»
-        return [{ id: 'iron-dome', minAltKm: 0, maxAltKm: 10.5, maxRangeKm: 70, terminalOnly: false }];
+        chain = [{ id: 'iron-dome', minAltKm: 0, maxAltKm: 10.5, maxRangeKm: 70, terminalOnly: false }];
+      } else if (modelType === 'uav') {
+        // БПЛА (drone): Железный купол -> Праща Давида
+        chain = [
+          { id: 'iron-dome', minAltKm: 0, maxAltKm: 10.5, maxRangeKm: 70, terminalOnly: false },
+          { id: 'davids-sling', minAltKm: 1, maxAltKm: 25, maxRangeKm: 75, terminalOnly: false }
+        ];
+      } else {
+        // РСЗО «Град» (grad): только Железный купол
+        chain = [{ id: 'iron-dome', minAltKm: 0, maxAltKm: 10.5, maxRangeKm: 70, terminalOnly: false }];
       }
-      // БПЛА (uav) и РСЗО (rocket): Железный купол -> Праща Давида (строго выше 1 км высоты до предела 70 км!)
-      return [
-        { id: 'iron-dome', minAltKm: 0, maxAltKm: 10.5, maxRangeKm: 70, terminalOnly: false },
-        { id: 'davids-sling', minAltKm: 1, maxAltKm: 25, maxRangeKm: 75, terminalOnly: false }
-      ];
+      // Жёсткая фильтрация по матрице перехвата: пары вне матрицы не могут назначаться
+      return chain.filter((rule) => calcInterceptChance(rule.id, modelType, 100) > 0);
     }
 
     // Единый расчёт характеристик перехватчика для BMC-прогноза и реального пуска
@@ -15972,6 +16013,7 @@ ${LOG_V}${air}${traj}
     // Реалистичная оценка перехвата для КОНКРЕТНОЙ батареи (радиус, высота, и запрет безнадёжной погони вдогон!)
     _evaluateBatteryForThreat(threat, sys, rule, allowPreDescent = false) {
       const sid = sys.typeId || sys.id;
+      if (!threat.isStage && calcInterceptChance(sid, threat.modelType, 100) <= 0) return null;
       const batPos = sys.launcherPos || new THREE.Vector3(sys.centerXZ.x, 0, sys.centerXZ.z);
       const { boostSec, icSpeedKmS } = this._getInterceptorProfile(sys, threat, false);
 
@@ -17204,10 +17246,11 @@ const flash0 = this.particles.length;
       const STAGE_PK = 99; // %
       ic.decided = true;
       const sysKey = ic.system.typeId || ic.system.id;
+      const sliderPct = this.systemPk && Number.isFinite(this.systemPk[sysKey]) ? this.systemPk[sysKey] : 100;
       // Падающая ступень медленная и не маневрирует: промах почти исключён, ползунки эффективности на неё не действуют
-      const pkPct = ic.threat.isStage ? STAGE_PK : this.systemPk && Number.isFinite(this.systemPk[sysKey]) ? this.systemPk[sysKey] : 95;
+      const pkPct = ic.threat.isStage ? STAGE_PK : calcInterceptChance(sysKey, ic.threat.modelType, sliderPct);
       // В Трейлере и «Power» всегда 100% чистое попадание с 1-го раза (никаких двойных перехватов в одном кадре!)
-      if (this.trailerRunning || (this.power4 && this.power4.active) || (this.powerRunning && ic.threat === this._power.th) || ic.threat.interceptAltKm || pkPct >= 100 || Math.random() * 100 < pkPct) return;
+      if (this.trailerRunning || (this.power4 && this.power4.active) || (this.powerRunning && ic.threat === this._power.th) || ic.threat.interceptAltKm || pkPct >= 100 || (pkPct > 0 && Math.random() * 100 < pkPct)) return;
       ic.miss = true;
       ic.pkPct = pkPct;
       ic.minSep = Infinity;
@@ -17635,12 +17678,18 @@ const flash0 = this.particles.length;
       const sys = threat.assignedSystem;
       if (!sys || !this.visibleLayers[sys.id]) return;
 
+      const sid = sys.typeId || sys.id;
+      if (!threat.isStage && sid !== 'iron-beam' && calcInterceptChance(sid, threat.modelType, 100) <= 0) {
+        threat.assignedSystem = null;
+        threat.assignedRule = null;
+        return;
+      }
+
       this.stats.interceptorsLaunched = (this.stats.interceptorsLaunched || 0) + 1;
       this._emitStats();
 
       let interceptPos = this._threatPosAt(threat, threat.interceptT);
 
-      const sid = sys.typeId || sys.id;
       if (sid === 'iron-beam') {
         const from = sys.launcherPos
           ? sys.launcherPos.clone()

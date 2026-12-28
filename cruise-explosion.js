@@ -559,7 +559,7 @@
       land.needsUpdate = true;
       const az0 = Math.atan2(dirZ, dirX) + (R() + R() - 1) * 2.4; // чаще вперёд по полёту, но может завалиться в любую сторону
       const fx = Math.cos(az0), fz = Math.sin(az0);
-      s.u.uFling.value = 0.25 + 0.75 * R();
+      s.u.uFling.value = 0;
       s.u.uDir.value.set(fx, fz);
       const A = s.attr;
       let i = 0;
@@ -592,12 +592,12 @@
         const t = this.clock - s.born, u = s.u;
         if (t >= CFG.lifeSec) { s.on = false; s.ground.visible = s.smoke.visible = s.bits.visible = false; this.alive--; continue; }
         u.uAge.value = t;
-        u.uWind.value.set(windMs, 0, windMs * 0.25);
+        u.uWind.value.set(0, 0, 0);
         // охват: те же законы роста, что в SHAPE, с запасом на рваный край
         const top = 27 * (1 - Math.exp(-t / 0.1)) + 23 * (Math.sqrt(t + 0.35) - 0.5916);
         const cap = 13 * (1 - Math.exp(-t / 0.06)) + 1.5 + 3.7 * (Math.sqrt(t + 0.5) - 0.7071);
         const fwd = u.uFling.value * (27 * (1 - Math.exp(-t / 0.55)) + 5 * (1 - Math.exp(-t / 5)));
-        const reach = t * 0.30 * windMs * 1.03, dust = 50 * (1 - Math.exp(-t / 0.55)) + 0.4 * t + 8;
+        const reach = 0, dust = 50 * (1 - Math.exp(-t / 0.55)) + 0.4 * t + 8;
         const H = Math.max(top, 34) + 12, W = Math.max(dust, cap * 1.6 + 10 + fwd * 0.5, 26);
         u.uBound.value.set(H * 0.45, Math.hypot(H * 0.55, W + reach * 0.5), 0);
         u.uDrift.value.set(reach * 0.5 + u.uDir.value.x * fwd * 0.5, 0, reach * 0.125 + u.uDir.value.y * fwd * 0.5);

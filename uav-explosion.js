@@ -575,11 +575,11 @@
         const t = this.clock - s.born, u = s.u;
         if (t >= CFG.lifeSec) { s.on = false; s.ground.visible = s.smoke.visible = s.bits.visible = false; this.alive--; continue; }
         u.uAge.value = t;
-        u.uWind.value.set(windMs, 0, windMs * 0.25);
+        u.uWind.value.set(0, 0, 0);
         // охват: те же законы роста, что в SHAPE, с запасом на рваный край
         const top = 15.5 * (1 - Math.exp(-t / 0.07)) + 12.2 * (Math.sqrt(t + 0.35) - 0.5916);
         const cap = 8.6 * (1 - Math.exp(-t / 0.055)) + 1 + 2.75 * (Math.sqrt(t + 0.5) - 0.7071);
-        const reach = t * 0.30 * windMs * 1.03, dust = 29 * (1 - Math.exp(-t / 0.38)) + 0.35 * t + 5;
+        const reach = 0, dust = 29 * (1 - Math.exp(-t / 0.38)) + 0.35 * t + 5;
         const H = top + 8, W = Math.max(dust, cap * 1.7 + 6);
         u.uBound.value.set(H * 0.45, Math.hypot(H * 0.55, W + reach * 0.5), 0);
         u.uDrift.value.set(reach * 0.5, 0, reach * 0.125);

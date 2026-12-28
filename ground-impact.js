@@ -20,14 +20,14 @@
     // фаза 2: горячие клубы всплывают со скоростью riseMs и остывают за coolSec, холодная пыль у земли почти стоит и оседает
     denseSec: 6, coreAlpha: 0.95, shellAlpha: 0.85, // плотность дыма: ядро и пыльная оболочка
     riseMs: [5.2, 7], coolSec: 7.5, riseFromSec: 0.5,
-    windGround: 0.15, windTop: 0.6, windFromM: 12, // доля ветра и добавка на 60 м; у самой земли ветра нет, полная сила с windFromM
+    windGround: 0, windTop: 0, windFromM: 12, // без бокового сноса ветром — столб поднимается прямо вверх
     ringDiameterM: [46, 55], ringSec: 0.9, skirtSec: [6, 11], // пылевая юбка: стелется по земле и оседает
     soundMs: 343, hearM: 35000, maxVoices: 16,
     drive: [1, 1.15, 1.05], // подобрано замером: на слух вровень с перехватом (порядок files)
     sparks: 25, sparkMin: 15, // искры от удара о бетон и корпус
     scars: 64, scarDiameterM: [6, 8], // следы гари на земле (кольцевой буфер)
     innerSec: 0.32, // подсветка дыма изнутри
-    tiltDeg: [5, 15], // наклон выброса по направлению падения
+    tiltDeg: [0, 0], // прямой вертикальный выброс без завала вбок
     shakeM: 1200, shakeSec: [0.2, 0.35], shakeRad: 0, // тряска камеры выключена (выглядела игровой); 0.012 — вернуть
     bakeCount: 4, bakeSec: 2.6, // вариации запечённого звука удара
     // взрывы собраны из записей: меньше баса, резкий удар, короткий раскат; авторы — в «Справке» и ASSETS.md.
@@ -829,7 +829,7 @@
       }
       this.u.uClock.value = this.clock;
       this.u.uSunView.value.copy(this.u.uSunDir.value).transformDirection(camera.matrixWorldInverse);
-      this.u.uWind.value.set(windMs, 0, windMs * 0.25);
+      this.u.uWind.value.set(0, 0, 0);
       // вспышка издалека меньше и гаснет, чтобы не светилась пятном из космоса
       const last = this.slots[this.last];
       const km = camera.position.distanceTo(last.at) / (M * 1000);

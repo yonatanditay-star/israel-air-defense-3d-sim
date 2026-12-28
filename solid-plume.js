@@ -19,10 +19,10 @@
     // flameSec — видимое пламя двигателя с дымным следом после пуска, с (только картинка: разгон в расчёте не меняется)
     tamir: { r0: 0.8, r1: 13, growSec: 15, fadeSec: 16, fadeTo: 0.3, puffGapR: 1, seg: 20, gap: 8, puffMaxM: 45, life: [60, 64], alpha: 0.99, rag: 0.6, small: 1, tail: 1.9, burn: 0, flameSec: [20, 30], foot: 0.3 },
     stunner: { r0: 1, r0Hi: 3, r1: 24, lump: 1, seg: 55, segLow: 12, puffGapR: 4, puffTaper: 1, gap: 15, puffMaxM: 450, long: 1, life: [75, 95], alpha: 0.85, rag: 0.85, small: 0, tail: 2, burn: 0 },
-    // «Хец»: ширина следа у сопла ~3 м, ~12 м через 2 с, ~30 м потом. lump — клубящийся неровный край;
+    // «Хец»: след соразмерен ПУ: у сопла ~1,5 м, потом до ~10 м. lump — клубящийся неровный край;
     // segLow — короткие отрезки у земли, чтобы край не был ломаной; flame — [длина, ширина] пламени у земли
-    arrow2: { r0: 1.4, r1: 15, lump: 1, seg: 80, segLow: 12, puffGapR: 5, puffTaper: 1, flame: [1.1, 1.5], gap: 24, puffMaxM: 650, life: [48, 60], alpha: 0.88, rag: 0.9, small: 0, tail: 2.3, burn: 0 },
-    arrow3: { r0: 1.4, r1: 15, lump: 1, seg: 80, segLow: 12, puffGapR: 5, puffTaper: 1, flame: [1.1, 1.5], gap: 26, puffMaxM: 650, life: [48, 60], alpha: 0.9, rag: 0.9, small: 0, tail: 2.2, burn: -1 },
+    arrow2: { r0: 0.75, r1: 4.8, lump: 1, seg: 80, segLow: 8, puffGapR: 1.8, puffTaper: 1, flame: [1.1, 1.5], gap: 24, puffMaxM: 650, life: [48, 60], alpha: 0.88, rag: 0.9, small: 0, tail: 2.3, burn: 0 },
+    arrow3: { r0: 0.75, r1: 4.8, lump: 1, seg: 80, segLow: 8, puffGapR: 1.8, puffTaper: 1, flame: [1.1, 1.5], gap: 26, puffMaxM: 650, life: [48, 60], alpha: 0.9, rag: 0.9, small: 0, tail: 2.2, burn: -1 },
     // Жидкостные: у земли густо, с высотой след быстро редеет и расходится, живёт меньше твердотопливного
     ghadr: { r0: 3.6, r1: 26, seg: 60, gap: 13, puffMaxM: 260, life: [13, 18], alpha: 0.84, rag: 0.95, small: 0, tail: 2.4, burn: -1, liquid: 1 },
     ballistic: { r0: 4.4, r1: 32, seg: 65, gap: 15, puffMaxM: 300, life: [14, 20], alpha: 0.86, rag: 0.95, small: 0, tail: 2.1, burn: -1, liquid: 1 }

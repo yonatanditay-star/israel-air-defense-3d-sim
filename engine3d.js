@@ -2487,8 +2487,8 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       const pDarkSand = makeSandTex('#8d7f5e', 44121);
       const mk = (o) => new THREE.MeshStandardMaterial(Object.assign({ transparent: true, opacity: 1 }, o));
       this._ironDomeV6Assets = {
-        sandM: mk({ map: pSand.map, bumpMap: pSand.bumpMap, bumpScale: 0.012, roughness: 0.80, metalness: 0.16 }),
-        darkSandM: mk({ map: pDarkSand.map, bumpMap: pDarkSand.bumpMap, bumpScale: 0.014, roughness: 0.84, metalness: 0.22 }),
+        sandM: mk({ map: pSand.map, bumpMap: pSand.bumpMap, bumpScale: 0.012 * 0.00026, roughness: 0.80, metalness: 0.16 }),
+        darkSandM: mk({ map: pDarkSand.map, bumpMap: pDarkSand.bumpMap, bumpScale: 0.014 * 0.00026, roughness: 0.84, metalness: 0.22 }),
         canSideM: mk({ map: makeCanisterSideTex(), roughness: 0.76, metalness: 0.15 }),
         cabLouverM: mk({ map: makeCabinetLouverTex(), roughness: 0.78, metalness: 0.18 }),
         capM: mk({ map: makeScorchedCapTex(), roughness: 0.88, metalness: 0.12 }),
@@ -2623,8 +2623,8 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       const pDarkTan = makeDesertTanTex('#988462', 33217);
       const mk = (o) => new THREE.MeshStandardMaterial(Object.assign({ transparent: true, opacity: 1 }, o));
       this._davidsSlingV6Assets = {
-        tanM: mk({ map: pTan.map, bumpMap: pTan.bumpMap, bumpScale: 0.011, roughness: 0.80, metalness: 0.14 }),
-        darkTanM: mk({ map: pDarkTan.map, bumpMap: pDarkTan.bumpMap, bumpScale: 0.013, roughness: 0.84, metalness: 0.18 }),
+        tanM: mk({ map: pTan.map, bumpMap: pTan.bumpMap, bumpScale: 0.011 * 0.00028, roughness: 0.80, metalness: 0.14 }),
+        darkTanM: mk({ map: pDarkTan.map, bumpMap: pDarkTan.bumpMap, bumpScale: 0.013 * 0.00028, roughness: 0.84, metalness: 0.18 }),
         canM: mk({ map: makeStunnerCanisterTex(true), roughness: 0.74, metalness: 0.15 }),
         canPlainBlueM: mk({ map: makeStunnerCanisterTex(false), roughness: 0.74, metalness: 0.15 }),
         genSideM: mk({ map: makeGenShelterTex(), roughness: 0.78, metalness: 0.16 }),

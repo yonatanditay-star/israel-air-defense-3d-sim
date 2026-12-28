@@ -16427,7 +16427,8 @@ ${LOG_V}${air}${traj}
       const zone = tgt ? this.resolveDefenseZoneAt(tgt.x, tgt.z) : null;
       threat.defenseZoneId = zone ? zone.id : null;
       threat.defenseZonePreset = zone ? zone.preset : null;
-      if (!zone || !DEFENSE_ZONE_PRESETS[zone.preset]) return baseChain;
+      // Если точка падения вне всех зон обороны — перехват не выполняется (открытая местность / вне прикрытия)
+      if (!zone || !DEFENSE_ZONE_PRESETS[zone.preset]) return [];
 
       const cfg = this.scenarioConfig || {};
       const a3MinAlt = cfg.arrow3MinAltKm || 100;
@@ -16485,6 +16486,20 @@ ${LOG_V}${air}${traj}
       }
 
       const chain = this._getZoneDefenseChain(threat);
+      if (!chain.length) {
+        if (!threat.openAreaLogged && threat.t >= 0.08) {
+          threat.openAreaLogged = true;
+          if (this.scenarioRuntime) this.scenarioRuntime.savedOpenArea += 1;
+          this._log(
+            `ФИЛЬТР BMC · ПРОПУСК [${threat.label}]`,
+            threat.defenseZoneId
+              ? `Зона ${threat.defenseZonePreset}: нет совместимых эшелонов для этой цели`
+              : 'Точка падения вне зон обороны (открытая местность) — перехват не выполняется',
+            '#64748b'
+          );
+        }
+        return null;
+      }
       const pos = curPos || threat.currentPos || (threat.t > 0 ? this._threatPosAt(threat, Math.min(1, threat.t)) : null);
       const altNowKm = pos ? pos.y / window.KM_TO_UNITS : (threat.peakY || 0) / window.KM_TO_UNITS;
       const isDescending = threat.t > 0.52;
@@ -16907,12 +16922,15 @@ const flash0 = this.particles.length;
       this._emitStats();
       this._emitThreats();
 
+      const noZone = !threat.defenseZoneId;
       this._log(
         `Цель: ${preset.label} (${preset.speedLabel})`,
         assignedSystem
           ? `Дистанция ${Math.round(distKm)} км → ${assignedSystem.name}`
-          : 'НЕТ АКТИВНОГО ЭШЕЛОНА!',
-        assignedSystem ? assignedSystem.color : '#ef4444'
+          : noZone
+            ? 'Вне зон обороны — перехват не выполняется'
+            : 'НЕТ АКТИВНОГО ЭШЕЛОНА!',
+        assignedSystem ? assignedSystem.color : noZone ? '#64748b' : '#ef4444'
       );
     }
 

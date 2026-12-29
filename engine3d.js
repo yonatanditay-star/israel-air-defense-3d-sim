@@ -14722,6 +14722,10 @@ ${LOG_V}${air}${traj}
         // Ускоритель отделяется через несколько секунд после пуска, дальше летит красная верхняя ступень
         const stage1Group = new THREE.Group();
         const stage2Group = new THREE.Group();
+        // Корпус верхней ступени в натуральную длину: 3,38 м (вся ракета с ускорителем ~4,9 м); хвост на месте, растёт к носу
+        const s2Body = new THREE.Group();
+        s2Body.scale.z = 1.097;
+        s2Body.position.z = 0.0485;
         // Белый 1-й ускоритель с тёмной полосой и тёмными стреловидными стабилизаторами
         const booster = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.17, 1.35, 16), whiteM);
         booster.rotation.x = Math.PI / 2;
@@ -14743,13 +14747,13 @@ ${LOG_V}${air}${traj}
         const upper = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.115, 2.35, 16), redM);
         upper.rotation.x = Math.PI / 2;
         upper.position.z = 0.82;
-        stage2Group.add(upper);
+        s2Body.add(upper);
 
         // Чёрное кольцо ближе к носу + острый красный нос
         const noseBand = new THREE.Mesh(new THREE.CylinderGeometry(0.114, 0.114, 0.16, 16), blackM);
         noseBand.rotation.x = Math.PI / 2;
         noseBand.position.z = 1.65;
-        stage2Group.add(noseBand);
+        s2Body.add(noseBand);
 
         // Фирменный двухрежимный дельфиний ЭО/РЛС-нос «Станнера»
         const nose = new THREE.Mesh(new THREE.ConeGeometry(0.11, 0.72, 18), redM);
@@ -14761,14 +14765,14 @@ ${LOG_V}${air}${traj}
         );
         eoWindow.scale.set(0.85, 0.75, 1.5);
         eoWindow.position.set(0, 0.048, 2.38);
-        stage2Group.add(nose, eoWindow);
+        s2Body.add(nose, eoWindow);
 
         // Хвостовые тёмные рули и маленькие передние рули
         addCruciformFins(0.46, 0.16, 0.38, 0.22, 0.028, -1.5, 0.16, blackM, stage1Group);
-        addCruciformFins(0.22, 0.08, 0.16, 0.1, 0.02, 1.88, 0.11, blackM, stage2Group);
+        addCruciformFins(0.22, 0.08, 0.16, 0.1, 0.02, 1.88, 0.11, blackM, s2Body);
 
         // Сопло верхней ступени спрятано в переходном кольце, её хвостовые рули раскрываются после отделения
-        addNozzle(0.06, 0.1, 0.14, -0.43, blackM, stage2Group);
+        addNozzle(0.06, 0.1, 0.14, -0.43, blackM, s2Body);
         const stage2Fins = new THREE.Group();
         addCruciformFins(0.3, 0.12, 0.2, 0.16, 0.022, 0.02, 0.112, blackM, stage2Fins);
         stage2Fins.visible = false;
@@ -14797,7 +14801,7 @@ ${LOG_V}${air}${traj}
         stage2Plume.add(s2Outer);
         stage2Plume.visible = false;
         stage1Group.add(stage1Plume);
-        stage2Group.add(stage2Fins, stage2Plume);
+        stage2Group.add(s2Body, stage2Fins, stage2Plume);
         group.add(stage1Group, stage2Group);
         group.userData.stunnerStages = { stage1Group, stage1Plume, stage2Group, stage2Plume, stage2Fins };
       } else if (modelType === 'arrow2') {
@@ -16836,7 +16840,7 @@ const flash0 = this.particles.length;
       const threatBoostMap = {
         uav: 4.0,
         rocket: 5.0,
-        cruise: 12.0,
+        cruise: 5.5, // столько работает стартовый ускоритель (flyer-models.js): к его отделению набрана маршевая скорость
         ghadr: 55.0,
         ballistic: 55.0
       };

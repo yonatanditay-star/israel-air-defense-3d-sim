@@ -10563,12 +10563,12 @@ ${LOG_V}${air}${traj}
 
       const groundY = this.getTerrainY(originXZ.x, originXZ.z);
       const basePos = new THREE.Vector3(originXZ.x, groundY + 0.002, originXZ.z);
-      const scale = 0.00036;
+      const scale = 0.00025;
       const mlrsGroup = new THREE.Group();
       mlrsGroup.position.set(originXZ.x, groundY + 0.002, originXZ.z);
 
       // Небольшая тёмная грунтовая/тактическая площадка под машиной
-      const padGeo = new THREE.CircleGeometry(0.0028, 32);
+      const padGeo = new THREE.CircleGeometry(0.0020, 32);
       padGeo.rotateX(-Math.PI / 2);
       const padMat = new THREE.MeshBasicMaterial({
         color: 0x0f172a,
@@ -15543,8 +15543,8 @@ ${LOG_V}${air}${traj}
         const steelFinM = new THREE.MeshStandardMaterial({ color: 0xcbd5e1, emissive: 0x2c343e, metalness: 0.74, roughness: 0.28, transparent: true, opacity: 1 });
         const copperNozM = new THREE.MeshStandardMaterial({ color: 0x8c5a3c, metalness: 0.65, roughness: 0.35, transparent: true, opacity: 1 });
 
-        const len = 3.2;
-        const rad = 0.13;
+        const len = 3.04;
+        const rad = 0.085;
 
         // Основной оливковый корпус снаряда
         const body = new THREE.Mesh(new THREE.CylinderGeometry(rad, rad, len, 16), oliveRocketM);
@@ -15577,7 +15577,7 @@ ${LOG_V}${air}${traj}
         tailCollar.position.z = -len * 0.5 + 0.22;
         group.add(tailCollar);
 
-        addCruciformFins(0.48, 0.42, 0.24, 0.04, 0.025, -len * 0.5 + 0.44, rad * 1.04, steelFinM);
+        addCruciformFins(0.42, 0.36, 0.102, 0.04, 0.018, -len * 0.5 + 0.42, rad * 1.04, steelFinM);
 
         // Медно-тёмное сопло двигателя
         addNozzle(rad * 0.85, rad * 1.05, 0.16, -len * 0.5 - 0.08, copperNozM);
@@ -15585,13 +15585,13 @@ ${LOG_V}${air}${traj}
         // Яркий реактивный факел двигателя снаряда (гаснет через 5 секунд после пуска — снаряд летит по инерции!)
         const rocketPlume = new THREE.Group();
         const outerP = new THREE.Mesh(
-          new THREE.ConeGeometry(rad * 1.55, 2.8, 12),
+          new THREE.ConeGeometry(0.20, 2.8, 12),
           new THREE.MeshBasicMaterial({ color: 0xff8c1a, transparent: true, opacity: 0.78, depthWrite: false })
         );
         outerP.rotation.x = -Math.PI / 2;
         outerP.position.z = -len * 0.5 - 1.52;
         const innerP = new THREE.Mesh(
-          new THREE.ConeGeometry(rad * 0.72, 1.55, 10),
+          new THREE.ConeGeometry(0.094, 1.55, 10),
           new THREE.MeshBasicMaterial({ color: 0xfffbeb, transparent: true, opacity: 0.96, depthWrite: false })
         );
         innerP.rotation.x = -Math.PI / 2;
@@ -18135,9 +18135,9 @@ const flash0 = this.particles.length;
       }
 
       // Честный масштаб перехватчиков под реальные размеры в метрах (1 ед = 4000 м):
-      // Тамир ~3.04 м (0.00018), Станнер ~4.61 м (0.00024), Хец-2 ~7.15 м (0.00030), Хец-3 ~6.50 м (0.00034)
+      // Тамир ~3.06 м (0.00018), Станнер ~4.61 м (0.00024), Хец-2 ~6.96 м (0.00038), Хец-3 ~6.78 м (0.00034)
       const fixedScale =
-        sid === 'arrow-3' ? 0.00034 : sid === 'arrow-2' ? 0.00030 : sid === 'davids-sling' ? 0.00024 : 0.00018;
+        sid === 'arrow-3' ? 0.00034 : sid === 'arrow-2' ? 0.00038 : sid === 'davids-sling' ? 0.00024 : 0.00018;
 
       this.interceptors.push({
         id: 'ic_' + Math.random().toString(36).slice(2, 8),
@@ -19405,7 +19405,7 @@ const flash0 = this.particles.length;
             : icSid === 'davids-sling'
               ? 0.00024
               : icSid === 'arrow-2'
-                ? 0.00030
+                ? 0.00038
                 : icSid === 'arrow-3'
                   ? 0.00034
                   : ic.fixedScale || 0.00024;

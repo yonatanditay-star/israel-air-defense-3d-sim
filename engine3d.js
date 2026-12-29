@@ -14201,7 +14201,7 @@ ${LOG_V}${air}${traj}
       const from3 = D - Math.max(1.5, Math.min(C.terminalSec, D * 0.14));
       // Торможение: воздух на средней высоте полёта (вес на площадь C.beta) и подъём против тяжести. На большую
       // дальность такие ракеты летят дугой через разреженный воздух, поэтому средняя высота растёт с дальностью
-      const rho = 1.225 * Math.exp(-Math.max(altKm * 0.6, Math.min(20, distKm * 0.1)) / 7.6);
+      const rho = 1.225 * Math.exp(-Math.max(altKm * 0.6, Math.min(26, distKm * 0.1)) / 7.6);
       const K = Math.max(1e-6, (rho / (2 * C.beta)) * vMax * 1000 + (9.8 * Math.max(0, climb)) / (vMax * 1000));
       return this._stunnerSegs(D, end1, from3, K, null);
     }
@@ -14279,8 +14279,9 @@ ${LOG_V}${air}${traj}
       let found = false;
       let hitLoDt = 0;
       let hitHiDt = maxDt;
+      const maxHitT = 0.9992;
       let hitLoT = simT;
-      let hitHiT = Math.min(0.995, simT);
+      let hitHiT = Math.min(maxHitT, simT);
       let curPos = isBallistic ? this._threatPosAt(threat, hitHiT) : null; // дальше это точка прошлого шага, второй раз не считается
 
       for (let s = 1; s <= samples; s++) {
@@ -14289,7 +14290,7 @@ ${LOG_V}${air}${traj}
           ? threat.sepAccel
           : this._accelFactor(midEl, threat.boostSec);
         const mod = isBallistic ? this._ballisticSpeedMod(threat, simT, curPos.y / window.KM_TO_UNITS) : 1.0;
-        const nextT = Math.min(0.995, simT + (dtStep / threat.durationSec) * accel * mod);
+        const nextT = Math.min(maxHitT, simT + (dtStep / threat.durationSec) * accel * mod);
         const curDt = s * dtStep;
         const pTh = this._threatPosAt(threat, nextT);
         const icDistPossible = covered(curDt, pTh) * icMaxUnits;
@@ -14308,9 +14309,9 @@ ${LOG_V}${air}${traj}
         curPos = pTh;
         simT = nextT;
         simEl += dtStep;
-        if (simT >= 0.995) {
+        if (simT >= maxHitT) {
           hitHiDt = curDt;
-          hitHiT = 0.995;
+          hitHiT = maxHitT;
           break;
         }
       }
@@ -16197,14 +16198,14 @@ ${LOG_V}${air}${traj}
         // Шахаб-3 (sh3): Хец-3 -> Хец-2 -> Праща Давида (строго без Железного купола)
         chain = [
           { id: 'arrow-3', minAltKm: a3MinAlt, maxAltKm: 400, maxRangeKm: 2400, terminalOnly: false },
-          { id: 'arrow-2', minAltKm: 10, maxAltKm: 50, maxRangeKm: 150, terminalOnly: true },
-          { id: 'davids-sling', minAltKm: 1, maxAltKm: 25, maxRangeKm: 75, terminalOnly: true }
+          { id: 'arrow-2', minAltKm: 10, maxAltKm: 85, maxRangeKm: 380, terminalOnly: true },
+          { id: 'davids-sling', minAltKm: 1.5, maxAltKm: 42, maxRangeKm: 380, terminalOnly: true }
         ];
       } else if (modelType === 'ghadr') {
         // Гадр: Хец-2 -> Праща Давида (строго без Хец-3 и Железного купола по матрице перехвата)
         chain = [
-          { id: 'arrow-2', minAltKm: 10, maxAltKm: 50, maxRangeKm: 150, terminalOnly: false },
-          { id: 'davids-sling', minAltKm: 1, maxAltKm: 25, maxRangeKm: 75, terminalOnly: true }
+          { id: 'arrow-2', minAltKm: 10, maxAltKm: 85, maxRangeKm: 380, terminalOnly: false },
+          { id: 'davids-sling', minAltKm: 1.5, maxAltKm: 42, maxRangeKm: 380, terminalOnly: true }
         ];
       } else if (modelType === 'cruise') {
         // Крылатая «Сумар»: Праща Давида -> Железный купол
@@ -16308,6 +16309,7 @@ ${LOG_V}${air}${traj}
       // Динамическая зона поражения (DLZ — Dynamic Launch Zone):
       // На встречном курсе (chaseDot <= 0) комплекс использует полную паспортную дальность;
       // при стрельбе под догонным углом (chaseDot > 0) эффективная дальность реально сокращается из-за потери энергии!
+      const isBallistic = threat.modelType === 'ballistic' || threat.modelType === 'ghadr';
       let effectiveMaxRangeKm = rule.maxRangeKm;
       if (sid === 'iron-dome') {
         if (chaseDot > 0.78 && impactFromBatKm > 20) {
@@ -16316,19 +16318,25 @@ ${LOG_V}${air}${traj}
         if (chaseDot > 0) {
           effectiveMaxRangeKm = rule.maxRangeKm * Math.max(0.18, 1 - 0.78 * chaseDot);
         }
-      } else if (chaseDot > 0.45) {
+      } else if (!isBallistic && chaseDot > 0.45) {
         effectiveMaxRangeKm = rule.maxRangeKm * Math.max(0.35, 1 - 0.55 * (chaseDot - 0.45));
         if (chaseDot > 0.75 && impactFromBatKm > 45 && icSpeedKmS <= (threat.maxSpeedKmS || 1) * 1.45) {
           return null;
         }
       }
 
+      const hitGroundKm = this.getTerrainY(hitPt.x, hitPt.z) / window.KM_TO_UNITS;
+      const hitAglKm = hitAltKm - hitGroundKm;
+      const needTermSep = isBallistic && ((threat.peakY || 0) / window.KM_TO_UNITS) >= 25;
+      const termReady = !rule.terminalOnly || (solved.hitT >= 0.55 && (threat.t >= 0.5 || !needTermSep || threat.stageSeparated));
+      const maxValidHitT = isBallistic ? 0.9988 : 0.992;
       const inEnvelopeNow =
-        solved.hitT < 0.992 &&
+        solved.hitT < maxValidHitT &&
         hitDistKm <= effectiveMaxRangeKm &&
         hitAltKm >= rule.minAltKm &&
+        (!isBallistic || hitAglKm >= Math.min(1.4, rule.minAltKm)) &&
         hitAltKm <= rule.maxAltKm &&
-        (!rule.terminalOnly || (threat.t >= 0.5 && solved.hitT >= 0.55));
+        termReady;
 
       // Реальная баллистическая доктрина выбора момента пуска (post-apogee / terminal window):
       // - «Железный купол» по РСЗО не стреляет в апогей над территорией врага: ждёт прохождения апогея
@@ -16374,12 +16382,13 @@ ${LOG_V}${air}${traj}
         // Батарея держит цель на радаре (сопровождение / подготовка) до входа в оптимальное окно перехвата!
         const canHoldTrack =
           inEnvelopeNow ||
-          (allowPreDescent && impactFromBatKm <= rule.maxRangeKm * 1.15);
+          (allowPreDescent && solved.hitT < maxValidHitT && impactFromBatKm <= rule.maxRangeKm * 1.15);
         if (canHoldTrack) {
           const curPos = threat.currentPos || this._threatPosAt(threat, Math.min(1, threat.t));
           const altNowKm = curPos.y / window.KM_TO_UNITS;
           if (threat.t > 0.52 && altNowKm < rule.minAltKm) return null;
-          if (threat.t > 0.52 && solved.hitT < 0.992 && hitAltKm < rule.minAltKm) return null;
+          if (threat.t > 0.52 && hitAltKm < rule.minAltKm) return null;
+          if (isBallistic && threat.t > 0.52 && hitDistKm > effectiveMaxRangeKm) return null;
           const holdScore =
             sid === 'iron-dome'
               ? impactFromBatKm * 1.35 + hitDistKm * 0.45 + Math.max(0, chaseDot) * 28
@@ -16432,16 +16441,16 @@ ${LOG_V}${air}${traj}
 
       const cfg = this.scenarioConfig || {};
       const a3MinAlt = cfg.arrow3MinAltKm || 100;
+      const isBallistic = threat.modelType === 'ballistic' || threat.modelType === 'ghadr';
       const byId = {};
       for (const r of baseChain) byId[r.id] = r;
       const fallbackRules = {
         'arrow-3': { id: 'arrow-3', minAltKm: a3MinAlt, maxAltKm: 400, maxRangeKm: 2400, terminalOnly: false },
-        'arrow-2': { id: 'arrow-2', minAltKm: 10, maxAltKm: 50, maxRangeKm: 150, terminalOnly: false },
-        'davids-sling': { id: 'davids-sling', minAltKm: threat.modelType === 'cruise' ? 0.2 : 1, maxAltKm: 25, maxRangeKm: threat.modelType === 'cruise' ? 180 : 75, terminalOnly: threat.modelType === 'ballistic' || threat.modelType === 'ghadr' },
+        'arrow-2': { id: 'arrow-2', minAltKm: 10, maxAltKm: isBallistic ? 85 : 50, maxRangeKm: isBallistic ? 380 : 150, terminalOnly: false },
+        'davids-sling': { id: 'davids-sling', minAltKm: threat.modelType === 'cruise' ? 0.2 : isBallistic ? 1.5 : 1, maxAltKm: isBallistic ? 42 : 25, maxRangeKm: isBallistic ? 380 : threat.modelType === 'cruise' ? 180 : 75, terminalOnly: isBallistic },
         'iron-dome': { id: 'iron-dome', minAltKm: 0, maxAltKm: 10.5, maxRangeKm: 70, terminalOnly: false }
       };
 
-      const isBallistic = threat.modelType === 'ballistic' || threat.modelType === 'ghadr';
       const cascade = [];
       for (const sysId of DEFENSE_ZONE_PRESETS[zone.preset]) {
         // Для баллистических угроз (sh3, ghadr) iron-dome всегда строго исключён
@@ -16449,7 +16458,7 @@ ${LOG_V}${air}${traj}
         if (threat.modelType === 'uav' && cfg.noUavForDavidsSling && sysId === 'davids-sling') continue;
         if (calcInterceptChance(sysId, threat.modelType, 100) <= 0) continue;
         const rule = byId[sysId] || fallbackRules[sysId];
-        if (rule) cascade.push(rule);
+        if (rule) cascade.push(isBallistic && rule.maxRangeKm < 380 ? Object.assign({}, rule, { maxRangeKm: 380 }) : rule);
       }
       return cascade;
     }
@@ -16518,10 +16527,16 @@ ${LOG_V}${air}${traj}
         }
       }
 
+      const isBallistic = threat.modelType === 'ballistic' || threat.modelType === 'ghadr';
       let pendingHold = null;
       for (const rule of chain) {
         // Если верхний эшелон уже промахнулся по этой цели — сразу передаём следующему в каскаде
-        if (threat.failedSystems && threat.failedSystems.has(rule.id)) continue;
+        if (threat.failedSystems && threat.failedSystems.has(rule.id)) {
+          // В оранжевой и фиолетовой зонах (chain.length <= 2) Праща Давида при возможности достреливает повторно
+          const lastTier = rule === chain[chain.length - 1];
+          const fails = (threat.failCounts && threat.failCounts[rule.id]) || 0;
+          if (!(lastTier && isBallistic && rule.id === 'davids-sling' && chain.length <= 2 && fails < 2)) continue;
+        }
         if (isDescending && altNowKm < rule.minAltKm) continue;
         if (peakKm > 0 && peakKm < rule.minAltKm) continue;
 
@@ -16554,7 +16569,9 @@ ${LOG_V}${air}${traj}
         if (top.readyToFire) return top;
         const readyAlt = evals.find((e) => e.readyToFire && e.totalScore <= top.totalScore + 10);
         if (readyAlt) return readyAlt;
-        // Не зависаем на неподготовленном верхнем эшелоне: запоминаем его и проверяем следующий валидный эшелон
+        // Для баллистического каскада строго ждём окна пуска активного верхнего эшелона (Хец-3 → Хец-2 → Праща Давида),
+        // чтобы нижний эшелон не стрелял раньше верхнего!
+        if (isBallistic) return top;
         if (!pendingHold) pendingHold = top;
       }
       return pendingHold;
@@ -17567,6 +17584,8 @@ const flash0 = this.particles.length;
       ic.threat.missCount = (ic.threat.missCount || 0) + 1;
       if (!ic.threat.failedSystems) ic.threat.failedSystems = new Set();
       ic.threat.failedSystems.add(sid);
+      if (!ic.threat.failCounts) ic.threat.failCounts = {};
+      ic.threat.failCounts[sid] = (ic.threat.failCounts[sid] || 0) + 1;
       ic.threat.assignedSystem = null;
       ic.threat.assignedRule = null;
       ic.threat.lastBmcCheckSim = -1; // немедленная передача следующему эшелону в каскаде без зависания
@@ -18724,9 +18743,12 @@ const flash0 = this.particles.length;
               // Остальные батареи после промаха не достреливают на последних секундах или у самой земли
               if (sid !== 'iron-dome' && threat.missCount && !threat.noReengage && threat.t >= minTriggerT && distOk) {
                 const speedUp = this._accelFactor(threat.elapsedSim, threat.boostSec) * this._ballisticSpeedMod(threat, threat.t, altKmNow);
-                const ttiSec = ((1 - threat.t) * threat.durationSec) / Math.max(1, speedUp);
-                const pipKm = bmcNow.solved ? bmcNow.solved.point.y / window.KM_TO_UNITS : pos.y / window.KM_TO_UNITS;
-                if (ttiSec < REENGAGE_MIN_TTI_SEC || (!threat.isCruise && pipKm < REENGAGE_MIN_PIP_KM)) { // БПЛА и крылатые всегда летят низко: для них только по времени
+                const ttiSec = ((1 - threat.t) * threat.durationSec) / Math.max(0.25, speedUp);
+                const pipPt = bmcNow.solved ? bmcNow.solved.point : pos;
+                const pipKm = pipPt.y / window.KM_TO_UNITS;
+                const pipAglKm = (pipPt.y - this.getTerrainY(pipPt.x, pipPt.z)) / window.KM_TO_UNITS;
+                const minTti = threat.isCruise ? REENGAGE_MIN_TTI_SEC : 3.8;
+                if (ttiSec < minTti || (!threat.isCruise && (pipKm < REENGAGE_MIN_PIP_KM || pipAglKm < 1.35))) { // БПЛА и крылатые всегда летят низко: для них только по времени
                   threat.noReengage = true;
                   this._log(`ДОСТРЕЛ ОТМЕНЁН · ${sys.name}`, `«${threat.label}»: до падения ${Math.round(ttiSec)} с, встреча на ${pipKm.toFixed(1)} км`, '#f59e0b');
                 }

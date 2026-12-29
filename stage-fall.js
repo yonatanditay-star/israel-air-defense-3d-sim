@@ -505,7 +505,9 @@
       }
       const cover = (s, km) => { const q = s.launcherPos || s.centerXZ; return Math.hypot(q.x - f.pip.x, q.z - f.pip.z) / U < km; };
       const type = (s) => s.typeId || s.id;
-      const live = e.systems.filter((s) => e.visibleLayers[s.id] && ((type(s) === 'iron-dome' && cover(s, 70)) || (type(s) === 'davids-sling' && cover(s, 200))));
+      const dz = e.resolveDefenseZoneAt ? e.resolveDefenseZoneAt(f.pip.x, f.pip.z) : null;
+      const allowDs = !dz || dz.preset !== 'blue';
+      const live = e.systems.filter((s) => e.visibleLayers[s.id] && ((type(s) === 'iron-dome' && cover(s, 70)) || (allowDs && type(s) === 'davids-sling' && cover(s, 200))));
       if (!f.told) {
         f.told = true;
         if (!live.length) return;

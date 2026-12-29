@@ -5,6 +5,7 @@
   const THREE = window.THREE;
   const M = 0.00025; // метр в единицах сцены
   const clamp01 = (x) => Math.max(0, Math.min(1, x));
+  const smooth01 = (x) => { const u = clamp01(x); return u * u * (3 - 2 * u); };
   const rnd = (a, b) => a + Math.random() * (b - a);
 
   // r0/r1 — радиус следа у сопла и у старого дыма, м; seg — длина отрезка ленты, м; gap — шаг клубов, м;
@@ -1267,9 +1268,10 @@
         if (!p || !plume.visible) return null; // пауза между импульсами или между ускорителем и верхней ступенью
         if (second && !st.ignT) st.ignT = o.elapsedSim;
         const m = motors.find((x) => x.o.parent === plume);
+        // Верхняя ступень после отделения: факел один раз плавно вытягивается до рабочей длины, не раздуваясь и не сжимаясь
         // Финальный участок разгорается плавно за 1,5 с, без вспышки повторного зажигания посреди полёта
         const soft = p.n ? clamp01((o.elapsedSim - p.from) / 1.5) : 1;
-        return { m, n: p.n, k: clamp01(m.o.material.opacity / m.op) * soft * soft, flash: second && !p.n ? Math.exp(-(o.elapsedSim - st.ignT) / 0.22) : 0 };
+        return { m, n: p.n, k: clamp01(m.o.material.opacity / m.op) * soft * soft, len: second && !p.n ? 0.3 + 0.7 * smooth01((o.elapsedSim - st.ignT) / 0.18) : 1 };
       }
       if (!stages) return o.elapsedSim < Math.max(o.boostSec, st.flame) ? { m: motors[0], k: 1 } : null;
       const second = !!o.stage1Sep && stages.stage2Plume.visible;
@@ -1584,17 +1586,16 @@
         const p = this._p.set(0, -mo.m.h / 2, 0).applyMatrix4(o.matrixWorld);
         const d = this._d.set(0, 1, 0).transformDirection(o.matrixWorld);
         const vac = clamp01((pos.y / 0.25 - 12) / 50);
-        const fl = mo.flash || 0; // вспышка повторного запуска
         const own = st.o.liquidPlume ? 1 - e._liquidPlumeShare(pos.y) : 1; // выше 22–34 км факел «Гадр» и «Шахаб-3» рисует engine3d.js
         if (own < 0.01) continue;
-        this._put(F, n, 'iA', p.x, p.y, p.z, own * mo.k * (st.o.flameMul ?? 1) * (1 - 0.45 * vac) * (1 + 0.6 * fl));
+        this._put(F, n, 'iA', p.x, p.y, p.z, own * mo.k * (st.o.flameMul ?? 1) * (1 - 0.45 * vac));
         this._put(F, n, 'iB', d.x, d.y, d.z, st.seed);
         const fk = st.K.flame && !st.o.stage1Sep ? 1 - vac : 0;
         // пока хвост в стволе, факела снаружи нет; дальше он вытягивается от среза трубы
         const out = st.K.flame && st.o.launchPos ? clamp01((pos.distanceTo(st.o.launchPos) / M - 6.5) / 11) : 1;
         if (out <= 0) continue;
         const fL = fk ? 1 + (st.K.flame[0] - 1) * fk : 1, fW = fk ? 1 + (st.K.flame[1] - 1) * fk : 1;
-        this._put(F, n, 'iP', (0.15 + 0.85 * out) * fL * mo.m.h * s * 1.35 * (mo.len || 1) * (1 + (mo.liquid ? 1.6 : 0.5) * vac) * (1 + 0.3 * fl), fW * mo.m.r * s * 1.5 * (1 + (mo.liquid ? 7 : 2.2) * vac) * (1 + 1.6 * fl), vac, mo.liquid ? 1 + diamonds(p.y) : 0);
+        this._put(F, n, 'iP', (0.15 + 0.85 * out) * fL * mo.m.h * s * 1.35 * (mo.len || 1) * (1 + (mo.liquid ? 1.6 : 0.5) * vac), fW * mo.m.r * s * 1.5 * (1 + (mo.liquid ? 7 : 2.2) * vac), vac, mo.liquid ? 1 + diamonds(p.y) : 0);
         n++;
       }
       // Двигатель отделившейся ступени догорает на ней самой (яркость и время ведёт staging3d.js)

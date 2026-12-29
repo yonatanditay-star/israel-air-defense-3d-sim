@@ -16840,7 +16840,7 @@ const flash0 = this.particles.length;
       const threatBoostMap = {
         uav: 4.0,
         rocket: 5.0,
-        cruise: 12.0,
+        cruise: 5.5, // столько работает стартовый ускоритель (flyer-models.js): к его отделению набрана маршевая скорость
         ghadr: 55.0,
         ballistic: 55.0
       };

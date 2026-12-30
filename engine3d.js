@@ -295,7 +295,25 @@ float hazeLimit(float d, float camKm, float elev) {
   }
   window.DEFENSE_ZONE_PRESETS = DEFENSE_ZONE_PRESETS;
   window.DEFAULT_DEFENSE_ZONES = DEFAULT_DEFENSE_ZONES;
+  function pointToPolygonDistSqXZ(x, z, polyXZ) {
+    let minSq = Infinity;
+    for (let i = 0, j = polyXZ.length - 1; i < polyXZ.length; j = i++) {
+      const ax = polyXZ[j].x, az = polyXZ[j].z;
+      const bx = polyXZ[i].x, bz = polyXZ[i].z;
+      const abx = bx - ax, abz = bz - az;
+      const lenSq = abx * abx + abz * abz;
+      let t = lenSq > 1e-12 ? ((x - ax) * abx + (z - az) * abz) / lenSq : 0;
+      if (t < 0) t = 0;
+      else if (t > 1) t = 1;
+      const dx = x - (ax + t * abx);
+      const dz = z - (az + t * abz);
+      const dSq = dx * dx + dz * dz;
+      if (dSq < minSq) minSq = dSq;
+    }
+    return minSq;
+  }
   window.pointInPolygonXZ = pointInPolygonXZ;
+  window.pointToPolygonDistSqXZ = pointToPolygonDistSqXZ;
 
   const KV_FOLDED = 0.4; // размер боевого блока «Хец-3» под обтекателем, доля полного
   const LIMB_CONFIG = {
@@ -3705,24 +3723,40 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
     }
 
     // Определение приоритетной зоны обороны по прогнозируемой точке падения (red → orange → purple → blue)
-    resolveDefenseZoneAt(x, z) {
+    resolveDefenseZoneAt(x, z, marginKm = 0) {
       if (!this.defenseZones || !this.defenseZones.length) return null;
       if (!this._defenseZoneGrid || this._defenseZoneGridCount !== this.defenseZones.length) {
         this._rebuildDefenseZoneGrid();
       }
       const CELL = this._defenseZoneGridCell || 5.0;
-      const candidates = this._defenseZoneGrid.get(`${Math.floor(x / CELL)},${Math.floor(z / CELL)}`);
-      if (!candidates || !candidates.length) return null;
+      const marginU = marginKm > 0 ? marginKm * window.KM_TO_UNITS : 0;
+      const marginSq = marginU * marginU;
+      const gx0 = Math.floor((x - marginU) / CELL);
+      const gx1 = Math.floor((x + marginU) / CELL);
+      const gz0 = Math.floor((z - marginU) / CELL);
+      const gz1 = Math.floor((z + marginU) / CELL);
+      const multiCell = gx0 !== gx1 || gz0 !== gz1;
+      const seen = multiCell ? new Set() : null;
       let best = null;
       let bestPrio = Infinity;
-      for (const zone of candidates) {
-        const bb = zone._bb;
-        if (x < bb[0] || x > bb[1] || z < bb[2] || z > bb[3]) continue;
-        if (!pointInPolygonXZ(x, z, zone._xz)) continue;
-        const prio = DEFENSE_ZONE_PRIORITY[zone.preset] ?? 99;
-        if (prio < bestPrio) {
-          bestPrio = prio;
-          best = zone;
+      for (let gx = gx0; gx <= gx1; gx++) {
+        for (let gz = gz0; gz <= gz1; gz++) {
+          const candidates = this._defenseZoneGrid.get(`${gx},${gz}`);
+          if (!candidates || !candidates.length) continue;
+          for (const zone of candidates) {
+            if (seen) {
+              if (seen.has(zone)) continue;
+              seen.add(zone);
+            }
+            const prio = DEFENSE_ZONE_PRIORITY[zone.preset] ?? 99;
+            if (prio >= bestPrio) continue;
+            const bb = zone._bb;
+            if (x < bb[0] - marginU || x > bb[1] + marginU || z < bb[2] - marginU || z > bb[3] + marginU) continue;
+            const hit = pointInPolygonXZ(x, z, zone._xz) || (marginSq > 0 && pointToPolygonDistSqXZ(x, z, zone._xz) <= marginSq);
+            if (!hit) continue;
+            bestPrio = prio;
+            best = zone;
+          }
         }
       }
       return best;
@@ -16432,8 +16466,11 @@ ${LOG_V}${air}${traj}
     // Построение единого каскада эшелонов для цели с учётом приоритетной зоны обороны (red → orange → purple → blue)
     _getZoneDefenseChain(threat) {
       const baseChain = this._getDefenseChainForThreat(threat.modelType);
+      const isBallistic = threat.modelType === 'ballistic' || threat.modelType === 'ghadr';
+      // Невидимый буфер +200 м вокруг визуальных контуров — строго для падающих боевых частей БР (защита от взрывной волны)
+      const zoneMarginKm = isBallistic && !threat.isStage ? 0.2 : 0;
       const tgt = threat.target || threat.currentPos;
-      const zone = tgt ? this.resolveDefenseZoneAt(tgt.x, tgt.z) : null;
+      const zone = tgt ? this.resolveDefenseZoneAt(tgt.x, tgt.z, zoneMarginKm) : null;
       threat.defenseZoneId = zone ? zone.id : null;
       threat.defenseZonePreset = zone ? zone.preset : null;
       // Если точка падения вне всех зон обороны — перехват не выполняется (открытая местность / вне прикрытия)
@@ -16441,7 +16478,6 @@ ${LOG_V}${air}${traj}
 
       const cfg = this.scenarioConfig || {};
       const a3MinAlt = cfg.arrow3MinAltKm || 100;
-      const isBallistic = threat.modelType === 'ballistic' || threat.modelType === 'ghadr';
       const byId = {};
       for (const r of baseChain) byId[r.id] = r;
       const fallbackRules = {

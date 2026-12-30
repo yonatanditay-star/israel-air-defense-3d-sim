@@ -775,7 +775,7 @@
     const level = new T.Object3D(); level.lookAt(d);
     const e = new T.Euler().setFromQuaternion(level.quaternion.invert().multiply(q), 'ZYX');
     threat.rail = { tan: d.y / ahead, side: (d.z * dx - d.x * dz) / len / ahead, roll: e.z, len: type === 'uav' ? 0.09 : 0.32, fade: type === 'uav' ? 2.2 : 6, eps: (0.002 * U) / len }; // км
-    threat.boosterSec = type === 'uav' ? 3.2 : 5.5;
+    threat.boosterSec = type === 'uav' ? 1.4 : 5.5;
     if (u.launchBooster) u.launchBooster.visible = true;
     if (type === 'cruise') deploy(threat.mesh, 0);
     threat.flame = flame(threat.mesh, type);

@@ -1139,7 +1139,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       lowFrac: 0.4,               // у земли — эта доля срока (30–38 с), между altLowKm и altFullKm плавно
       altLowKm: 0.05, altFullKm: 0.95,
       expandSec: 9,               // за это время (в e раз) узкая полоса раскрывается от r0 до r1
-      widenLate: 1.1,             // к концу жизни ещё во столько раз шире: ×(1 + widenLate·x)
+      widenLate: 0.45,            // к концу жизни ещё во столько раз шире: ×(1 + widenLate·x)
       opacityLate: 0.45,          // плотность перед концом жизни, доля начальной
       fadeFrom: 0.86,             // до этой доли срока след не гаснет в ноль
       skyMix: 0.65,               // сколько цвета неба в самом старом дыме
@@ -19129,7 +19129,7 @@ const flash0 = this.particles.length;
 
         // В режиме без искусственных точек: пока двигатель горит (у РСЗО — первые 5 с, у БР — до отделения ступени), виден огонёк факела!
         if (threat.modelType === 'rocket' && threat.mesh.userData.plumeGroup) {
-          threat.mesh.userData.plumeGroup.visible = threat.elapsedSim < 5.0;
+          threat.mesh.userData.plumeGroup.visible = threat.elapsedSim < 2.2;
         }
         if (threat.flare) {
           // В режиме без искусственных точек у целей нет светящихся маркеров — только честный 3D-масштаб!
@@ -19426,6 +19426,20 @@ const flash0 = this.particles.length;
             }
           }
 
+          // 2-я ступень «Хец-3» отрабатывает ~18 с после разделения и летит к линии Кармана по инерции
+          if (ic.stage1Sep && !ic.stage2Sep && this._simFxOn()) {
+            if (!ic.ign2 && a3.stage2Plume.visible) ic.ign2 = ic.elapsedSim;
+            if (!ic.burnout && ic.ign2 && ic.elapsedSim > ic.ign2 + 18) {
+              ic.burnout = ic.elapsedSim;
+              ic.plume2 = this.spentStages._opacities(a3.stage2Plume);
+            }
+            if (ic.burnout && a3.stage2Plume.visible) {
+              const left = Math.max(0, 1 - (ic.elapsedSim - ic.burnout) / 0.5);
+              ic.plume2.forEach((p) => (p.mat.opacity = p.op * left));
+              if (!left) a3.stage2Plume.visible = false;
+            }
+          }
+
           // Этап 2: выход к линии Кармана (~90 км) — сброс 2 створок обтекателя + отделение 2-й ступени → открывается Kill Vehicle!
           if (ic.stage1Sep && !ic.stage2Sep && icAltKm >= 90) {
             ic.stage2Sep = true;
@@ -19469,7 +19483,7 @@ const flash0 = this.particles.length;
           // Топливо 2-й ступени кончилось: факел гаснет за 0,5 с, дальше полёт по инерции, наведение продолжается
           if (ic.stage1Sep && this._simFxOn()) {
             if (!ic.ign2 && a2.stage2Plume.visible) ic.ign2 = ic.elapsedSim;
-            if (!ic.burnout && ic.ign2 && ic.elapsedSim > Math.max(ic.boostSec, ic.ign2 + 6)) {
+            if (!ic.burnout && ic.ign2 && ic.elapsedSim > Math.max(ic.ign2 + 12, Math.min(ic.boostSec, ic.ign2 + 15))) {
               ic.burnout = ic.elapsedSim;
               ic.plume2 = this.spentStages._opacities(a2.stage2Plume);
               this._log('ХЕЦ-2 · ТОПЛИВО ВЫРАБОТАНО', `Высота ~${Math.round(icAltKm)} км · дальше полёт по инерции, наведение продолжается`, ic.system.color);

@@ -12,20 +12,20 @@
   const KINDS = {
     // РСЗО: тот же закон, что у «Тамира», но след чуть толще. Диаметр 1 м у сопла, ~7 м через 5 с, ~11 м через 10 с,
     // ~20 м через минуту; плотность плавно падает до fadeTo, поэтому залп не сливается в белую стену
-    rocket: { r0: 0.5, r1: 10, growSec: 13, fadeSec: 14, fadeTo: 0.14, puffGapR: 1.2, seg: 30, gap: 8, puffMaxM: 45, life: [60, 64], alpha: 0.94, rag: 0.6, small: 1, tail: 1.4, burn: 5, foot: 0.35 },
+    rocket: { r0: 0.40, r1: 4.8, growSec: 13, fadeSec: 14, fadeTo: 0.14, puffGapR: 1.0, seg: 30, gap: 8, puffMaxM: 45, life: [55, 60], alpha: 0.88, rag: 0.6, small: 1, tail: 1.5, burn: 2.2, foot: 0.35 },
     // «Тамир»: тонкий след. Диаметр 0,7 м у сопла, ~5 м через 5 с, ~8 м через 10 с, ~16 м через минуту (2·r1);
     // growSec — скорость расширения; плотность падает за ~fadeSec до доли fadeTo, поэтому свежий след ярче старого
     // puffGapR — радиус, по которому считается шаг клубов у площадки, м
     // flameSec — видимое пламя двигателя с дымным следом после пуска, с (только картинка: разгон в расчёте не меняется)
-    tamir: { r0: 0.8, r1: 13, growSec: 15, fadeSec: 16, fadeTo: 0.3, puffGapR: 1, seg: 20, gap: 8, puffMaxM: 45, life: [60, 64], alpha: 0.99, rag: 0.6, small: 1, tail: 1.9, burn: 0, flameSec: [20, 30], foot: 0.3 },
-    stunner: { r0: 1, r0Hi: 3, r1: 24, lump: 1, seg: 55, segLow: 12, puffGapR: 4, puffTaper: 1, gap: 15, puffMaxM: 450, long: 1, life: [75, 95], alpha: 0.85, rag: 0.85, small: 0, tail: 2, burn: 0 },
+    tamir: { r0: 0.45, r1: 4.6, growSec: 15, fadeSec: 16, fadeTo: 0.24, puffGapR: 0.8, seg: 20, gap: 8, puffMaxM: 45, life: [55, 60], alpha: 0.76, rag: 0.6, small: 1, tail: 1.9, burn: 0, flameSec: [10, 12], foot: 0.28 },
+    stunner: { r0: 0.7, r0Hi: 1.4, r1: 7.5, lump: 1, seg: 55, segLow: 12, puffGapR: 2.2, puffTaper: 1, gap: 15, puffMaxM: 450, long: 1, life: [75, 95], alpha: 0.85, rag: 0.85, small: 0, tail: 2, burn: 0 },
     // «Хец»: след соразмерен ПУ: у сопла ~1,5 м, потом до ~10 м. lump — клубящийся неровный край;
     // segLow — короткие отрезки у земли, чтобы край не был ломаной; flame — [длина, ширина] пламени у земли
-    arrow2: { r0: 0.75, r1: 4.8, lump: 1, seg: 80, segLow: 8, puffGapR: 1.8, puffTaper: 1, flame: [1.1, 1.5], gap: 24, puffMaxM: 650, life: [48, 60], alpha: 0.88, rag: 0.9, small: 0, tail: 2.3, burn: 0 },
-    arrow3: { r0: 0.75, r1: 4.8, lump: 1, seg: 80, segLow: 8, puffGapR: 1.8, puffTaper: 1, flame: [1.1, 1.5], gap: 26, puffMaxM: 650, life: [48, 60], alpha: 0.9, rag: 0.9, small: 0, tail: 2.2, burn: -1 },
+    arrow2: { r0: 1.15, r1: 8.8, lump: 1, seg: 80, segLow: 8, puffGapR: 2.2, puffTaper: 1, flame: [1.1, 1.5], gap: 24, puffMaxM: 650, life: [48, 60], alpha: 0.88, rag: 0.9, small: 0, tail: 2.3, burn: 0 },
+    arrow3: { r0: 0.95, r1: 7.2, lump: 1, seg: 80, segLow: 8, puffGapR: 2.0, puffTaper: 1, flame: [1.1, 1.5], gap: 26, puffMaxM: 650, life: [48, 60], alpha: 0.9, rag: 0.9, small: 0, tail: 2.2, burn: -1 },
     // Жидкостные: у земли густо, с высотой след быстро редеет и расходится, живёт меньше твердотопливного
-    ghadr: { r0: 3.6, r1: 26, seg: 60, gap: 13, puffMaxM: 260, life: [13, 18], alpha: 0.84, rag: 0.95, small: 0, tail: 2.4, burn: -1, liquid: 1 },
-    ballistic: { r0: 4.4, r1: 32, seg: 65, gap: 15, puffMaxM: 300, life: [14, 20], alpha: 0.86, rag: 0.95, small: 0, tail: 2.1, burn: -1, liquid: 1 }
+    ghadr: { r0: 2.2, r1: 16, seg: 60, gap: 13, puffMaxM: 260, life: [13, 18], alpha: 0.84, rag: 0.95, small: 0, tail: 2.4, burn: -1, liquid: 1 },
+    ballistic: { r0: 2.6, r1: 20, seg: 65, gap: 15, puffMaxM: 300, life: [14, 20], alpha: 0.86, rag: 0.95, small: 0, tail: 2.1, burn: -1, liquid: 1 }
   };
   // Стартовые ускорители БПЛА и крылатой ракеты: то же живое пламя и дым, что у остальных твердотопливных.
   // Время работы двигателя задаёт пуск (threat.boosterSec), riseSec/fallSec — розжиг и догорание
@@ -363,11 +363,11 @@
           }
           float px = uPx / max(dist, 1e-6);
           // старый дым заметно расширяется и чуть неровен по толщине
-          r *= 1.0 + (2.6 * smoothstep(5.0, 25.0, max(age, 0.0)) + 0.3 * smoothstep(8.0, 40.0, max(age, 0.0)) * sin(P.y * 31.0 + P.x * 19.0 + P.z * 14.0)) * (1.0 - uFilm) * dome;
-          r = max(r, mix(0.0, 2.6, dome) * ${M} * (1.0 - uFilm)); // свежий след не тоньше ~5 м
+          r *= 1.0 + (0.65 * smoothstep(6.0, 28.0, max(age, 0.0)) + 0.18 * smoothstep(8.0, 40.0, max(age, 0.0)) * sin(P.y * 31.0 + P.x * 19.0 + P.z * 14.0)) * (1.0 - uFilm) * dome;
+          r = max(r, mix(0.0, 0.45, dome) * ${M} * (1.0 - uFilm)); // свежий след не тоньше ~0,9 м
           float farK = smoothstep(20.0, 150.0, dist * 4.0) * (1.0 - uFilm); // с большой дальности след тоньше и бледнее
           float floorPx = mix(mix(max(1.3, uH / 1400.0), 0.6, farK), max(1.15, uH / 1500.0), uFilm);
-          r = mix(r, min(r, 30.0 * ${M}), dome * (1.0 - uFilm));
+          r = mix(r, min(r, 11.0 * ${M}), dome * (1.0 - uFilm));
           float w = max(r, mix(0.75, floorPx, dome) / px);
           // старый дым местами шире и жиже (волны в сотни метров, без «бусин»)
           float oldK = smoothstep(8.0, 40.0, max(age, 0.0)) * (1.0 - uFilm) * dome;
@@ -1278,7 +1278,7 @@
       if (!m || !plume.visible || !plume.parent.visible) return null;
       if (second) {
         if (!st.ignT) st.ignT = o.elapsedSim;
-        if (K.burn === 0 && o.elapsedSim > Math.max(o.boostSec, st.ignT + 6)) return null;
+        if (K.burn === 0 && o.elapsedSim > Math.max(st.ignT + 12, Math.min(o.boostSec, st.ignT + 15))) return null;
       }
       return { m, k: clamp01(m.o.material.opacity / m.op) };
     }

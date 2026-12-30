@@ -8730,7 +8730,7 @@ ${LOG_V}${air}${traj}
       if (sid === 'iron-beam') {
         sys.launchDir = new THREE.Vector3(0, 1, 0);
       } else if (sid === 'iron-dome') {
-        sys.launchDir = new THREE.Vector3(0, 0.94, 0.34).normalize(); // Крутой наклон ~70° как на реальном фото
+        sys.launchDir = new THREE.Vector3(0, Math.cos(0.35), -Math.sin(0.35)).normalize(); // Крутой наклон ~70° от мачты к шкафу (на север, −Z), как на реальном фото
       } else {
         sys.launchDir = new THREE.Vector3(0, 1, 0); // Строго вертикальный старт и разгон вверх
       }
@@ -8869,7 +8869,7 @@ ${LOG_V}${air}${traj}
           B.rod(V3(1.05, DECK_Y + 0.08, 2.52), V3(0, DECK_Y + 0.62, 2.52), 0.024, A.sandM, 6);
 
           // 2. Телескопическая мачта связи, спиральный кабель и белая ромбовидная антенна
-          const MAST_X = 1.16, MAST_Z = 2.48;
+          const MAST_X = 1.19, MAST_Z = 2.48;
           for (const [r, h, y] of [[0.056, 1.35, 2.25], [0.048, 1.35, 3.55], [0.040, 1.35, 4.80], [0.032, 1.35, 6.00], [0.025, 1.05, 7.05]]) {
             B.cyl(r, r, h, MAST_X, y, MAST_Z, A.mastAluM, 10);
             B.cyl(r * 1.32, r * 1.32, 0.06, MAST_X, y + h * 0.5, MAST_Z, A.steelM, 10);
@@ -8911,24 +8911,26 @@ ${LOG_V}${air}${traj}
           B.cyl(0.052, 0.064, 0.14, 0.56, DECK_Y + 2.40, -1.52, A.redM, 10);
           B.cyl(0.052, 0.064, 0.14, 0.28, DECK_Y + 2.40, -1.52, A.amberM, 10);
 
-          // 4. V-образный газоотбойник, гидроцилиндры подъёма и жгуты кабелей
-          B.box(1.48, 0.52, 0.58, 0, DECK_Y + 0.56, 1.58, A.darkSandM, 0.34, 0, 0);
-          for (const sx of [-0.76, 0.76]) {
-            B.box(0.10, 0.80, 0.62, sx, DECK_Y + 0.50, 1.56, A.darkSandM);
-            B.rod(V3(sx, DECK_Y + 0.22, -0.48), V3(sx, DECK_Y + 0.86, 0.16), 0.058, A.darkSandM, 10);
-            B.rod(V3(sx, DECK_Y + 0.86, 0.16), V3(sx, DECK_Y + 1.98, 1.28), 0.032, A.chromeM, 10);
-            B.box(0.16, 0.18, 0.22, sx, DECK_Y + 0.20, -0.48, A.steelM);
+          // 4. V-образный газоотбойник, опорные рычаги, гидроцилиндры подъёма и жгуты кабелей
+          B.box(1.48, 0.48, 0.58, 0, DECK_Y + 0.58, 1.52, A.darkSandM, -0.35, 0, 0);
+          for (const sx of [-0.84, 0.84]) {
+            B.box(0.10, 0.78, 0.58, sx, DECK_Y + 0.48, 1.48, A.darkSandM);
+            B.rod(V3(sx, DECK_Y + 0.16, 2.02), V3(sx, DECK_Y + 0.84, 1.28), 0.045, A.sandM, 8);
+            // Гидроцилиндры подъёма: от палубы (z = -0.62) вверх-вперёд точно к боковым стойкам рамы ТПК (y_local=-0.65, rz=-1.04)
+            B.rod(V3(sx, DECK_Y + 0.22, -0.62), V3(sx, DECK_Y + 0.83, -0.14), 0.058, A.darkSandM, 10);
+            B.rod(V3(sx, DECK_Y + 0.83, -0.14), V3(sx, DECK_Y + 1.49, 0.39), 0.032, A.chromeM, 10);
+            B.box(0.16, 0.18, 0.22, sx, DECK_Y + 0.20, -0.62, A.steelM);
           }
           for (const ux of [-0.45, -0.15, 0.15, 0.45]) {
-            const umb = new THREE.CatmullRomCurve3([V3(ux * 0.6, DECK_Y + 0.18, 0.92), V3(ux * 1.0, DECK_Y + 0.62, 1.52), V3(ux * 1.3, DECK_Y + 1.44, 1.24)]);
+            const umb = new THREE.CatmullRomCurve3([V3(ux * 0.6, DECK_Y + 0.18, 0.58), V3(ux * 0.95, DECK_Y + 0.56, 1.05), V3(ux * 1.1, DECK_Y + 1.12, 0.85)]);
             B.put(new THREE.TubeGeometry(umb, 14, 0.022, 6, false), A.rubberM);
           }
           B.flush(unit);
 
           // 5. Блок из 20 ТПК «Тамир» (4×5) с 2 синими полосами, маркировкой RAFAEL/1.1E и крышками
           const podGroup = new THREE.Group();
-          podGroup.position.set(0, DECK_Y + 2.38, 1.46);
-          podGroup.rotation.x = 0.34;
+          podGroup.position.set(0, DECK_Y + 2.46, 1.14);
+          podGroup.rotation.x = -0.35;
           const P = makeBatch();
           const CELL_H = 3.22, CELL_W = 0.34, CELL_D = 0.34, GAP_X = 0.045, GAP_Z = 0.035;
           const cellGeo = new THREE.BoxGeometry(CELL_W, CELL_H, CELL_D);
@@ -8984,7 +8986,7 @@ ${LOG_V}${air}${traj}
           sys.podGroup = podGroup;
           sys.unitGroup = unit;
           unit.add(podGroup);
-          sys.launcherPos.set(wx, 4.45 * scale, wz + 2.02 * scale);
+          sys.launcherPos.set(wx, 4.53 * scale, wz + 0.59 * scale);
         } else if (sid === 'davids-sling') {
           // Прецизионная 3D-модель пусковой установки «Праща Давида» (TEL · 12× Stunner, v6)
           const A = this._getDavidsSlingV6Assets();

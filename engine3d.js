@@ -1107,7 +1107,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
     jet: { count: 14, lengthKm: [0.007, 0.012], widthKm: [0.003, 0.005], lifeSec: [3, 5], alpha: 0.74 },
     roll: { count: 18, radiusKm: [0.005, 0.011], puffKm: [0.0026, 0.0048], lifeSec: [4, 6], alpha: 0.64 },
     engulf: { skirt: 1, dome: 1, boxFrac: 0.6, count: 44, padKm: 0.0008, swirlKm: 0.002, riseKm: 0.002, puffKm: [0.0017, 0.003], sec: [2.5, 4], alpha: 0.86, revealSec: [5, 9] },
-    column: { count: 22, heightKm: 0.03, sec: 0.4, accel: 200, puffKm: [0.0008, 0.0022], lifeSec: [3, 4.5], alpha: 0.4 },
+    column: { count: 8, heightKm: 0.008, sec: 0.35, accel: 200, puffKm: [0.0014, 0.0024], lifeSec: [3, 4.5], alpha: 0.45 },
     dust: { count: 16, radiusKm: [0.009, 0.014], puffKm: [0.0022, 0.004], lifeSec: [1.6, 2.6], alpha: 0.45 },
     glow: { radiusKm: 0.007, sec: [0.6, 1.2], intensity: 0.85 },
     far: { radiusKm: 0.02, lifeSec: 8, alpha: 0.35 }

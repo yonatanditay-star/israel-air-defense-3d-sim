@@ -17,7 +17,7 @@
     // growSec — скорость расширения; плотность падает за ~fadeSec до доли fadeTo, поэтому свежий след ярче старого
     // puffGapR — радиус, по которому считается шаг клубов у площадки, м
     // flameSec — видимое пламя двигателя с дымным следом после пуска, с (только картинка: разгон в расчёте не меняется)
-    tamir: { r0: 0.45, r1: 4.6, growSec: 15, fadeSec: 16, fadeTo: 0.24, puffGapR: 0.8, seg: 20, gap: 8, puffMaxM: 45, life: [55, 60], alpha: 0.76, rag: 0.6, small: 1, tail: 1.9, burn: 0, flameSec: [10, 12], foot: 0.28 },
+    tamir: { r0: 0.55, r1: 5.2, growSec: 14, fadeSec: 16, fadeTo: 0.28, puffGapR: 0.45, seg: 14, gap: 6, puffMaxM: 12, life: [55, 60], alpha: 0.84, rag: 0.45, small: 1, tail: 1.9, burn: 0, flameSec: [10, 12], foot: 0.22 },
     stunner: { r0: 0.7, r0Hi: 1.4, r1: 7.5, lump: 1, seg: 55, segLow: 12, puffGapR: 2.2, puffTaper: 1, gap: 15, puffMaxM: 450, long: 1, life: [75, 95], alpha: 0.85, rag: 0.85, small: 0, tail: 2, burn: 0 },
     // «Хец»: след соразмерен ПУ: у сопла ~1,5 м, потом до ~10 м. lump — клубящийся неровный край;
     // segLow — короткие отрезки у земли, чтобы край не был ломаной; flame — [длина, ширина] пламени у земли
@@ -364,7 +364,7 @@
           float px = uPx / max(dist, 1e-6);
           // старый дым заметно расширяется и чуть неровен по толщине
           r *= 1.0 + (0.65 * smoothstep(6.0, 28.0, max(age, 0.0)) + 0.18 * smoothstep(8.0, 40.0, max(age, 0.0)) * sin(P.y * 31.0 + P.x * 19.0 + P.z * 14.0)) * (1.0 - uFilm) * dome;
-          r = max(r, mix(0.0, 0.45, dome) * ${M} * (1.0 - uFilm)); // свежий след не тоньше ~0,9 м
+          r = max(r, mix(0.0, 0.55, dome) * ${M} * (1.0 - uFilm)); // свежий след не тоньше ~1,1 м
           float farK = smoothstep(20.0, 150.0, dist * 4.0) * (1.0 - uFilm); // с большой дальности след тоньше и бледнее
           float floorPx = mix(mix(max(1.3, uH / 1400.0), 0.6, farK), max(1.15, uH / 1500.0), uFilm);
           r = mix(r, min(r, 11.0 * ${M}), dome * (1.0 - uFilm));
@@ -431,7 +431,7 @@
           float soft = vSd > 0.5 ? mix(mix(0.8, 0.4, uFilm), mix(1.0, 0.95, uFilm), clamp(vAge / 8.0, 0.0, 1.0)) : 0.85; // у «Тамира» свежий край чёткий, старый мягкий
           float a = vA * smoothstep(0.0, soft, edge + 0.2 * (n - 0.5)) * mix(1.0, mix(0.8 + 0.4 * n, 0.9 + 0.2 * n, smoothstep(3.0, 12.0, vAge) * (1.0 - uFilm)), min(1.0, vRag * 1.6));
           // У трубы лента проявляется по пути (~20 м, рваный край): прямого торца и угла над ПУ нет
-          a *= smoothstep(2.0, 24.0, vS.x + 14.0 * (n - 0.5));
+          a *= mix(smoothstep(2.0, 24.0, vS.x + 14.0 * (n - 0.5)), smoothstep(0.5, 6.0, vS.x + 2.0 * (n - 0.5)), step(0.5, vSd));
           a *= mix(1.0, 0.75 + 0.5 * n, vOld.x); // старый дым рыхлый
           // Обычная игра: сплошное ядро и рваный только край. Шум двигает границу и чуть меняет плотность (±18%),
           // но никогда не проедает ленту, поэтому она не распадается на пунктир. «Power» рисуется по-прежнему
@@ -454,7 +454,7 @@
             cl = f * smoothstep(1.5, 6.0, vPx);
             float border = clamp(mix(0.84, 0.74, lump) + cl * mix(0.75, 1.5, lump) * (0.35 + 0.65 * wide), mix(0.55, 0.35, lump), 1.0);
             float shape = 1.0 - smoothstep(border * mix(0.35, 0.1, wide), border, abs(v));
-            a = vA * shape * (1.0 + clamp(cl, -0.36, 0.36) * 0.5) * smoothstep(2.0, 24.0, vS.x) * mix(1.0, 0.85 + 0.3 * n, vOld.x);
+            a = vA * shape * (1.0 + clamp(cl, -0.36, 0.36) * 0.5) * mix(smoothstep(2.0, 24.0, vS.x), smoothstep(0.5, 6.0, vS.x), step(0.5, vSd)) * mix(1.0, 0.85 + 0.3 * n, vOld.x);
           }
           if (vTip < 2.6) { // кончик у подрыва: мягкое продольное затухание с рваной, не прямой границей
             float tn = texture2D(uNoise, vec2(vTip * 0.31 + vSd * 0.53, v * 0.37 + 0.19)).r * 0.65
@@ -1113,7 +1113,7 @@
         this._puff(p, v, now + 0.1 + src.wait, lh, r1 * 0.8, r1 * 1.6, 0.34, 4 | 32, R, G, plat(lh), null, src);
       }
       // 3б. Шапка над крышей: клубы по площади габарита на 1–3,5 м выше Box3.max.y — ПУ укрыта и с верхнего ракурса
-      const capN = E.dome ? 80 : Math.max(8, Math.round(E.count * 0.5));
+      const capN = E.dome ? 24 : Math.max(8, Math.round(E.count * 0.5));
       for (let i = 0; i < capN; i++) {
         p.set(
           cx + rnd(-1, 1) * hx + bx * back * hx * 0.4,
@@ -1121,14 +1121,14 @@
           cz + rnd(-1, 1) * hz + bz * back * hz * 0.4
         );
         if (E.dome) {
-          // Воронка вместо шапки: клубы вдоль оси пуска, кверху всё уже и прозрачнее — облако плавно переходит в след и сносится вместе с ним
+          // Компактная шапка у самого блока ТПК (до 9 м): плавно соединяет облако старта со сплошной лентой следа без разрозненных «кружков»
           const k = (i + Math.random()) / capN, an = i * 2.39996 + aN;
-          const wide = (1 - k) * (1 - k), off = Math.sqrt(Math.random()) * (0.75 * wide + 0.06) * Math.min(hx, hz);
-          p.copy(origin).addScaledVector(dir, (2 + 58 * k) * U);
+          const wide = (1 - k) * (1 - k), off = Math.sqrt(Math.random()) * (0.55 * wide + 0.05) * Math.min(hx, hz);
+          p.copy(origin).addScaledVector(dir, (0.8 + 8.2 * k) * U);
           p.x += Math.cos(an) * off; p.z += Math.sin(an) * off;
-          v.set(rnd(-1, 1), rnd(0.2, 1), rnd(-1, 1)).multiplyScalar(m(E.swirlKm) * U / 1.6);
-          const rf = ((hx + hz) / 2 / U) * (0.36 + 0.6 * wide) * rnd(0.6, 1.3), lf = rr(T.smokeLifeSec);
-          this._puff(p, v, now + 0.06 + tamirUpSec(2 + 58 * k), lf, rf * 0.7, rf * 2, 0.6 * (1 - 0.8 * k), 4, R, G, plat(lf, 0.6));
+          v.set(rnd(-1, 1), rnd(0.15, 0.6), rnd(-1, 1)).multiplyScalar(m(E.swirlKm) * U / 2.0);
+          const rf = ((hx + hz) / 2 / U) * (0.32 + 0.45 * wide) * rnd(0.8, 1.15), lf = rr(T.smokeLifeSec);
+          this._puff(p, v, now + 0.04 + 0.14 * k, lf, rf * 0.7, rf * 1.5, 0.55 * (1 - 0.75 * k), 4, R, G, plat(lf, 0.55));
           continue;
         }
         v.set(rnd(-1, 1), rnd(0.4, 1.2), rnd(-1, 1)).multiplyScalar(m(E.swirlKm) * U / 1.6);
@@ -1364,7 +1364,7 @@
         prev = cur;
       }
       this._puffsAlong(st, was, now, L, end, dt, thin);
-      if (st.kind === 'tamir' || st.kind === 'rocket') this._bendPuffs(st, was, now, L, end, dt);
+      if ((st.kind === 'tamir' || st.kind === 'rocket') && now.s > 80) this._bendPuffs(st, was, now, L, end, dt);
       if (!emit) st.open = -1;
       if (hit && this.e._simFxOn()) this._markTip(st, prev); // prev — где дым реально кончился
     }

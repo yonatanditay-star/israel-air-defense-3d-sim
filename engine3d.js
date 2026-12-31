@@ -6405,7 +6405,7 @@ ${LOG_V}${air}${traj}
             const p2 = t < 0.025 ? 1 : Math.pow(Math.max(0, 1 - (t - 0.025) / (end - 0.025)), 2.2);
             e.flash.visible = t < end;
             e.fu.uK.value = pop * att * (1 - nk) + p2 * far * 1.5 * nk;
-            e.fu.uSize.value = Math.max(e.fu.uSize.value * (1 + 1.5 * nk * (0.45 + 0.55 * p2)), (3.5 * nk * dist) / px);
+            e.fu.uSize.value = Math.max(e.fu.uSize.value * (1 + 1.5 * nk * (0.45 + 0.55 * p2)), ((3 + 14 * (1 - ss(12, 90, dist / U))) * nk * dist) / px); // издали вспышка всё равно видна точкой
             const lit = nk * far * Math.pow(Math.max(0, 1 - t / 0.75), 2);
             cu.uGlow.value = Math.max(cu.uGlow.value, 1.5 * lit);
             e.u.uGlow.value = Math.max(e.u.uGlow.value, 1.1 * lit);

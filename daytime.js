@@ -159,11 +159,15 @@ vec3 todLights(vec3 p, float el, float land) {
   // Вблизи горят отдельные огни, издали город светится пятном
   float far = smoothstep(0.004, 0.12, f);
   float near = uNlNear > 0.0 ? smoothstep(0.55 * uNlNear, uNlNear, distance(p, uHazeCamPos)) : 1.0;
-  vec3 c = mix(vec3(1.0, 0.56, 0.24), vec3(1.0, 0.80, 0.56), E * E) * mix(pow(E, 1.35) * mix(0.09, 0.24, near), pow(E, 2.4) * 1.05 + 0.06 * E, far);
-  c += (vec3(1.0, 0.50, 0.17) * halo * halo * 0.26 + vec3(1.0, 0.80, 0.52) * smoothstep(0.70, 1.0, E) * 0.22) * far * smoothstep(0.02, 0.2, f);
+  // Издали в сумерках первыми загораются самые яркие кварталы, а не весь город бледным пятном
+  float Ef = clamp((E - (1.0 - on) * 0.55) / (0.45 + 0.55 * on), 0.0, 1.0), hf = clamp((halo - (1.0 - on) * 0.40) / (0.60 + 0.40 * on), 0.0, 1.0);
+  float onF = smoothstep(0.0, 0.25, on);
+  vec3 c = mix(vec3(1.0, 0.56, 0.24), vec3(1.0, 0.80, 0.56), E * E) * pow(E, 1.35) * mix(0.09, 0.24, near) * (1.0 - far) * on;
+  c += mix(vec3(1.0, 0.56, 0.24), vec3(1.0, 0.80, 0.56), Ef * Ef) * (pow(Ef, 2.4) * 1.05 + 0.06 * Ef) * far * onF;
+  c += (vec3(1.0, 0.50, 0.17) * hf * hf * 0.26 + vec3(1.0, 0.80, 0.52) * smoothstep(0.70, 1.0, Ef) * 0.22) * far * smoothstep(0.02, 0.2, f) * onF;
   float l = log2(max(f * 5.0, 0.011) / 0.011), n = floor(l), b = smoothstep(0.0, 1.0, l - n);
-  if (far < 1.0 && near > 0.0) c += near * (nlDots(p.xz, inv, 0.011 * exp2(n), E) * (1.0 - b) + nlDots(p.xz + 3.7, inv, 0.011 * exp2(n + 1.0), E) * b) * (1.0 - far) * 1.15;
-  return c * on;
+  if (far < 1.0 && near > 0.0) c += near * (nlDots(p.xz, inv, 0.011 * exp2(n), E) * (1.0 - b) + nlDots(p.xz + 3.7, inv, 0.011 * exp2(n + 1.0), E) * b) * (1.0 - far) * 1.15 * on;
+  return c;
 }
 // Свет пламени на земле и воде
 vec3 todFires(vec3 c, vec3 p) {

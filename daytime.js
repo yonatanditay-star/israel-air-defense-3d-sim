@@ -152,7 +152,8 @@ vec3 todLights(vec3 p, float el, float land) {
   float f0 = max(length(dx), length(dy));
   float E = nlAt(p.xz, 0.0) * land;
   float halo = f0 > 0.02 ? nlAt(p.xz, 2.5) : 0.0; // издали вокруг города видно сияние, над водой тоже
-  if (on * max(E, halo) < 0.004) return vec3(0.0);
+  float onW = smoothstep(5.0, -4.0, el) * uNlOn; // издали города зажигаются раньше и плавно, без границы «горит — не горит»
+  if (onW * max(E, halo) < 0.004) return vec3(0.0);
   float det = dx.x * dy.y - dx.y * dy.x;
   float f = max(sqrt(abs(det)), max(length(dx), length(dy)) * 0.25) + 1e-6;
   mat2 inv = mat2(dy.y, -dx.y, -dy.x, dx.x) / (abs(det) < 1e-14 ? 1e-14 : det);
@@ -160,8 +161,8 @@ vec3 todLights(vec3 p, float el, float land) {
   float far = smoothstep(0.004, 0.12, f);
   float near = uNlNear > 0.0 ? smoothstep(0.55 * uNlNear, uNlNear, distance(p, uHazeCamPos)) : 1.0;
   // Издали в сумерках первыми загораются самые яркие кварталы, а не весь город бледным пятном
-  float Ef = clamp((E - (1.0 - on) * 0.55) / (0.45 + 0.55 * on), 0.0, 1.0), hf = clamp((halo - (1.0 - on) * 0.40) / (0.60 + 0.40 * on), 0.0, 1.0);
-  float onF = smoothstep(0.0, 0.25, on);
+  float Ef = clamp((E - (1.0 - onW) * 0.55) / (0.45 + 0.55 * onW), 0.0, 1.0), hf = clamp((halo - (1.0 - onW) * 0.40) / (0.60 + 0.40 * onW), 0.0, 1.0);
+  float onF = onW * (1.6 - 0.6 * onW);
   vec3 c = mix(vec3(1.0, 0.56, 0.24), vec3(1.0, 0.80, 0.56), E * E) * pow(E, 1.35) * mix(0.09, 0.24, near) * (1.0 - far) * on;
   c += mix(vec3(1.0, 0.56, 0.24), vec3(1.0, 0.80, 0.56), Ef * Ef) * (pow(Ef, 2.4) * 1.05 + 0.06 * Ef) * far * onF;
   c += (vec3(1.0, 0.50, 0.17) * hf * hf * 0.26 + vec3(1.0, 0.80, 0.52) * smoothstep(0.70, 1.0, Ef) * 0.22) * far * smoothstep(0.02, 0.2, f) * onF;

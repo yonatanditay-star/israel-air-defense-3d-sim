@@ -679,7 +679,9 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
           '#include <project_vertex>',
           '#include <project_vertex>' + HAZE_VERTEX + '\nmvPosition.xyz *= (1.0 - uTilePull);\ngl_Position = projectionMatrix * mvPosition;'
         );
+      // Тени склонов есть только на плитках с рельефом: на закате и ночью с большой высоты они выглядели тёмными квадратами
       shader.fragmentShader = shader.fragmentShader
+        .replace('#include <color_fragment>', '#ifdef USE_COLOR\n  diffuseColor.rgb *= uTodOn > 0.5 ? mix(vColor, vec3(1.0), smoothstep(30.0, 100.0, uHazeCamPos.y)) : vColor;\n#endif')
         .replace('#include <common>', '#include <common>' + HAZE_FRAGMENT_PARS)
         .replace('#include <fog_fragment>', '#include <fog_fragment>' + (seaMode === 'tint' ? SEA_FRAGMENT : '') + HAZE_FRAGMENT);
       // Огромная плоская плитка проходит под камерой за спину. Там, где её отсекает плоскость камеры, у строки пикселей

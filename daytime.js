@@ -457,7 +457,7 @@ vec3 todSea(vec3 c, vec3 ray, vec3 v, vec3 n, float fr, float a0, float calm, ve
 
     // Раз в кадр: солнце и луна над той точкой, где сейчас камера, и свет для моделей
     update() {
-      const on = this.mode !== 'day' && !this.e.powerRunning; // ролики «Мощность» поставлены под дневной свет
+      const on = this.mode !== 'day' && !(this.e.powerRunning || this.e.trailerRunning || (this.e.power4 && this.e.power4.active)); // все ролики поставлены под дневной свет
       U.uTodOn.value = on ? 1 : 0;
       const sun = this.haze.uHazeSunDir.value, cam = this.e.camera.position;
       if (on) {

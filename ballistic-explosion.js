@@ -1,6 +1,6 @@
 // Взрыв баллистической ракеты («Гадр», «Шахаб-3») на земле: огненный шар, вал грунта, грибовидное облако и ударная волна.
-// Приём тот же, что во взрывах БПЛА и крылатой ракеты. Размеры в метрах «Гадра»; «Шахаб-3» крупнее на множитель scale. Время только simDt.
-// Высота облака идёт к оценке Чёрча H = 92,6·W^0,25 м (для ~500 кг — около 440 м через минуту).
+// Приём тот же, что во взрывах БПЛА и крылатой ракеты. Все «метры» ниже умножаются на scale: «Гадр» 0,56, «Шахаб-3» 0,627. Время только simDt.
+// Верх облака «Гадра» (~500 кг) около 105 м через 8 с и 150 м через 20 с: горячий клуб поднимается как z = 2,35·F^0,25·√t.
 (function () {
   const CFG = {
     pool: 4,
@@ -404,10 +404,10 @@
       float a = smoothstep(0.86, 0.22, dd) * (1.0 - smoothstep(0.6, 0.98, d)) * 0.93 * vInfo.y;
       if (a < 0.01) discard;
       vec3 col = mix(vec3(0.030, 0.027, 0.025), vec3(0.23, 0.18, 0.125), smoothstep(0.2, 0.75, dd + (n2.r - 0.5) * 0.35));
-      vec2 cp = vec2(vUv.x * ${CFG.scarStretch.toFixed(2)} + 0.45, vUv.y); // круглая воронка ~9 м в точке удара, позади середины следа
+      vec2 cp = vec2(vUv.x * ${CFG.scarStretch.toFixed(2)} + 0.45, vUv.y); // круглая воронка ~14 м в точке удара, позади середины следа
       float cd = length(cp);
-      float pit = 1.0 - smoothstep(0.12, 0.17, cd + (n2.a - 0.5) * 0.06);
-      float lip = smoothstep(0.13, 0.18, cd) * (1.0 - smoothstep(0.19, 0.30, cd));
+      float pit = 1.0 - smoothstep(0.22, 0.30, cd + (n2.a - 0.5) * 0.06);
+      float lip = smoothstep(0.23, 0.31, cd) * (1.0 - smoothstep(0.33, 0.50, cd));
       col = mix(col, vec3(0.018), pit) + lip * vec3(0.10, 0.078, 0.052) * (0.6 + 0.8 * n2.r);
       col *= mix(0.10, 1.0, smoothstep(-0.1, 0.25, uSunDir.y));
       gl_FragColor = vec4(col, a);
@@ -482,7 +482,7 @@
   const fit = (src, M) => src.replace(/const float U = [\d.]+;/, `const float U = ${M.toFixed(9)};`);
 
   class BallisticExplosion {
-    constructor(scene, sunDirUniform, volume = null, scale = 1) { // scale: «Гадр» 1, «Шахаб-3» 1,12 // volume — готовый шум взрыва БПЛА, чтобы не считать его дважды
+    constructor(scene, sunDirUniform, volume = null, scale = 1) { // volume — готовый шум взрыва БПЛА, чтобы не считать его дважды
       const T = window.THREE;
       const M = this.M = scale / 4000; // метр эффекта в единицах сцены
       this.scale = scale;
@@ -631,7 +631,7 @@
         const top = 36 * (1 - Math.exp(-t / 0.12)) + 52 * (Math.sqrt(t + 0.4) - 0.6325);
         const cap = 19 * (1 - Math.exp(-t / 0.07)) + 9 * (Math.sqrt(t + 0.5) - 0.7071);
         const fwd = u.uFling.value * (14 * (1 - Math.exp(-t / 0.55)) + 6 * (1 - Math.exp(-t / 5)));
-        const reach = 0, dust = 82 * (1 - Math.exp(-t / 0.7)) + 1.1 * t + 14;
+        const reach = 0, dust = 82 * (1 - Math.exp(-t / 0.7)) + 1.1 * t + 34;
         const H = Math.max(top, 56) + 22, W = Math.max(dust, cap * 1.5 + 16 + fwd * 0.5, 40);
         u.uBound.value.set(H * 0.45, Math.hypot(H * 0.55, W + reach * 0.5), 0);
         u.uDrift.value.set(reach * 0.5 + u.uDir.value.x * fwd * 0.5, 0, reach * 0.125 + u.uDir.value.y * fwd * 0.5);

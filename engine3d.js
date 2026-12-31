@@ -28,9 +28,20 @@
     nevatim: ['Неватим (Негев)', 31.208, 35.012, 0.06, 0.06],
     nevatimSouth: ['Неватим (Юг)', 31.208, 35.012, 0.06, 0.06]
   };
-  const scenarioAim = (key) => {
+  // Случайная точка района внутри зоны обороны: в поле ПВО не стреляет, и цель сценария пропала бы зря.
+  // Для баллистики синяя зона не подходит: «Железный купол» по боеголовкам не работает
+  const scenarioPoint = (lat, lon, dLat, dLon, ballistic = false) => {
+    let pt = [lat, lon];
+    for (let i = 0; i < 60; i++) {
+      pt = [lat + (Math.random() - 0.5) * dLat, lon + (Math.random() - 0.5) * dLon];
+      const rank = defenseRankAt(pt[0], pt[1]);
+      if (rank <= (ballistic ? DEFENSE_ZONE_PRIORITY.purple : DEFENSE_ZONE_PRIORITY.blue)) return pt;
+    }
+    return pt;
+  };
+  const scenarioAim = (key, ballistic = false) => {
     const [targetName, lat, lon, dLat, dLon] = SCENARIO_AIMS[key];
-    return { targetName, targetLatLon: [lat + (Math.random() - 0.5) * dLat, lon + (Math.random() - 0.5) * dLon] };
+    return { targetName, targetLatLon: scenarioPoint(lat, lon, dLat, dLon, ballistic) };
   };
   // Осмотр с места (ЛКМ / 1 палец): камера стоит, крутится только взгляд. 1 — «тащу панораму» (как Street View),
   // −1 — как в шутере (мышь вправо — взгляд вправо)
@@ -315,6 +326,10 @@ float hazeLimit(float d, float camKm, float elev) {
   }
   window.pointInPolygonXZ = pointInPolygonXZ;
   window.pointToPolygonDistSqXZ = pointToPolygonDistSqXZ;
+
+  // Приоритет зоны в точке (0 — красная … 3 — синяя), NO_ZONE_RANK — вне зон. Ставит движок при загрузке зон
+  const NO_ZONE_RANK = 9;
+  let defenseRankAt = () => NO_ZONE_RANK;
 
   const KV_FOLDED = 0.4; // размер боевого блока «Хец-3» под обтекателем, доля полного
   const LIMB_CONFIG = {
@@ -3571,6 +3586,26 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       });
       this._defenseZoneGrid = null;
       this._defenseZoneGridCount = -1;
+      defenseRankAt = (lat, lon) => {
+        const q = window.latLonToXZ(lat, lon);
+        const zone = this.resolveDefenseZoneAt(q.x, q.z);
+        return zone ? DEFENSE_ZONE_PRIORITY[zone.preset] ?? NO_ZONE_RANK : NO_ZONE_RANK;
+      };
+    }
+
+    // Точка падения с разбросом. Прицел в зоне обороны — ракета остаётся в зоне не ниже по приоритету (у края и в маленьких
+    // посёлках разброс сжимается); «пустая» цель сценария, наоборот, никогда не ложится в зону; прицел в поле — как есть
+    _scatterTarget(lat, lon, dLat, dLon, openArea = false) {
+      const want = defenseRankAt(lat, lon);
+      const TRIES = 24;
+      for (let i = 0; i < TRIES; i++) {
+        const k = 1 - i / TRIES;
+        const la = lat + (Math.random() - 0.5) * dLat * k;
+        const lo = lon + (Math.random() - 0.5) * dLon * k;
+        const rank = defenseRankAt(la, lo);
+        if (openArea ? rank === NO_ZONE_RANK : rank <= want) return [la, lo];
+      }
+      return [lat, lon];
     }
 
     _rebuildDefenseZoneGrid() {
@@ -16557,6 +16592,8 @@ ${LOG_V}${air}${traj}
         const rule = byId[sysId] || fallbackRules[sysId];
         if (rule) cascade.push(isBallistic && rule.maxRangeKm < 380 ? Object.assign({}, rule, { maxRangeKm: 380 }) : rule);
       }
+      // По БПЛА первым стреляет дешёвый «Железный купол», «Праща Давида» — запас: купола нет, он пуст или промахнулся
+      if (threat.modelType === 'uav') cascade.sort((a, b) => (b.id === 'iron-dome') - (a.id === 'iron-dome'));
       return cascade;
     }
 
@@ -16669,6 +16706,8 @@ ${LOG_V}${air}${traj}
         // Для баллистического каскада строго ждём окна пуска активного верхнего эшелона (Хец-3 → Хец-2 → Праща Давида),
         // чтобы нижний эшелон не стрелял раньше верхнего!
         if (isBallistic) return top;
+        // БПЛА ждёт «Железный купол», если батарея прикрывает место падения: «Праща» не должна опередить его издалека
+        if (threat.modelType === 'uav' && rule.id === 'iron-dome' && top.impactFromBatKm <= rule.maxRangeKm * 0.75) return top;
         if (!pendingHold) pendingHold = top;
       }
       return pendingHold;
@@ -16759,20 +16798,13 @@ ${LOG_V}${air}${traj}
       const spreadSign = spreadIdx % 2 === 0 ? 1 : -1;
       const spreadRing = Math.ceil(spreadIdx / 2);
       const hasCustomTarget = !!(customRoute || (fixedLauncher && fixedLauncher.targetLatLon));
-      let tLat = customRoute
-        ? customRoute.targetLatLon[0] + (Math.random() - 0.5) * 0.025
+      let [tLat, tLon] = customRoute
+        ? this._scatterTarget(customRoute.targetLatLon[0], customRoute.targetLatLon[1], 0.025, 0.025, !!customRoute.openArea)
         : fixedLauncher && fixedLauncher.targetLatLon
-          ? fixedLauncher.targetLatLon[0] + (Math.random() - 0.5) * 0.035
+          ? this._scatterTarget(fixedLauncher.targetLatLon[0], fixedLauncher.targetLatLon[1], 0.035, 0.035)
           : isBallisticThreat
-            ? 32.075 + (Math.random() - 0.5) * 0.085
-            : preset.targetLatLon[0] + (Math.random() - 0.5) * 0.08;
-      let tLon = customRoute
-        ? customRoute.targetLatLon[1] + (Math.random() - 0.5) * 0.025
-        : fixedLauncher && fixedLauncher.targetLatLon
-          ? fixedLauncher.targetLatLon[1] + (Math.random() - 0.5) * 0.035
-          : isBallisticThreat
-            ? 34.815 + (Math.random() - 0.5) * 0.055
-            : preset.targetLatLon[1] + (Math.random() - 0.5) * 0.055;
+            ? this._scatterTarget(32.075, 34.815, 0.085, 0.055)
+            : this._scatterTarget(preset.targetLatLon[0], preset.targetLatLon[1], 0.08, 0.055);
       let impactAreaLabel = customRoute
         ? customRoute.targetName || this._guessLocationName(tLat, tLon)
         : fixedLauncher && fixedLauncher.targetLatLon
@@ -17255,7 +17287,7 @@ const flash0 = this.particles.length;
           const sign = i % 2 === 0 ? 1 : -1;
           this.launchThreat('cruise', 0, false, {
             originLatLon: [32.3 + (Math.random() - 0.5) * 0.7, 39.8 + (Math.random() - 0.5) * 0.4],
-            targetLatLon: [31.92 + (Math.random() - 0.5) * 0.4, 34.92 + (Math.random() - 0.5) * 0.2],
+            targetLatLon: scenarioPoint(31.92, 34.92, 0.4, 0.2),
             targetName: 'Центр Израиля',
             peakHeightKmOverride: 0.45 + Math.random() * 0.3,
             doglegAmp: sign * (10 + Math.random() * 12),
@@ -17270,7 +17302,7 @@ const flash0 = this.particles.length;
         this._scheduleSimEvent(4 + i * 3.5, () => {
           this.launchThreat('ballisticMid', 0, false, {
             originLatLon: [33.6 + (Math.random() - 0.5) * 1.4, 49.7 + (Math.random() - 0.5) * 1.1],
-            ...scenarioAim(i % 2 === 0 ? 'nevatim' : 'gushDan'),
+            ...scenarioAim(i % 2 === 0 ? 'nevatim' : 'gushDan', true),
             peakHeightKmOverride: 185,
             initialT: 0.56 + Math.random() * 0.04
           });
@@ -17280,7 +17312,7 @@ const flash0 = this.particles.length;
         this._scheduleSimEvent(6 + i * 4.0, () => {
           this.launchThreat('ballisticSpace', 0, false, {
             originLatLon: [34.4 + (Math.random() - 0.5) * 1.6, 50.6 + (Math.random() - 0.5) * 1.1],
-            ...scenarioAim(i % 2 === 0 ? 'nevatim' : 'gushDan'),
+            ...scenarioAim(i % 2 === 0 ? 'nevatim' : 'gushDan', true),
             initialT: 0.52 + Math.random() * 0.04
           });
         });
@@ -17338,7 +17370,7 @@ const flash0 = this.particles.length;
         this._scheduleSimEvent(t1, () => {
           this.launchThreat('ballisticSpace', 0, false, {
             originLatLon: [pad[0] + (Math.random() - 0.5) * 0.25, pad[1] + (Math.random() - 0.5) * 0.25],
-            ...scenarioAim(i % 2 === 0 ? 'gushDan' : 'nevatimSouth'),
+            ...scenarioAim(i % 2 === 0 ? 'gushDan' : 'nevatimSouth', true),
             initialT: 0.50 + Math.random() * 0.04
           });
         });
@@ -17352,7 +17384,7 @@ const flash0 = this.particles.length;
         this._scheduleSimEvent(t2, () => {
           this.launchThreat('ballisticMid', 0, false, {
             originLatLon: [pad[0] + (Math.random() - 0.5) * 0.25, pad[1] + (Math.random() - 0.5) * 0.25],
-            ...scenarioAim(i % 2 === 0 ? 'gushDan' : 'nevatimSouth'),
+            ...scenarioAim(i % 2 === 0 ? 'gushDan' : 'nevatimSouth', true),
             peakHeightKmOverride: 215,
             speedKmSOverride: 3.45,
             initialT: 0.48 + Math.random() * 0.04
@@ -17395,7 +17427,7 @@ const flash0 = this.particles.length;
         this._scheduleSimEvent(i * 3, () => {
           this.launchThreat('ballisticMid', 0, false, {
             originLatLon: [33.5 + (Math.random() - 0.5) * 1.2, 49.5 + (Math.random() - 0.5) * 1.0],
-            targetLatLon: [32.08 + (Math.random() - 0.5) * 0.12, 34.82 + (Math.random() - 0.5) * 0.08],
+            targetLatLon: scenarioPoint(32.08, 34.82, 0.12, 0.08, true),
             targetName: 'Гуш-Дан',
             peakHeightKmOverride: 165,
             initialT: 0.54
@@ -17406,7 +17438,7 @@ const flash0 = this.particles.length;
         this._scheduleSimEvent(4 + i * 5, () => {
           this.launchThreat('ballisticSpace', 0, false, {
             originLatLon: [34.5 + (Math.random() - 0.5) * 1.0, 50.6 + (Math.random() - 0.5) * 0.9],
-            targetLatLon: [32.08 + (Math.random() - 0.5) * 0.12, 34.82 + (Math.random() - 0.5) * 0.08],
+            targetLatLon: scenarioPoint(32.08, 34.82, 0.12, 0.08, true),
             targetName: 'Гуш-Дан',
             initialT: 0.50
           });
@@ -17416,7 +17448,7 @@ const flash0 = this.particles.length;
         this._scheduleSimEvent(i * 4, () => {
           this.launchThreat('cruise', 0, false, {
             originLatLon: [32.6 + (Math.random() - 0.5) * 0.9, 39.2 + (Math.random() - 0.5) * 0.8],
-            targetLatLon: [32.08 + (Math.random() - 0.5) * 0.15, 34.82 + (Math.random() - 0.5) * 0.10],
+            targetLatLon: scenarioPoint(32.08, 34.82, 0.15, 0.10),
             targetName: 'Центр Израиля',
             peakHeightKmOverride: 0.4 + Math.random() * 0.25, // крылатая идёт низко, а не на 10 км
             initialT: 0.68
@@ -17434,7 +17466,7 @@ const flash0 = this.particles.length;
       const openAreas = [
         { name: 'Средиземное море', lat: 32.95, lon: 34.82 },
         { name: 'Средиземное море', lat: 32.85, lon: 34.80 },
-        { name: 'Открытая местность (Галилея)', lat: 32.88, lon: 35.41 },
+        { name: 'Открытая местность (Галилея)', lat: 32.905, lon: 35.45 },
         { name: 'Открытая местность (Голаны)', lat: 33.02, lon: 35.64 }
       ];
 
@@ -17686,7 +17718,10 @@ const flash0 = this.particles.length;
       ic.threat.assignedSystem = null;
       ic.threat.assignedRule = null;
       ic.threat.lastBmcCheckSim = -1; // немедленная передача следующему эшелону в каскаде без зависания
-      if (sid === 'iron-dome' && this._simFxOn()) ic.threat.ironDomeMissed = true;
+      // После «Купола» цель летит до земли; только БПЛА ещё может взять «Праща Давида», если зона её допускает и она не стреляла
+      const slingLeft = ic.threat.modelType === 'uav' && !ic.threat.failedSystems.has('davids-sling') &&
+        this._getZoneDefenseChain(ic.threat).some((r) => r.id === 'davids-sling');
+      if (sid === 'iron-dome' && this._simFxOn() && !slingLeft) ic.threat.ironDomeMissed = true;
       this._log(`ПРОМАХ · ${ic.system.name}`, `КПД ${ic.pkPct}% — цель «${ic.threat.label}» ушла от перехватчика`, '#f59e0b');
       this._emitThreats();
     }
@@ -18425,7 +18460,11 @@ const flash0 = this.particles.length;
       this._spawnExplosionFX(pos, colorHex, isMiss, threat.modelType, impulse, threat, ic);
 
       if (isMiss) {
-        if (!threat.openArea) {
+        const heavy = threat.modelType === 'ballistic' || threat.modelType === 'ghadr';
+        if (!threat.openArea && !this.resolveDefenseZoneAt(threat.target.x, threat.target.z, heavy ? 0.2 : 0)) {
+          // ПВО пропустила цель намеренно: это не прорыв и не попадание по городу
+          this._log('ПАДЕНИЕ ВНЕ ЗОН ОБОРОНЫ', `${threat.label} → ${threat.impactArea || 'поле/море'}`, '#64748b');
+        } else if (!threat.openArea) {
           this.stats.missed += 1;
           if (this.scenarioRuntime) this.scenarioRuntime.cityHits += 1;
           this._log(`ПРОРЫВ: ${threat.label}`, `Попадание: ${threat.impactArea || 'район цели'}`, '#ef4444');

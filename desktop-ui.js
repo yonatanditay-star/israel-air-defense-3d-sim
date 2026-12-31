@@ -32,6 +32,7 @@
     'Зоны обороны': 'Defense zones', 'Легенда зон обороны': 'Defense zones legend',
     'Красный': 'Red', 'Оранжевый': 'Orange', 'Фиолетовый': 'Purple', 'Синий': 'Blue',
     'Железный купол не работает по БЧ (Шахаб-3 / Гадр).': 'Iron Dome never engages ballistic warheads (Shahab-3 / Ghadr).',
+    'По БПЛА первым стреляет Железный купол, Праща Давида в запасе.': 'Against UAVs Iron Dome fires first, David\'s Sling is the backup.',
     'Полупрозрачные зоны приоритета ПВО на карте (красная, оранжевая, фиолетовая, синяя).': 'Semi-transparent priority defense zones on the map (red, orange, purple, blue).',
     'Пусковые установки': 'Launch sites', 'Новая пусковая': 'New launch site', 'Метки пусковых на карте': 'Launch site markers',
     'Батарей пока нет. Поставьте первую на карту.': 'No batteries yet. Place the first one on the map.',
@@ -492,6 +493,7 @@
         add(list, line);
       });
       add(list, el('div', 'u-zone-note', t('Железный купол не работает по БЧ (Шахаб-3 / Гадр).')));
+      add(list, el('div', 'u-zone-note', t('По БПЛА первым стреляет Железный купол, Праща Давида в запасе.')));
     };
     add(tip, list);
     attachPopover(infoBtn, tip, renderLegend, wrap);

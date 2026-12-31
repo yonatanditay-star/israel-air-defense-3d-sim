@@ -128,7 +128,9 @@
       vec3 sh = mix(vec3(0.56, 0.61, 0.70), vec3(0.80, 0.83, 0.88), shade);
       vec3 c = mix(sh, vec3(1.0, 0.99, 0.965), smoothstep(0.12, 0.82, lit));
       c = mix(c, c * vec3(0.80, 0.68, 0.53), dust);
-      c += vec3(1.0, 0.52, 0.16) * glow * 0.3 * (0.6 + 0.6 * tex);
+      float tk = todK(uHazeSunDir);
+      if (tk > 0.0) c *= mix(vec3(1.0), todIllum(n, uHazeSunDir, vRay, max(cameraPosition.y + vRay.y, 0.0) * 4.0), tk);
+      c += vec3(1.0, 0.52, 0.16) * glow * mix(0.3, 0.55, tk) * (0.6 + 0.6 * tex);
       return mix(c, hazeAirColor(vRay, uHazeSunDir), vHaze);
     }
     vec3 smokeColor(vec3 n, float tex, float glow, float dust) { return smokeColorS(n, tex, glow, dust, 0.0); }`;

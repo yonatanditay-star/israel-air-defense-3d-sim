@@ -168,15 +168,18 @@
     uHazeSunDir: { value: SUN_DIRECTION },
     uSeaNoise: { value: null }, // общий шум облаков, для ряби на море
     uSeaTime: { value: 0 },
-    uDetail: { value: 0 } // микрорельеф земли вблизи (только сценарии с cfg.groundDetail)
+    uDetail: { value: 0 }, // микрорельеф земли вблизи (только сценарии с cfg.groundDetail)
+    ...window.DayTime.UNIFORMS // закат и ночь (daytime.js)
   };
   // Цвет воздуха у горизонта: общий для неба, рельефа и облаков, чтобы даль сливалась с небом без силуэтов
-  const HAZE_COLOR_GLSL = `
+  const HAZE_COLOR_GLSL = `${window.DayTime.GLSL}
 vec3 hazeAirColor(vec3 rd, vec3 sun) {
   float s = 0.5 + 0.5 * dot(rd.xz, sun.xz) / max(length(rd.xz) * length(sun.xz), 1e-5);
   // Вдали от солнца прохладный голубой (Рэлей), к солнцу — мягкий тёплый молочно-золотистый (Ми)
   vec3 c = mix(vec3(0.50, 0.67, 0.89), vec3(0.62, 0.76, 0.92), s * s);
-  return mix(c, vec3(0.86, 0.87, 0.88), ${glslNum(VISUAL_ATMOSPHERE_CONFIG.haze.mieStrength)} * pow(s, 9.0));
+  c = mix(c, vec3(0.86, 0.87, 0.88), ${glslNum(VISUAL_ATMOSPHERE_CONFIG.haze.mieStrength)} * pow(s, 9.0));
+  float tk = todK(sun);
+  return tk > 0.0 ? mix(c, todSky(rd, 0.0, sun, 0.0) * 0.96, tk) : c;
 }
 // Ближний и средний план чистые: дымка набирает силу постепенно
 float hazeNear(float dKm) { return smoothstep(${glslNum(VISUAL_ATMOSPHERE_CONFIG.haze.startDistance)}, ${glslNum(VISUAL_ATMOSPHERE_CONFIG.haze.fullDistance)}, dKm); }
@@ -367,6 +370,7 @@ float gdNoise(vec2 q) {
 // Октава гаснет сама, когда её зерно мельче пикселя: ни ряби, ни переключения по высоте
 float gdOct(vec2 q) { vec2 w = fwidth(q); return gdNoise(q) * (1.0 - smoothstep(0.35, 1.4, sqrt(w.x * w.y) + 0.025 * max(w.x, w.y))); }
 ${HAZE_COLOR_GLSL}
+${window.DayTime.GROUND}
 // Оптическая толщина слоя с высотой однородной атмосферы sh (км) на отрезке длиной d (км) между высотами h0 и h1
 float hazeDepth(float d, float h0, float h1, float sh) {
   float dh = h1 - h0;
@@ -484,9 +488,16 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
     float glint = exp(-t2 / rough) * mix(1.15, 0.75, calm);
     sea += vec3(1.0, 0.89, 0.70) * glint * ${glslNum(VISUAL_ATMOSPHERE_CONFIG.water.waterGlintIntensity)} * (1.0 + (a0 - 0.45) * 0.7 * ripple);
     sea = mix(sea, vec3(0.17, 0.37, 0.64), ${glslNum(VISUAL_ATMOSPHERE_CONFIG.water.waterOrbitalVeil)} * smoothstep(15.0, 160.0, uHazeCamAltKm));
+    if (uTodOn > 0.5) sea = mix(sea, todSea(gl_FragColor.rgb, vHazeWorld - uHazeCamPos, seaV, seaN, fr, a0, calm, sp), todK(uHazeSunDir));
     gl_FragColor.rgb = mix(gl_FragColor.rgb, sea, gSea);
   }`;
   const HAZE_FRAGMENT = `
+  float todEl = 90.0;
+  if (uTodOn > 0.5) { // закат и ночь: у каждой точки земли своя высота солнца
+    todEl = todLocal(vHazeWorld);
+    if (todEl < 17.0) gl_FragColor.rgb = mix(todLand(gl_FragColor.rgb, vHazeWorld, vHazeWorld - uHazeCamPos, todEl), gl_FragColor.rgb, gSea);
+    if (todEl < 6.0) gl_FragColor.rgb += todLights(vHazeWorld, todEl, 1.0 - gSea);
+  }
   if (uDetail > 0.0 && uHazeCamAltKm < 7.0) {
     vec2 gd = vHazeWorld.xz;
     float gdK = uDetail * (1.0 - smoothstep(1.5, 7.0, uHazeCamAltKm)) * (1.0 - gSea);
@@ -502,9 +513,10 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
     // У земли на 45 км даль в дымке, к 75 км пропадает и рельеф, и силуэты гор. Конечный цвет —
     // ровно цвет неба за горой (hazeAirColor), поэтому виден воздух, а не закрашенный склон
     float hzMix = hazeAmount(hzRay, hzGroundKm, hzDistKm);
-    vec3 hzAir = mix(vec3(0.52, 0.68, 0.90), hazeAirColor(hzRay, uHazeSunDir), smoothstep(0.0, 0.8, hzMix));
+    float hzTod = todK(uHazeSunDir);
+    vec3 hzAir = mix(vec3(0.52, 0.68, 0.90), hazeAirColor(hzRay, uHazeSunDir), max(smoothstep(0.0, 0.8, hzMix), hzTod));
     float hzFog = uHazeInCloud * (1.0 - exp(-hzDistKm / 2.5));
-    gl_FragColor.rgb = mix(mix(gl_FragColor.rgb, hzAir, hzMix), vec3(0.90, 0.92, 0.95), hzFog);
+    gl_FragColor.rgb = mix(mix(gl_FragColor.rgb, hzAir, hzMix), vec3(0.90, 0.92, 0.95) * mix(vec3(1.0), todIllum(vec3(0.0, 1.0, 0.0), uHazeSunDir, vec3(0.0), uHazeCamAltKm), hzTod), hzFog);
   }`;
 
   // Выравнивание швов мозаики EOX (Сирия, Ирак, Иордания, север Саудовской Аравии, Кувейт): в мозаике соседние
@@ -1642,6 +1654,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       this.reentryBowTex = this._makeReentryBowTexture();
       this._buildMapLayers();
       this._buildAtmosphere();
+      this.dayTime = new window.DayTime(this, HAZE_UNIFORMS, HAZE_COLOR_GLSL); // день, закат, ночь (daytime.js)
       this._buildVacuumHaloPool();
       this._buildExoHaloPool(); // Тип C: гало высотного перехвата
       this._buildLiquidPlumePool();
@@ -1792,6 +1805,8 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       this.sunLight = sun;
       const rim = new THREE.DirectionalLight(0x7dd3fc, 0.48);
       rim.position.set(-SUN_DIRECTION.x * 300, 160, -SUN_DIRECTION.z * 300); // холодный отсвет неба с теневой стороны
+      this.hemiLight = hemi;
+      this.rimLight = rim;
       this.scene.add(hemi, sun, rim);
     }
 
@@ -1947,8 +1962,15 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
           // край полосы на большой высоте синеет, а не сереет на фоне чёрного неба
           finalCol = mix(finalCol, mix(vec3(0.14, 0.38, 0.85), hazeAirColor(rd, uHazeSunDir), mix(1.0, hazeBand, smoothstep(10.0, 25.0, camAltKm))), hazeBand);
           alpha = mix(alpha, 1.0, hazeBand);
+          float tk = todK(uSunDir);
+          vec3 fogCol = vec3(0.90, 0.92, 0.95);
+          if (tk > 0.0) { // закат, сумерки, ночь (daytime.js); с высоты небо чёрное, у горизонта светится лимб
+            finalCol = mix(finalCol, todSky(rd, max(rd.y + hazeHorizon(camAltKm), 0.0), uSunDir, camAltKm), tk);
+            alpha = mix(alpha, 1.0 - smoothstep(30.0, 95.0, camAltKm), tk);
+            fogCol *= mix(vec3(1.0), todIllum(vec3(0.0, 1.0, 0.0), uSunDir, vec3(0.0), camAltKm), tk);
+          }
           // Внутри облака его туман закрывает и небо
-          finalCol = mix(finalCol, vec3(0.90, 0.92, 0.95), uHazeInCloud);
+          finalCol = mix(finalCol, fogCol, uHazeInCloud);
           alpha = mix(alpha, 1.0, uHazeInCloud);
 
           if (alpha < 0.002) discard;
@@ -2020,6 +2042,14 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
             float vis = smoothstep(-0.002, 0.004, horizon) * (1.0 - uInCloud);
             // Свет замещает синеву неба, а не складывается с ней: ореол тёплый, а не бирюзовый
             float k = clamp(disc + halo * 1.15, 0.0, 1.0) * vis;
+            float tk = todK(uSunDirection);
+            if (tk > 0.0) { // низкое солнце: рыжий диск и широкое тёплое сияние, в космосе диск снова белый
+              vec3 glow = todGlow(a, todDeg(uSunDirection.y)) * (1.0 - space * 0.9) * (1.0 - smoothstep(24.0, 33.0, a)) * (1.0 - uInCloud) * smoothstep(-0.004, 0.006, horizon);
+              vec4 low = vec4(glow * (1.0 - disc * vis) + mix(vec3(1.0, 0.95, 0.74), vec3(1.0, 0.98, 0.93), space) * disc * vis, disc * vis);
+              vec4 noon = vec4(min(mix(vec3(1.0, 0.92, 0.74), vec3(1.0, 0.985, 0.93), clamp(disc + halo, 0.0, 1.0)), 1.0) * k, k);
+              gl_FragColor = mix(noon, low, tk);
+              return;
+            }
             if (k < 0.004) discard;
             gl_FragColor = vec4(min(mix(vec3(1.0, 0.92, 0.74), vec3(1.0, 0.985, 0.93), clamp(disc + halo, 0.0, 1.0)), 1.0) * k, k);
           }`,
@@ -2124,7 +2154,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
             float x = e / (e < 0.0 ? 0.016 : 0.024);
             float k = 0.92 * exp(-x * x) * smoothstep(12.0, 40.0, uCamAltKm) * (1.0 - uInCloud);
             if (k < 0.004) discard;
-            vec3 col = mix(hazeAirColor(rd, uSunDirection), uDay * 0.9, smoothstep(-0.006, 0.030, e));
+            vec3 col = mix(hazeAirColor(rd, uSunDirection), uDay * 0.9 * mix(vec3(1.0), todSky(rd, 0.0, uSunDirection, 0.0) * 0.6, todK(uSunDirection)), smoothstep(-0.006, 0.030, e));
             gl_FragColor = vec4(col + (fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) - 0.5) / 255.0 / max(k, 0.25), k);
           }`,
         side: THREE.BackSide,
@@ -2161,6 +2191,11 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
         this.limbMesh.visible = this.showAtmosphere;
         this.sunMesh.visible = this.showAtmosphere;
       }
+    }
+
+    // Режим видимости: 'day' | 'sunset' | 'night'
+    setDayMode(mode) {
+      return this.dayTime.set(mode);
     }
 
     setShowHaze(val) {
@@ -3119,6 +3154,8 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
             // Облака белые: тень в основании только лёгкая, для объёма, без серых масс
             L = 0.45 + 0.55 * mix(L, 1.0, vAbove * 0.6) * mix(0.9, 1.0, vTint);
             vec3 col = mix(vec3(0.76, 0.80, 0.88), vec3(1.0, 0.99, 0.96), smoothstep(0.45, 0.98, L));
+            float tk = todK(uHazeSunDir);
+            if (tk > 0.0) col *= mix(vec3(1.0), todIllum(vec3(0.0, 2.0 * L - 1.0, 0.0), uHazeSunDir, vRay, 3.0), tk);
             col = mix(col, hazeAirColor(vRay, uHazeSunDir), vHaze);
             gl_FragColor = vec4(col * alpha, alpha);
             #include <logdepthbuf_fragment>
@@ -6412,7 +6449,8 @@ ${LOG_V}${air}${traj}
       // «День / ночь» по фону: та же логика высоты камеры, что и inGroundSky в шейдере атмосферы
       const camAltKm = Math.max(0, this.camera.position.y / window.KM_TO_UNITS);
       const t = Math.min(1, Math.max(0, (camAltKm - 10) / (68 - 10)));
-      const groundSky = this.showAtmosphere ? 1 - t * t * (3 - 2 * t) : 0;
+      const sunUp = Math.min(1, Math.max(0, (this.atmosphereUniforms.uSunDir.value.y + 0.1) / 0.3)); // закат и ночь: фон тёмный и у земли
+      const groundSky = this.showAtmosphere ? (1 - t * t * (3 - 2 * t)) * sunUp : 0;
       const ovr = this.vacuumHaloNightOverride;
       this.haloSharedUniforms.uNight.value = ovr === null || ovr === undefined ? 1 - groundSky : Math.min(1, Math.max(0, ovr));
       this.haloSharedUniforms.uBrightness.value = VACUUM_HALO_VFX_CONFIG.brightness;
@@ -6853,6 +6891,7 @@ ${LOG_V}${air}${traj}
         blending: additive ? THREE.AdditiveBlending : THREE.NormalBlending,
         depthWrite: false
       });
+      if (!additive && this.dayTime.lit) mat.color.multiplyScalar(this.dayTime.shade); // пыль и дым сами не светятся
       const sprite = new THREE.Sprite(mat);
       sprite.position.copy(pos);
       sprite.scale.setScalar(startScale);
@@ -19912,6 +19951,7 @@ const flash0 = this.particles.length;
       if (this.ghadrExplosion) this.ghadrExplosion.shake(this.camera, simDt);
       if (this.ballisticExplosion) this.ballisticExplosion.shake(this.camera, simDt);
       this.spentStages.draw();
+      this.dayTime.update(); // солнце над точкой, где сейчас камера
       this._drawVacuumHalos();
       this._drawExoHalos();
       this._drawAtmoIntercepts();

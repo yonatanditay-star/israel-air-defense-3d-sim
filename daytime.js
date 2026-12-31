@@ -150,9 +150,9 @@ vec3 todLights(vec3 p, float el, float land) {
   mat2 inv = mat2(dy.y, -dx.y, -dy.x, dx.x) / (abs(det) < 1e-14 ? 1e-14 : det);
   // Вблизи горят отдельные огни, издали город светится пятном
   float far = smoothstep(0.004, 0.12, f);
-  vec3 c = mix(vec3(1.0, 0.56, 0.24), vec3(1.0, 0.80, 0.56), E * E) * mix(pow(E, 1.35) * 0.10, pow(E, 2.1) * 1.15 + 0.10 * E, far);
-  float l = log2(max(f * 5.0, 0.011) / 0.011), n = floor(l), b = smoothstep(0.0, 1.0, l - n);
   float near = uNlNear > 0.0 ? smoothstep(0.55 * uNlNear, uNlNear, distance(p, uHazeCamPos)) : 1.0;
+  vec3 c = mix(vec3(1.0, 0.56, 0.24), vec3(1.0, 0.80, 0.56), E * E) * mix(pow(E, 1.35) * mix(0.09, 0.24, near), pow(E, 2.1) * 1.15 + 0.10 * E, far);
+  float l = log2(max(f * 5.0, 0.011) / 0.011), n = floor(l), b = smoothstep(0.0, 1.0, l - n);
   if (far < 1.0 && near > 0.0) c += near * (nlDots(p.xz, inv, 0.011 * exp2(n), E) * (1.0 - b) + nlDots(p.xz + 3.7, inv, 0.011 * exp2(n + 1.0), E) * b) * (1.0 - far) * 1.15;
   return c * on;
 }
@@ -185,6 +185,14 @@ vec3 todSea(vec3 c, vec3 ray, vec3 v, vec3 n, float fr, float a0, float calm, ve
   if (uTodMoon.y > 0.0) {
     float hn = max(dot(normalize(v + uTodMoon), n), 1e-3), q = (1.0 - hn * hn) / (hn * hn);
     sea += vec3(0.55, 0.64, 0.85) * exp(-q / mix(0.020, 0.045, calm)) * 0.16 * (1.0 + 1.4 * wv) * (1.0 - t);
+  }
+  // Огни берега тянутся по воде дорожками
+  float ln = smoothstep(2.0, -7.0, el) * uNlOn * smoothstep(0.02, 0.30, fr);
+  if (ln > 0.01) {
+    vec2 d = normalize(ray.xz);
+    float s = nlAt(vHazeWorld.xz + d * 0.15) + nlAt(vHazeWorld.xz + d * 0.45) * 0.7 + nlAt(vHazeWorld.xz + d * 1.0) * 0.4;
+    float az = atan(d.x, d.y) * 260.0, st = nlHash(vec2(floor(az), 3.0)) * (1.0 - abs(fract(az) * 2.0 - 1.0)); // у каждого яркого огня своя полоса
+    sea += vec3(1.0, 0.66, 0.34) * s * ln * (0.05 + 0.30 * st * st) * max(1.0 + 2.2 * wv, 0.0);
   }
   return todSoft(max(sea, 0.0));
 }`;

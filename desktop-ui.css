@@ -73,6 +73,7 @@ body.hud-hidden .u-root, body.trailer-active .u-root { display: none; }
 :is(.u-root, .u-veil) input[type=range]::-moz-range-progress { height: 4px; border-radius: 2px; background: var(--c0); }
 :is(.u-root, .u-veil) input[type=range]::-moz-range-thumb { width: 14px; height: 14px; border-radius: 50%; background: #fff; border: 0; }
 .u-seg { display: flex; flex: 1; padding: 3px; border-radius: 9px; background: var(--field); }
+.u-seg + .u-seg { margin-top: 6px; }
 :is(.u-root, .u-veil) .u-seg button { flex: 1; padding: 5px 6px; border-radius: 7px; color: var(--text-muted); white-space: nowrap; }
 .u-seg button:hover { color: #fff !important; }
 :is(.u-root, .u-veil) .u-seg button[aria-pressed=true] { background: var(--picked); color: #fff; }

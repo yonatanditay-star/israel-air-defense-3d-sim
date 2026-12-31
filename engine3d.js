@@ -19,6 +19,7 @@
   // экранная позиция не меняется, меняется только глубина), устаревший тайл — ещё на полшага дальше. Самый точный слой
   // остаётся на истинной глубине, поэтому границы, круги и метки над рельефом не уходят под карту.
   const TILE_PULL_STEP = 0.0025;
+  const TERRAIN_Z = 0.91; // горы в формуле рельефа складываются из перекрывающихся холмов и выходят на ~10% выше: с этой поправкой Хермон 2,8 км, как на самом деле
   const FLYER_CLEARANCE_KM = 0.15; // запас высоты БПЛА и крылатых над рельефом
   const FLYER_DIVE_KM = 2; // последние километры: снижение с обхода холмов прямо к цели
   // Районы целей в сценариях: координаты совпадают с подписью (раньше «Неватим» падал под Тель-Авивом)
@@ -395,7 +396,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
   gl_FragColor.a *= mix(smoothstep(-0.0005, 0.002, (uHazeCamPos.y - vHazeWorld.y) / max(distance(vHazeWorld, uHazeCamPos), 1e-4)), 1.0, smoothstep(0.1, 0.6, uHazeCamAltKm));
   if (uHazeOn > 0.5) {
     vec3 hzRay = vHazeWorld - uHazeCamPos;
-    gl_FragColor.a *= 1.0 - hazeAmount(hzRay, max(vHazeWorld.y, 0.0) * 2.7586, length(hzRay) * 4.0);
+    gl_FragColor.a *= 1.0 - hazeAmount(hzRay, max(vHazeWorld.y, 0.0) * 4.0, length(hzRay) * 4.0);
     gl_FragColor.a *= 1.0 - smoothstep(0.3, 0.8, uHazeInCloud * (1.0 - exp(-length(hzRay) * 1.6)));
   }`);
     };
@@ -496,7 +497,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
   if (uHazeOn > 0.5) {
     vec3 hzRay = vHazeWorld - uHazeCamPos;
     float hzDistKm = length(hzRay) * 4.0;                    // 1 ед. сцены = 0,25 км
-    float hzGroundKm = max(vHazeWorld.y, 0.0) * 2.7586;      // рельеф поднят в 1,45 раза
+    float hzGroundKm = max(vHazeWorld.y, 0.0) * 4.0; // высота земли, км
     // У земли на 45 км даль в дымке, к 75 км пропадает и рельеф, и силуэты гор. Конечный цвет —
     // ровно цвет неба за горой (hazeAirColor), поэтому виден воздух, а не закрашенный склон
     float hzMix = hazeAmount(hzRay, hzGroundKm, hzDistKm);
@@ -947,6 +948,16 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
     streak: { gravityMul: 2, dragPerSec: [8, 32], sag: 0.32, bend: 0.2, impulseBias: 0.4, minPx: 1.1 }, // торможение: [разреженный воздух, у земли] — 90% пути за ~0,1 с; sag — провисание следа, bend — изгиб вбок, доли длины. streakKm считается от центра: «усы» лишь немного выходят за клуб
     debris: { sizeKm: [0.0008, 0.0024], gravityMul: 2.2, minPx: 1.6 },
     shock: { fadeAltKm: [10, 15], alpha: 0.075 },
+    // Обычная игра: размер клуба считается от энергии взрыва. Огненный шар 3,6·W^(1/3) м у земли, в разреженном воздухе
+    // шире как (p0/p)^(1/3); дым через секунду в smoke раз шире шара — так же, как у взрывов этой игры на земле.
+    // chargeKg — тротил перехватчика («Праща Давида» без взрывчатки: энергия удара корпусом), targetKg — заряд цели, share — его доля, которая срабатывает
+    blast: {
+      chargeKg: { 'iron-dome': 5, 'davids-sling': 40, 'arrow-2': 150 },
+      targetKg: { rocket: 6.4, uav: 40, cruise: 300, ghadr: 500, ballistic: 700 },
+      share: 0.5, smoke: 2.5, scaleHeightKm: 7.6,
+      seen: { 'iron-dome': 0.65, 'davids-sling': 0.8, 'arrow-2': 0.72 }, // какую долю расчётной сферы занимает видимый дым
+      minPx: 1.2 // издалека клуб не меньше этого радиуса на экране, но и не больше прежнего
+    },
     renderOrder: 23.2,
     classes: {
       'iron-dome': { // боевая часть с подрывом: самый плотный клуб, копоть, много «усов» с загибом вниз
@@ -1643,8 +1654,8 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       this.cruiseExplosion = window.CruiseExplosion && gl2 ? new window.CruiseExplosion(this.scene, this.atmosphereUniforms.uSunDir, blastVol) : null;
       this.gradExplosion = window.GradExplosion && this.groundImpact && gl2 ? new window.GradExplosion(this.scene, this.atmosphereUniforms.uSunDir, blastVol) : null;
       // «Гадр» и «Шахаб-3» у земли: грибовидный взрыв с ударной волной (ballistic-explosion.js), «Шахаб» на 12% крупнее
-      this.ghadrExplosion = window.BallisticExplosion && gl2 ? new window.BallisticExplosion(this.scene, this.atmosphereUniforms.uSunDir, blastVol, 1) : null;
-      this.ballisticExplosion = window.BallisticExplosion && gl2 ? new window.BallisticExplosion(this.scene, this.atmosphereUniforms.uSunDir, blastVol, 1.12) : null;
+      this.ghadrExplosion = window.BallisticExplosion && gl2 ? new window.BallisticExplosion(this.scene, this.atmosphereUniforms.uSunDir, blastVol, 0.56) : null;
+      this.ballisticExplosion = window.BallisticExplosion && gl2 ? new window.BallisticExplosion(this.scene, this.atmosphereUniforms.uSunDir, blastVol, 0.627) : null;
       // прежний дым РСЗО не рисуется; звук с задержкой и след гари по-прежнему ведёт groundImpact
       if (this.gradExplosion) this.groundImpact.slots.forEach((s) => s.mesh.layers.disableAll());
       // Звук удара БПЛА (uav-impact-audio.js): записи декодируются заранее, задержка идёт по simDt
@@ -3994,8 +4005,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
     _terrainFormulaY(wx, wz) {
       if (!this.showTerrain3D) return 0;
       const ll = window.xzToLatLon(wx, wz);
-      // Реалистичные относительные высоты USGS/SRTM с аккуратным коэффициентом рельефа 1.45× для чёткого 3D-объёма
-      return this.getTerrainHeightKm(ll.lat, ll.lon) * window.KM_TO_UNITS * 1.45;
+      return this.getTerrainHeightKm(ll.lat, ll.lon) * window.KM_TO_UNITS * TERRAIN_Z;
     }
 
     // ПУ угрозы встаёт на землю в точке (x, z): модель, база для меток и камеры, точка пуска, габарит для дыма
@@ -5968,7 +5978,7 @@ ${LOG_V}${air}${traj}
       if (!cls || !this.atmoPool) { this._spawnParticle(pos, new THREE.Vector3(), 0xffb703, 0.002, 0.012, 0.45, true, 0.85); return; }
       this._spawnAtmoIntercept(pos, cls, 'other', ic.velDir || null, null, ic);
       const q = this.atmoActive[this.atmoActive.length - 1].q;
-      q.r0 *= 0.55; q.r1 *= 0.55; q.rb *= 0.55; q.life *= 0.5;
+      q.r0 *= 0.55; q.r1 *= 0.55; q.rb *= 0.55; q.wide *= 0.55; q.life *= 0.5;
       if (this.soundEnabled && !this.trailerRunning && this._ensureRocketAudio()) {
         this.interceptAudio.emit(pos.x, pos.y, pos.z, altKm, sys === 'davids-sling' || sys === 'arrow-2' ? sys : 'iron-dome', 0.55);
       }
@@ -6009,6 +6019,17 @@ ${LOG_V}${air}${traj}
       q.r1 = Math.max(q.r0, Math.min(this._atmoAt(P.altKm, P.rEndKm, altKm) * jit, agl)); // низко над землёй клуб не уходит под рельеф
       // В замедленном кинокадре камера стоит в 96 м: клуб раскрывается до rStartKm, чтобы её не накрыло сразу
       q.rb = q.r0 + (q.r1 - q.r0) * (this.cinematicIntercept && this.slowMoHoldTimer > 0 ? 0 : cfg.cloud.blastFrac);
+      q.wide = q.rb;
+      let small = 1; // во сколько раз клуб меньше таблицы: «усы» уменьшаются вместе с ним
+      if (this._simFxOn()) {
+        const B = cfg.blast, kg = B.chargeKg[cls] + B.share * (B.targetKg[modelType] || 0);
+        const wideM = 3.6 * Math.cbrt(kg) * Math.exp(altKm / B.scaleHeightKm / 3) * B.smoke;
+        q.wide = q.r0 + (q.r1 - q.r0) * cfg.cloud.blastFrac;
+        q.rb = Math.min((wideM / 1000 / (2 * 0.8 * B.seen[cls])) * jit, q.wide);
+        small = q.rb / q.wide;
+        q.r0 = q.rb * 0.7;
+        q.r1 = q.rb * 2;
+      }
       q.life = this._atmoAt(P.altKm, P.cloudLifeSec, altKm) * (vary ? 1 + vary * (Math.random() - 0.5) : jit);
       q.dens = this._atmoAt(P.altKm, P.density, altKm) * (1 - vary * Math.random());
       q.soft = P.soft ? 0.6 + 0.8 * Math.random() : 0;
@@ -6068,7 +6089,7 @@ ${LOG_V}${air}${traj}
       const nStreak = Math.min(cfg.maxStreaks - 2, cnt(P.streaks));
       const FX = SIM_SLOWMO_FX_CONFIG;
       const simFx = this._simFxOn();
-      const lenCap = simFx && this.savedCamBeforeSlowMo && altKm < EXO_INTERCEPT_HALO_CONFIG.minAltKm ? FX.streakMaxKm * U : Infinity;
+      const lenCap = simFx && this.savedCamBeforeSlowMo ? FX.streakMaxKm * U : Infinity;
       e.u.uSag.value = P.sag !== undefined ? P.sag : cfg.streak.sag;
       e.u.uWob.value = P.wobble !== undefined ? P.wobble : 1;
       e.u.uCone.value = P.cone || 0;
@@ -6088,11 +6109,11 @@ ${LOG_V}${air}${traj}
           dirRnd().multiplyScalar(0.55).add(T.v).addScaledVector(imp, cfg.streak.impulseBias).normalize();
           if (P.upScale !== undefined && d.y > 0) { d.y *= P.upScale; d.normalize(); }
           const k = Math.random();
-          const L = Math.min(lenCap * (0.6 + 0.4 * k), (P.streakKm[0] + (P.streakKm[1] - P.streakKm[0]) * k) * U * (P.upScale !== undefined ? 1 - 0.4 * Math.max(0, d.y) : 1));
+          const L = Math.min(lenCap * (0.6 + 0.4 * k), (P.streakKm[0] + (P.streakKm[1] - P.streakKm[0]) * k) * U * small * (P.upScale !== undefined ? 1 - 0.4 * Math.max(0, d.y) : 1));
           const fly = P.streakFlySec[0] + (P.streakFlySec[1] - P.streakFlySec[0]) * (0.6 * k + 0.4 * Math.random());
           const life = rnd(P.streakLifeSec);
           const sm = Math.max(0.8, life - fly); // дым каждой точки живёт sm, весь след — life
-          const w = rnd(P.streakWidthKm) * U;
+          const w = rnd(P.streakWidthKm) * U * small;
           A.iA.setXYZW(i, d.x, d.y, d.z, L);
           A.iB.setXYZW(i, fly, beta, w, Math.random());
           A.iC.setXYZW(i, 0, sm, P.streakAlpha * (0.55 + 0.45 * Math.random()) * (simFx ? FX.streakAlphaMul : 1), 0);
@@ -6107,8 +6128,8 @@ ${LOG_V}${air}${traj}
           const src = own ? ic : threat;
           const ok = !!(src && src._solid && src._solid.on) && this._atmoBackDir(src, pos, d);
           const life = 20 + 12 * Math.random();
-          A.iA.setXYZW(i, d.x, d.y, d.z, Math.max(q.r0 * 3.2, P.streakKm[0] * 1.3) * U);
-          A.iB.setXYZW(i, 1, 1, P.streakWidthKm[1] * 0.9 * U, Math.random());
+          A.iA.setXYZW(i, d.x, d.y, d.z, Math.max(q.r0 * 3.2, P.streakKm[0] * 1.3 * small) * U);
+          A.iB.setXYZW(i, 1, 1, P.streakWidthKm[1] * 0.9 * U * small, Math.random());
           A.iC.setXYZW(i, 1, ok ? life : 0, P.streakAlpha * 0.85, 0);
           if (ok) sMax = Math.max(sMax, life);
         } else A.iC.setXYZW(i, 0, 0, 0, 0);
@@ -6139,8 +6160,8 @@ ${LOG_V}${air}${traj}
       e.group.visible = true;
       this.atmoActive.push(e);
 
-      // Выше 28 км замедленный кинокадр отъезжает точно так же, как раньше с гало
-      if (altKm >= EXO_INTERCEPT_HALO_CONFIG.minAltKm) {
+      // Фильмы: выше 28 км замедленный кинокадр отъезжает так же, как с гало. В игре клуб невелик, и камера остаётся рядом, как у низких перехватов
+      if (!game && altKm >= EXO_INTERCEPT_HALO_CONFIG.minAltKm) {
         this._fillExoDollyParams(e.p, altKm, impulse);
         this._startExoDolly(e, pos);
       }
@@ -6244,7 +6265,8 @@ ${LOG_V}${air}${traj}
         e.u.uCloudR.value = R;
         const rel = e.u.uCamRel.value.copy(cam.position).sub(e.group.position);
         const dist = Math.max(1e-6, rel.length());
-        const slowFx = simFx && q.altKm < EXO_INTERCEPT_HALO_CONFIG.minAltKm && (this.savedCamBeforeSlowMo || this._camBlendT < this._camBlendDur);
+        if (game) e.u.uCloudR.value = R = Math.max(R, Math.min((cfg.blast.minPx * dist) / px, 0.8 * q.wide * U));
+        const slowFx = simFx && (this.savedCamBeforeSlowMo || this._camBlendT < this._camBlendDur);
         if (slowFx) {
           R = Math.min(R, dist * SIM_SLOWMO_FX_CONFIG.cloudRadiusPerDist);
           e.u.uCloudR.value = R;
@@ -6974,7 +6996,7 @@ ${LOG_V}${air}${traj}
           this._spawnAtmoIntercept(pos, cls, modelType, impulse, threat, ic);
           if (modelType === 'stage' && this.atmoActive.length) { // взрывчатки в ступени нет: облачко только от самого перехватчика
             const q = this.atmoActive[this.atmoActive.length - 1].q;
-            q.r0 *= 0.62; q.r1 *= 0.62; q.rb *= 0.62; q.life *= 0.7;
+            q.r0 *= 0.62; q.r1 *= 0.62; q.rb *= 0.62; q.wide *= 0.62; q.life *= 0.7;
           }
           return;
         }
@@ -7120,7 +7142,7 @@ ${LOG_V}${air}${traj}
         const wx = cx + pos.getX(i);
         const wz = cz + pos.getZ(i);
         const ll = window.xzToLatLon(wx, wz);
-        const h = this.getTerrainHeightKm(ll.lat, ll.lon) * window.KM_TO_UNITS * 1.45;
+        const h = this.getTerrainHeightKm(ll.lat, ll.lon) * window.KM_TO_UNITS * TERRAIN_Z;
         // Слегка (-0.018) ниже 3D-тайлов: защищает границы за дальними горами, не мешая самим 3D-горам!
         pos.setY(i, h - 0.018);
       }
@@ -19282,7 +19304,7 @@ const flash0 = this.particles.length;
           if (threat.rail && threat.rail.roll) threat.mesh.rotateZ(window.FlyerModels.roll(threat));
         }
         // Честный реальный масштаб 1:1 всех угроз в метрах (1 ед. = 4000 м):
-        // БПЛА Shahed-136: 3.54 м (0.00027), РСЗО Град: 3.01 м (0.00018), Сумар: 6.48 м (0.00046),
+        // БПЛА Shahed-136: 3.54 м (0.00027), РСЗО Град: 3.01 м (0.00018), Сумар: 6.04 м без ускорителя (0.00046),
         // Гадр: 15.88 м / БЧ 4.98 м (0.00070), Шахаб-3: 16.38 м / БЧ 4.56 м (0.00089)
         const threatScale =
           threat.modelType === 'uav'

@@ -320,12 +320,13 @@
               float cEl = todDeg(sun.y) + 1.6, tw = clamp(1.0 + min(cEl, 0.0) / 14.0, 0.0, 1.0); // с высоты облаков солнце видно чуть дольше
               tw *= tw;
               vec3 low = mix(vec3(1.75, 0.50, 0.16), vec3(1.9, 1.25, 0.80), smoothstep(1.0, 12.0, cEl)) * smoothstep(-1.5, 2.4, cEl);
-              sunCol = mix(sunCol, low + vec3(0.010, 0.014, 0.024) * (1.0 - tw), tk);
-              skyCol = mix(skyCol, mix(vec3(0.0035, 0.0050, 0.0095), vec3(0.075, 0.082, 0.150), tw), tk);
+              sunCol = mix(sunCol, low + vec3(0.020, 0.028, 0.046) * (1.0 - tw), tk);
+              skyCol = mix(skyCol, mix(vec3(0.0070, 0.0100, 0.0185), vec3(0.082, 0.098, 0.185), tw), tk);
               gndCol = mix(gndCol, mix(vec3(0.0015, 0.0020, 0.0032), vec3(0.060, 0.040, 0.050), tw) + vec3(0.015, 0.010, 0.006) * uCity * (1.0 - tw), tk);
             }
             float mu = dot(rd, L);
-            float fwd1 = 0.66 + 0.12 * mu + 2.0 * pow(max(mu, 0.0), 9.0) + 0.25 * max(mu, 0.0); // рассеяние вперёд: кромка против солнца горит
+            float fwd1 = 0.66 + 0.12 * mu + 2.0 * pow(max(mu, 0.0), 9.0) + 0.25 * max(mu, 0.0);
+            float duskK = tk * smoothstep(-8.0, 0.0, todDeg(sun.y)); // на закате сторона к солнцу горит, обратная сизая // рассеяние вперёд: кромка против солнца горит
 
             float dith = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
             float t = t0, outS = 0.0, lastStep = 0.0; // outS — насколько прошлая точка была снаружи
@@ -380,6 +381,7 @@
                 }
                 od *= 130.0;
                 direct = 0.62 * exp(-od * 0.60) + 0.30 * exp(-od * 0.13) + 0.07 / (1.0 + od * 0.04);
+                direct = mix(direct, 1.25 * exp(-od * 0.75) + 0.05 * exp(-od * 0.13), duskK * 0.85);
                 direct *= mix(mix(0.50, 1.10, face) * mix(0.34, 1.15, smoothstep(0.05, 0.85, side)), 1.05, smoothstep(0.012, 0.06, px0)); // издали рельеф мельче точки экрана
               }
               hits++;

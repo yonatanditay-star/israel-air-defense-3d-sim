@@ -1846,8 +1846,8 @@
   // Время суток: день, закат, ночь (daytime.js). Выбор запоминается между входами
   const DAY_NAMES = { day: 'День', sunset: 'Закат', night: 'Ночь' };
   const btnDayMode = document.getElementById('btnDayMode');
-  const setDayMode = (mode) => {
-    mode = engine.setDayMode(mode);
+  const setDayMode = (mode, now) => {
+    mode = engine.setDayMode(mode, now);
     if (btnDayMode) btnDayMode.textContent = DAY_NAMES[mode];
     document.querySelectorAll('.sm-day button').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.day === mode)));
     try { localStorage.setItem(window.DayTime.CONFIG.storageKey, mode); } catch (e) {}
@@ -1858,7 +1858,7 @@
   {
     let saved = null;
     try { saved = localStorage.getItem(window.DayTime.CONFIG.storageKey); } catch (e) {}
-    if (saved && saved !== 'day') setDayMode(saved);
+    if (saved && saved !== 'day') setDayMode(saved, true);
   }
 
   // Облачность: значение запоминается между входами, облака за меню перестраиваются сразу

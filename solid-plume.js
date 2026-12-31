@@ -130,7 +130,7 @@
       c = mix(c, c * vec3(0.80, 0.68, 0.53), dust);
       float tk = todK(uHazeSunDir);
       if (tk > 0.0) c *= mix(vec3(1.0), todIllum(n, uHazeSunDir, vRay, max(cameraPosition.y + vRay.y, 0.0) * 4.0), tk);
-      c += vec3(1.0, 0.52, 0.16) * glow * mix(0.3, 0.55, tk) * (0.6 + 0.6 * tex);
+      c += vec3(1.0, 0.52, 0.16) * glow * mix(0.3, mix(0.55, 1.0, 1.0 - smoothstep(-0.2, 0.0, uHazeSunDir.y)), tk) * (0.6 + 0.6 * tex);
       return mix(c, hazeAirColor(vRay, uHazeSunDir), vHaze);
     }
     vec3 smokeColor(vec3 n, float tex, float glow, float dust) { return smokeColorS(n, tex, glow, dust, 0.0); }`;
@@ -631,7 +631,7 @@
         g,
         `#include <common>
         #include <logdepthbuf_pars_vertex>
-        uniform float uPx;
+        uniform float uPx; uniform vec3 uHazeSunDir;
         attribute vec4 iA; // срез сопла, яркость
         attribute vec4 iB; // куда бьёт струя, случайное число
         attribute vec4 iP; // длина, радиус, разрежённость воздуха
@@ -661,14 +661,17 @@
             float spot = iP.y / (1.0 + 5.5 * iP.z * step(0.5, iP.w));
             // Огонёк уменьшается с расстоянием вместе со шлейфом: дальше ~2 км пиксельный минимум тает
             float r = spot * 1.5, w = max(r, mix(2.6, 0.9, smoothstep(2.0, 24.0, dist * 4.0)) / px);
+            float nk = 1.0 - smoothstep(-0.12, 0.10, uHazeSunDir.y); // в темноте вокруг пламени сияние, и видно его дальше
+            vF.w = nk;
             dim = mix(1.0, 0.8, step(r, w)) * (1.0 - 0.75 * smoothstep(60.0, 160.0, dist));
             vec3 X = vec3(viewMatrix[0][0], viewMatrix[1][0], viewMatrix[2][0]);
             vec3 Y = vec3(viewMatrix[0][1], viewMatrix[1][1], viewMatrix[2][1]);
+            w *= mix(1.0, 16.0, nk);
             p = iA.xyz + iB.xyz * spot * 0.7 + (X * position.x + Y * position.y) * w + to * r;
           }
           // Твердотопливные («Град», перехватчики) с ~50 км почти не видны; жидкостные баллистические не меняются
-          if (iP.w < 0.5) dim *= 1.0 - 0.96 * smoothstep(8.0, 50.0, dist * 4.0);
-          vF = vec4(iA.w * dim, iB.w, iP.z, 0.0);
+          if (iP.w < 0.5) dim *= 1.0 - mix(0.96, 0.55, position.z < 0.5 ? 0.0 : vF.w) * smoothstep(8.0, 50.0, dist * 4.0);
+          vF = vec4(iA.w * dim, iB.w, iP.z, position.z < 0.5 ? 0.0 : vF.w);
           vec4 mvPosition = viewMatrix * vec4(p, 1.0);
           gl_Position = projectionMatrix * mvPosition;
           #include <logdepthbuf_vertex>
@@ -683,9 +686,16 @@
           if (vQ.z > 0.5) {
             float d = length(vQ.xy);
             if (d > 1.0) discard;
-            float k = pow(1.0 - d, 2.2);
+            float k = pow(max(1.0 - d * mix(1.0, 16.0, vF.w), 0.0), 2.2);
             c = mix(vec3(1.0, 0.62, 0.2), vec3(1.0, 0.97, 0.86), smoothstep(0.1, 0.55, k));
             a = min(1.0, k * mix(1.9, 1.2, min(vL, 1.0))) * (1.0 - 0.3 * min(vL, 1.0) * vF.z);
+            if (vF.w > 0.0) { // ночь: то же пятно в середине и широкое сияние вокруг
+              float ko = pow(max(1.0 - d * 11.0, 0.0), 1.1), ha = 0.62 * exp(-d * 9.0) + 0.14 * pow(1.0 - d, 2.0);
+              ha *= smoothstep(1.0, 0.6, d);
+              float an = min(1.0, ko * 1.9 + ha);
+              c = mix(c, mix(vec3(1.0, 0.50, 0.16), vec3(1.0, 0.95, 0.82), clamp(ko * 1.6 + 0.3 * exp(-d * 9.0), 0.0, 1.0)), vF.w);
+              a = mix(a, an, vF.w);
+            }
           } else if (vL > 0.5) {
             // Жидкостный. У земли узкая полупрозрачная струя с ромбами; выше ромбы быстро исчезают, и в разрежённом
             // воздухе газ расширяется: крохотное яркое ядро у сопла и большое прозрачное облако без чётких краёв
@@ -1577,8 +1587,13 @@
       const fires = (this.fires = this.fires || []); // какие двигатели сейчас светят и насколько: ночью от них светло на земле (daytime.js)
       fires.length = 0;
       let n = 0;
+      const dark = e.dayTime ? e.dayTime.night() : 0;
       for (const st of this.tracked) {
-        const mo = st.motor;
+        let mo = st.motor;
+        // Ночью раскалённое сопло «Тамира» видно огоньком до самого перехвата
+        const ember = !mo && st.K.flameSec && dark > 0.05 && st.on === false && st.el > 1 && st.o.mesh.userData.solidMotors;
+        if (ember && ember[0]) mo = st.ember || (st.ember = { m: ember[0], k: 0, len: 0.4 });
+        if (ember && mo) mo.k = 0.7 * dark;
         if (!mo || !st.o.alive || n >= this.maxFlames || mo.k < 0.02) continue;
         const pos = this._where(st);
         if (cam.position.distanceTo(pos) > 170) continue;
@@ -1593,7 +1608,7 @@
         if (own < 0.01) continue;
         this._put(F, n, 'iA', p.x, p.y, p.z, own * mo.k * (st.o.flameMul ?? 1) * (1 - 0.45 * vac) * (1 + 0.6 * fl));
         this._put(F, n, 'iB', d.x, d.y, d.z, st.seed);
-        if (p.y < 1.5) fires.push({ x: p.x, y: p.y, z: p.z, kind: st.kind, k: Math.min(1.2, own * mo.k) });
+        if (p.y < 1.5 && mo !== st.ember) fires.push({ x: p.x, y: p.y, z: p.z, kind: st.kind, k: Math.min(1.2, own * mo.k) });
         const fk = st.K.flame && !st.o.stage1Sep ? 1 - vac : 0;
         // пока хвост в стволе, факела снаружи нет; дальше он вытягивается от среза трубы
         const out = st.K.flame && st.o.launchPos ? clamp01((pos.distanceTo(st.o.launchPos) / M - 6.5) / 11) : 1;

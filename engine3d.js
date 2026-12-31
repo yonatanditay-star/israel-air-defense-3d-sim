@@ -2195,8 +2195,8 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
     }
 
     // Режим видимости: 'day' | 'sunset' | 'night'
-    setDayMode(mode) {
-      return this.dayTime.set(mode);
+    setDayMode(mode, now) {
+      return this.dayTime.set(mode, now);
     }
 
     setShowHaze(val) {
@@ -5445,6 +5445,8 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       const light = `
         uniform vec3 uHazeSunDir;
         float dayK() { return smoothstep(-0.12, 0.18, uHazeSunDir.y); }
+        // После заката дым освещает луна: у клуба есть светлый и тёмный бок
+        float moonK() { return 1.0 - smoothstep(-0.16, -0.02, uHazeSunDir.y); }
         vec3 sunCol() { return mix(vec3(1.0, 0.66, 0.42), vec3(1.0, 0.955, 0.87), smoothstep(0.0, 0.35, uHazeSunDir.y)) * dayK(); }
         vec3 skyCol() { return mix(vec3(0.17, 0.18, 0.205), vec3(0.43, 0.50, 0.61), dayK()); }`;
       const LOG_V = '#include <common>\n#include <logdepthbuf_pars_vertex>\n';
@@ -5514,6 +5516,8 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
           float jit = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
           float t = t0 + dt * mix(jit, 0.5 + (jit - 0.5) * 0.35, uPuff); // у клуба обычной игры случайный сдвиг меньше: не видно сетки точек
           vec3 L = normalize(uHazeSunDir), sc = sunCol(), ac = skyCol(), C = vec3(0.0);
+          float mk = moonK();
+          if (mk > 0.0) { L = mk > 0.5 ? ${window.DayTime.MOON_GLSL} : L; sc = mix(sc, vec3(0.30, 0.35, 0.44), mk); ac = mix(ac, vec3(0.095, 0.115, 0.165), mk); }
           float T = 1.0, ts = -1.0;
           for (int i = 0; i < 72; i++) {
             if (t > t1 || T < 0.02) break;
@@ -5544,6 +5548,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
                   vec3 dayCol = mix(shade, mix(vec3(0.86, 0.72, 0.62), vec3(0.925, 0.905, 0.875), smoothstep(0.0, 0.35, L.y)), sun1);
                 dayCol *= 1.0 - 0.24 * uCoreSm * (1.0 - smoothstep(0.2, 0.8, length(p))); // свежее ядро темнее, дымнее
                 col = mix(col, dayCol, dayK() * (1.0 - sk * uSoot));
+                if (mk > 0.0) col = mix(col, alb * mix(vec3(0.085, 0.105, 0.155), vec3(0.33, 0.37, 0.45), sun1), mk * 0.8);
               }
               // Отсвет вспышки изнутри: у центра светло-жёлтый, дальше янтарный
               float r2 = dot(p, p);
@@ -5575,7 +5580,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
             float fwd = pow(max(dot(rd, L), 0.0), 3.0);
             c = mix(c, vec3(0.95, 0.93, 0.90), (1.0 - smoothstep(0.25, 0.95, A)) * (0.2 + 0.6 * fwd) * dayK());
           }
-          c = mix(c, hazeAirColor(-uCamRel, L), vHaze * dayK());
+          c = mix(c, hazeAirColor(-uCamRel, normalize(uHazeSunDir)), vHaze * dayK());
           gl_FragColor = vec4(c, A * uFade * (1.0 - vHaze * (1.0 - dayK())));
         }`;
 
@@ -5725,7 +5730,7 @@ ${LOG_V}${air}${traj}
             float core = exp(-q2 * 11.0);
             float al = clamp((exp(-q2 * 4.2) * 0.62 + core * 0.3) * uK, 0.0, 0.85) * (1.0 - smoothstep(0.6, 1.0, r2));
             if (al < 0.004) discard;
-            vec3 col = mix(mix(vec3(1.0, 0.95, 0.86), vec3(1.0, 0.70, 0.42), uHalo), vec3(1.0, 0.97, 0.91), core);
+            vec3 col = mix(mix(vec3(1.0, 0.95, 0.86), vec3(1.0, 0.57, 0.25), uHalo), vec3(1.0, 0.97, 0.91), core);
             gl_FragColor = vec4(col * al * 1.08, al);
             return;
           }
@@ -6394,6 +6399,18 @@ ${LOG_V}${air}${traj}
           e.fu.uSize.value = q.rb * U * 0.9 * (0.5 + 0.5 * att);
           cu.uGlow.value = e.u.uGlow.value = 0.35 * att * Math.max(0, 1 - t / 0.12); // короткий отсвет внутри дыма
           cu.uWarm.value = warm * att * (1 - ss(0.03, 0.14, t));
+          const nk = this.dayTime.night(); // 0 — день, 1 — ночь
+          if (nk > 0) { // в темноте та же вспышка ярче и дольше, потом свет ещё полсекунды гаснет внутри дыма; дальше огня нет
+            const far = 1 - 0.75 * ss(20, 140, dist / U), end = 0.1 + 0.24 * nk;
+            const p2 = t < 0.025 ? 1 : Math.pow(Math.max(0, 1 - (t - 0.025) / (end - 0.025)), 2.2);
+            e.flash.visible = t < end;
+            e.fu.uK.value = pop * att * (1 - nk) + p2 * far * 1.5 * nk;
+            e.fu.uSize.value = Math.max(e.fu.uSize.value * (1 + 1.5 * nk * (0.45 + 0.55 * p2)), (3.5 * nk * dist) / px);
+            const lit = nk * far * Math.pow(Math.max(0, 1 - t / 0.75), 2);
+            cu.uGlow.value = Math.max(cu.uGlow.value, 1.5 * lit);
+            e.u.uGlow.value = Math.max(e.u.uGlow.value, 1.1 * lit);
+            cu.uWarm.value = Math.max(cu.uWarm.value, 0.75 * lit * lit);
+          }
         }
 
         // Рябь сжатия
@@ -19580,14 +19597,14 @@ const flash0 = this.particles.length;
               ic.flare.material.opacity = baseAlpha * nearFade;
               const gone = Math.min(1, Math.max(0, (distKm - 8) / 42)); // издалека огонёк тает вместе со шлейфом
               ic.flare.scale.multiplyScalar((1 - 0.6 * gone) * Math.min(1, this.camera.fov / 40)); // при приближении пятно не раздувается
-              ic.flare.material.opacity *= 1 - gone * gone * (3 - 2 * gone);
+              ic.flare.material.opacity *= 1 - gone * gone * (3 - 2 * gone); ic.flare.material.opacity *= 1 - this.dayTime.night(); // ночью сияние рисует solid-plume.js
             } else {
               const fade = Math.max(0, 1 - distKm / maxVisibleKm);
               const fSize = Math.max(0.003, Math.min(0.24, fDist * 0.0028));
               ic.flare.scale.set(fSize, fSize, 1);
               const gone = Math.min(1, Math.max(0, (distKm - 8) / 42));
               ic.flare.scale.multiplyScalar((1 - 0.6 * gone) * Math.min(1, this.camera.fov / 40));
-              ic.flare.material.opacity = (0.08 + fade * 0.18) * nearFade * (1 - 0.9 * gone);
+              ic.flare.material.opacity = (0.08 + fade * 0.18) * nearFade * (1 - 0.9 * gone); ic.flare.material.opacity *= 1 - this.dayTime.night(); // ночью сияние рисует solid-plume.js
             }
           }
         }

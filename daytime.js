@@ -10,6 +10,7 @@
     sunsetElDeg: 0.75,   // «Закат»: диск только что коснулся бы моря, видно его целиком
     nightElDeg: -27,     // «Ночь»: около девяти вечера, в Израиле и Иране совсем темно
     storageKey: 'pvoDayMode',
+    changeSec: 2.6,      // сколько секунд солнце едет от одного режима к другому
     // до какого расстояния пламя двигателя заметно освещает землю, м
     fireM: { tamir: 34, stunner: 60, arrow2: 110, arrow3: 110, ghadr: 170, ballistic: 170, rocket: 26, cruise: 22, uav: 3 },
     // плитки NASA Black Marble, из которых собраны карты огней (tools/bake_night_lights.py): зум, x0, y0, x1, y1
@@ -60,6 +61,10 @@
     uNlLevR: { value: new THREE.Vector4() }
   };
 
+  // Куда светит луна ночью: в шейдерах дыма и облаков хватает одного направления на всю карту
+  const MOON = direction(eveningHour(CFG.nightElDeg), window.MAP_CENTER.lat, window.MAP_CENTER.lon, 90).normalize();
+  const f4 = (v) => v.toFixed(4);
+
   // ── Общие функции шейдеров. Всё следует из направления солнца, поэтому отдельных настроек им не нужно ──
   const GLSL = `
 // 0 — обычный день (картинка прежняя), 1 — низкое солнце, сумерки, ночь
@@ -74,8 +79,8 @@ vec3 todSky(vec3 rd, float e, vec3 sun, float km) {
   float x = max(e, 0.0) * mix(1.0, 1.9, sp) * (1.0 + 0.09 * low);
   vec3 lo = mix(mix(vec3(0.20, 0.22, 0.36), vec3(1.05, 0.50, 0.17), k), vec3(1.35, 0.80, 0.34), w * 0.8 * exp(-low * 0.5));
   vec3 mid = mix(vec3(0.13, 0.17, 0.34), vec3(0.62, 0.30, 0.30), k);
-  vec3 hi = mix(vec3(0.045, 0.085, 0.20), vec3(0.10, 0.15, 0.31), k);
-  vec3 top = mix(vec3(0.012, 0.026, 0.075), vec3(0.002, 0.004, 0.013), sp);
+  vec3 hi = mix(vec3(0.060, 0.112, 0.255), vec3(0.11, 0.17, 0.345), k);
+  vec3 top = mix(vec3(0.030, 0.070, 0.175), vec3(0.002, 0.004, 0.013), sp);
   vec3 c = mix(lo, mid, smoothstep(0.0, 0.075, x));
   c = mix(c, hi, smoothstep(0.04, 0.20, x));
   c = mix(c, top, smoothstep(0.14, 0.62, x));
@@ -84,7 +89,7 @@ vec3 todSky(vec3 rd, float e, vec3 sun, float km) {
   c += vec3(0.17, 0.075, 0.075) * anti * exp(-pow((e - belt) / 0.075, 2.0));
   c *= 1.0 - 0.30 * anti * smoothstep(belt, belt - 0.08, e);
   float t = clamp(1.0 - low / 18.0, 0.0, 1.0), dim = mix(t * t * t * t, t * t * t, k);
-  vec3 night = mix(vec3(0.040, 0.058, 0.102), vec3(0.012, 0.020, 0.048), smoothstep(0.0, 0.55, x)) * (1.0 - 0.95 * sp);
+  vec3 night = mix(vec3(0.066, 0.094, 0.158), vec3(0.022, 0.038, 0.086), smoothstep(0.0, 0.55, x)) * (1.0 - 0.95 * sp);
   return c * dim + night * (1.0 - dim);
 }
 // Плёночное сжатие: яркое уходит в тон, а не в плоский жёлтый
@@ -101,7 +106,8 @@ vec3 todIllum(vec3 n, vec3 sun, vec3 ray, float km) {
   vec3 s = mix(vec3(1.0, 0.36, 0.13), vec3(1.0, 0.76, 0.54), smoothstep(-0.3, 4.0, see));
   s = mix(s, vec3(1.0, 0.97, 0.92), smoothstep(4.0, 14.0, see)) * smoothstep(-0.9, 1.2, see);
   float t = clamp(1.0 + min(el, 0.0) / 16.0, 0.0, 1.0);
-  vec3 sky = mix(vec3(0.048, 0.060, 0.095), mix(vec3(0.30, 0.34, 0.50), vec3(0.62, 0.70, 0.84), smoothstep(0.0, 14.0, el)), t * t * t);
+  float moon = clamp(dot(n, vec3(${f4(MOON.x)}, ${f4(MOON.y)}, ${f4(MOON.z)})) * 0.6 + 0.4, 0.0, 1.0);
+  vec3 sky = mix(vec3(0.074, 0.092, 0.142) + vec3(0.110, 0.130, 0.175) * moon, mix(vec3(0.30, 0.34, 0.50), vec3(0.62, 0.70, 0.84), smoothstep(0.0, 14.0, el)), t * t * t);
   return min(sky + s * (0.20 + 0.62 * clamp(dot(n, sun) * 0.6 + 0.4, 0.0, 1.0)), vec3(1.0));
 }`;
 
@@ -120,13 +126,13 @@ vec3 todLand(vec3 c, vec3 p, vec3 ray, float el) {
   g = mix(vec3(dot(g, vec3(0.30, 0.59, 0.11))), g, 0.82);
   float t = clamp(1.0 + min(el, 0.0) / 14.0, 0.0, 1.0);
   vec3 lit = mix(vec3(0.30, 0.36, 0.62), vec3(0.95, 0.62, 0.46), a * a) * mix(0.62, 1.15, smoothstep(0.0, 9.0, el)) * t * t;
-  vec3 moon = vec3(0.075, 0.094, 0.150) * (0.55 + 0.9 * max(uTodMoon.y, 0.0));
+  vec3 moon = vec3(0.125, 0.155, 0.240) * (0.55 + 0.9 * max(uTodMoon.y, 0.0));
   return mix(c, g * (lit + moon), 1.0 - smoothstep(3.0, 17.0, el));
 }
-float nlAt(vec2 p) {
+float nlAt(vec2 p, float blur) {
   vec2 a = p * uNlLevR.zw + uNlLevR.xy, b = p * uNlWideR.zw + uNlWideR.xy;
   float in1 = step(0.0, min(min(a.x, a.y), min(1.0 - a.x, 1.0 - a.y))), in2 = step(0.0, min(min(b.x, b.y), min(1.0 - b.x, 1.0 - b.y)));
-  float v1 = texture2D(uNlLev, a).r, v2 = texture2D(uNlWide, b).r;
+  float v1 = texture2D(uNlLev, a, blur).r, v2 = texture2D(uNlWide, b, blur).r;
   return mix(v2 * in2, v1, in1);
 }
 // Россыпь огней: по одному на ячейку земли, на экране каждый круглый и не мельче пикселя
@@ -143,15 +149,18 @@ vec3 nlDots(vec2 p, mat2 inv, float cell, float E) {
 vec3 todLights(vec3 p, float el, float land) {
   float on = smoothstep(3.0, -6.0, el) * uNlOn;
   vec2 dx = dFdx(p.xz), dy = dFdy(p.xz);
-  float E = nlAt(p.xz) * land;
-  if (on * E < 0.004) return vec3(0.0);
+  float f0 = max(length(dx), length(dy));
+  float E = nlAt(p.xz, 0.0) * land;
+  float halo = f0 > 0.02 ? nlAt(p.xz, 2.5) : 0.0; // издали вокруг города видно сияние, над водой тоже
+  if (on * max(E, halo) < 0.004) return vec3(0.0);
   float det = dx.x * dy.y - dx.y * dy.x;
   float f = max(sqrt(abs(det)), max(length(dx), length(dy)) * 0.25) + 1e-6;
   mat2 inv = mat2(dy.y, -dx.y, -dy.x, dx.x) / (abs(det) < 1e-14 ? 1e-14 : det);
   // Вблизи горят отдельные огни, издали город светится пятном
   float far = smoothstep(0.004, 0.12, f);
   float near = uNlNear > 0.0 ? smoothstep(0.55 * uNlNear, uNlNear, distance(p, uHazeCamPos)) : 1.0;
-  vec3 c = mix(vec3(1.0, 0.56, 0.24), vec3(1.0, 0.80, 0.56), E * E) * mix(pow(E, 1.35) * mix(0.09, 0.24, near), pow(E, 2.1) * 1.15 + 0.10 * E, far);
+  vec3 c = mix(vec3(1.0, 0.56, 0.24), vec3(1.0, 0.80, 0.56), E * E) * mix(pow(E, 1.35) * mix(0.09, 0.24, near), pow(E, 2.4) * 1.05 + 0.06 * E, far);
+  c += (vec3(1.0, 0.50, 0.17) * halo * halo * 0.26 + vec3(1.0, 0.80, 0.52) * smoothstep(0.70, 1.0, E) * 0.22) * far * smoothstep(0.02, 0.2, f);
   float l = log2(max(f * 5.0, 0.011) / 0.011), n = floor(l), b = smoothstep(0.0, 1.0, l - n);
   if (far < 1.0 && near > 0.0) c += near * (nlDots(p.xz, inv, 0.011 * exp2(n), E) * (1.0 - b) + nlDots(p.xz + 3.7, inv, 0.011 * exp2(n + 1.0), E) * b) * (1.0 - far) * 1.15;
   return c * on;
@@ -171,7 +180,7 @@ vec3 todFires(vec3 c, vec3 p) {
 vec3 todSea(vec3 c, vec3 ray, vec3 v, vec3 n, float fr, float a0, float calm, vec2 sp) {
   float el = todDeg(uHazeSunDir.y), t = clamp(1.0 + min(el, 0.0) / 14.0, 0.0, 1.0);
   vec3 r = reflect(-v, n);
-  vec3 sea = c * (vec3(0.16, 0.20, 0.32) * t * t + vec3(0.020, 0.026, 0.040)) + todSky(r, max(r.y, 0.0), uHazeSunDir, 0.0) * (0.10 + 0.72 * fr);
+  vec3 sea = c * (vec3(0.16, 0.20, 0.32) * t * t + vec3(0.040, 0.054, 0.085)) + todSky(r, max(r.y, 0.0), uHazeSunDir, 0.0) * (0.10 + 0.72 * fr);
   // Волны: чем дальше, тем ровнее (мип-уровни шума сами сходятся к среднему)
   float wv = (texture2D(uSeaNoise, sp * 0.43).r + texture2D(uSeaNoise, sp * vec2(7.3, 11.1)).r + texture2D(uSeaNoise, sp.yx * vec2(31.0, 47.0)).r) / 1.5 - 1.0;
   wv /= 1.0 + 0.10 * length(ray); // с высоты рябь сливается, иначе виден повтор рисунка
@@ -190,9 +199,17 @@ vec3 todSea(vec3 c, vec3 ray, vec3 v, vec3 n, float fr, float a0, float calm, ve
   float ln = smoothstep(2.0, -7.0, el) * uNlOn * smoothstep(0.02, 0.30, fr);
   if (ln > 0.01) {
     vec2 d = normalize(ray.xz);
-    float s = nlAt(vHazeWorld.xz + d * 0.15) + nlAt(vHazeWorld.xz + d * 0.45) * 0.7 + nlAt(vHazeWorld.xz + d * 1.0) * 0.4;
-    float az = atan(d.x, d.y) * 260.0, st = nlHash(vec2(floor(az), 3.0)) * (1.0 - abs(fract(az) * 2.0 - 1.0)); // у каждого яркого огня своя полоса
-    sea += vec3(1.0, 0.66, 0.34) * s * ln * (0.05 + 0.30 * st * st) * max(1.0 + 2.2 * wv, 0.0);
+    float s = nlAt(vHazeWorld.xz + d * 0.15, 0.0) + nlAt(vHazeWorld.xz + d * 0.45, 0.0) * 0.7 + nlAt(vHazeWorld.xz + d * 1.0, 0.0) * 0.4;
+    // Полосы разной ширины и яркости; рябь сдвигает и рвёт каждую по-своему
+    float km = length(ray), up2 = log2(max(-normalize(ray).y, 1e-3)) * 9.0; // шаг ряби по высоте кадра, а не по земле
+    float w1 = texture2D(uSeaNoise, vec2(atan(d.x, d.y) * 17.0, up2 * 0.61) + uHazeCamPos.xz * 0.07).r - 0.5;
+    float az = atan(d.x, d.y) * 95.0 + w1 * 1.1, az2 = az * 2.7 + 5.0 + w1;
+    float h1 = nlHash(vec2(floor(az), 3.0)), h2 = nlHash(vec2(floor(az2), 8.0));
+    float st = pow(h1, 3.0) * pow(1.0 - abs(fract(az) * 2.0 - 1.0), 1.5) + 0.6 * pow(h2, 4.0) * (1.0 - abs(fract(az2) * 2.0 - 1.0));
+    float brk = texture2D(uSeaNoise, vec2(az * 0.045, up2 * 1.7)).r * 0.6 + texture2D(uSeaNoise, vec2(az * 0.021, up2 * 4.1)).r * 0.4;
+    float chop = 0.25 + 0.75 * smoothstep(0.32, 0.68, brk + 0.25 * wv);
+    vec3 hue = mix(vec3(1.0, 0.58, 0.26), vec3(1.0, 0.86, 0.66), nlHash(vec2(floor(az), 11.0)));
+    sea += (vec3(1.0, 0.64, 0.33) * 0.055 + hue * st * chop * 0.75) * s * ln;
   }
   return todSoft(max(sea, 0.0));
 }`;
@@ -217,7 +234,7 @@ vec3 todSea(vec3 c, vec3 ray, vec3 v, vec3 n, float fr, float a0, float calm, ve
         vec3 o = vec3(h3(i + 3.0), h3(i + 7.0), h3(i + 11.0)) * 0.6 + 0.2;
         float m = (r - first) / (1.0 - first), tint = h3(i + 19.0);
         vec3 col = tint < 0.2 ? vec3(1.0, 0.82, 0.62) : (tint < 0.7 ? vec3(0.95, 0.96, 1.0) : vec3(0.74, 0.84, 1.0));
-        c += col * smoothstep(max(0.16, uPx * 1.25), 0.02, length(fract(p) - o)) * (0.12 + 0.95 * pow(m, 5.0)) * dark * mix(smoothstep(0.02, 0.35, e), 1.0, space);
+        c += col * smoothstep(max(0.17, uPx * 1.45), 0.02, length(fract(p) - o)) * (0.26 + 1.25 * pow(m, 3.5)) * dark * mix(smoothstep(0.02, 0.35, e), 1.0, space);
       }
       // Луна: первая четверть, освещён бок, обращённый к солнцу
       float md = degrees(acos(clamp(dot(rd, uMoon), -1.0, 1.0)));
@@ -229,7 +246,7 @@ vec3 todSea(vec3 c, vec3 ray, vec3 v, vec3 n, float fr, float a0, float calm, ve
           float sea = 0.82 + 0.18 * sin(nn.x * 9.0 + 2.0) * sin(nn.y * 7.0) * sin(nn.z * 8.0 + 1.0);
           c = mix(c, vec3(1.0, 0.97, 0.88) * day * sea + 0.012, smoothstep(mr, mr * 0.93, md) * vis);
         }
-        c += vec3(0.62, 0.72, 0.95) * (0.16 * exp(-md / 0.7) + 0.035 * exp(-md / 4.0)) * vis * (1.0 - space) * smoothstep(14.0, 9.0, md);
+        c += vec3(0.62, 0.72, 0.95) * (0.24 * exp(-md / 0.8) + 0.060 * exp(-md / 4.5)) * vis * (1.0 - space) * smoothstep(14.0, 9.0, md);
       }
       gl_FragColor = vec4(c * (1.0 - uInCloud), 1.0);
     }`;
@@ -365,9 +382,9 @@ vec3 todSea(vec3 c, vec3 ray, vec3 v, vec3 n, float fr, float a0, float calm, ve
       on = on && high > 0 && !!this.maps;
       this.group.visible = on;
       U.uNlNear.value = on ? this.radius * high : 0;
-      if (!on) { if (this.cells.size && (!this.maps || agl > 8 || U.uTodOn.value < 0.5)) this._clear(); return; }
+      if (!on) { if (U.uTodOn.value < 0.5) this.ready = 0; if (this.cells.size && (!this.maps || agl > 8 || U.uTodOn.value < 0.5)) this._clear(); return; }
       const el = Math.asin(e.atmosphereUniforms.uSunDir.value.y) / RAD;
-      this.u.uGain.value = Math.min(1, Math.max(0, (3 - el) / 8)) * high;
+      this.u.uGain.value = Math.min(1, Math.max(0, (3 - el) / 8)) * high * U.uNlOn.value * this.ready;
       this.u.uPx.value = Math.max(0.6, e.canvas.height / 1080);
       const S = this.size, R = this.radius, cx = Math.floor(cam.x / S), cz = Math.floor(cam.z / S), r = Math.ceil(R / S);
       const todo = [];
@@ -378,6 +395,8 @@ vec3 todSea(vec3 c, vec3 ray, vec3 v, vec3 n, float fr, float a0, float calm, ve
         if (m === undefined) todo.push([d, ix, iz, key]);
         else if (m) m.geometry.setDrawRange(0, Math.ceil(m.userData.total * Math.min(1, 2.6 / Math.max(d, 0.1))));
       }
+      const near = todo.some((q) => q[0] < 0.5 * R); // пока соседние клетки не готовы, фонари не показываются кусками
+      this.ready = Math.min(1, Math.max(0, (this.ready || 0) + (near && !(this.ready > 0.99) ? 0 : 0.012)));
       if (todo.length) { // ближние клетки первыми, не дольше 3 мс за кадр
         todo.sort((a, b) => a[0] - b[0]);
         const t0 = performance.now();
@@ -407,6 +426,8 @@ vec3 todSea(vec3 c, vec3 ray, vec3 v, vec3 n, float fr, float a0, float calm, ve
       this.daySun = haze.uHazeSunDir.value.clone(); // дневное солнце стоит где стояло
       this.world = new THREE.Vector3();
       this.moon = new THREE.Vector3();
+      this.go = null; // идёт смена времени суток: солнце едет от старого места к новому
+      this.bend = 0; // доля поправки на круглую Землю: у дневного солнца её нет
       this.up = new THREE.Vector3();
       this.q = new THREE.Quaternion();
       this.lamps = null;
@@ -429,6 +450,13 @@ vec3 todSea(vec3 c, vec3 ray, vec3 v, vec3 n, float fr, float a0, float calm, ve
       }
     }
 
+    // Насколько темно у камеры: 0 — день или закат, 1 — ночь. По нему ярче вспышки перехватов
+    night() {
+      if (U.uTodOn.value < 0.5) return 0;
+      const x = Math.min(1, Math.max(0, (0.06 - this.haze.uHazeSunDir.value.y) / 0.20));
+      return x * x * (3 - 2 * x);
+    }
+
     // Закрыто ли солнце горами для воды под камерой: из Эйлата оно уходит за хребет, а не в залив
     _path(cam) {
       const s = this.haze.uHazeSunDir.value, h = Math.hypot(s.x, s.z) || 1, K = window.KM_TO_UNITS || 0.25;
@@ -442,26 +470,49 @@ vec3 todSea(vec3 c, vec3 ray, vec3 v, vec3 n, float fr, float a0, float calm, ve
     }
 
     // mode: 'day' | 'sunset' | 'night'
-    set(mode) {
+    set(mode, now) {
       if (!['day', 'sunset', 'night'].includes(mode)) mode = 'day';
-      this.mode = mode;
+      if (mode === this.mode) return mode;
+      const was = this.go || this.mode !== 'day', c = window.MAP_CENTER;
+      if (!was) { this.world.copy(this.daySun).normalize(); this.moon.copy(MOON); this.bend = 0; }
+      const to = this.daySun.clone().normalize(), moon = this.moon.clone();
       if (mode !== 'day') {
-        const h = eveningHour(mode === 'sunset' ? CFG.sunsetElDeg : CFG.nightElDeg), c = window.MAP_CENTER;
-        this.world.copy(direction(h, c.lat, c.lon));
-        this.moon.copy(direction(h, c.lat, c.lon, 90)); // первая четверть: луна на 90° восточнее солнца
+        const h = eveningHour(mode === 'sunset' ? CFG.sunsetElDeg : CFG.nightElDeg);
+        to.copy(direction(h, c.lat, c.lon));
+        moon.copy(direction(h, c.lat, c.lon, 90)); // первая четверть: луна на 90° восточнее солнца
         this._loadLights();
       }
+      this.mode = mode;
+      this.go = { t: 0, sec: CFG.changeSec, a: this.world.clone(), b: to, m0: this.moon.clone(), m1: moon, k0: this.bend, k1: mode === 'day' ? 0 : 1 };
+      if (now) this._step(1e3); // при загрузке страницы ждать нечего
       this.update();
       return mode;
+    }
+    // Солнце идёт по дуге, всё остальное следует из его положения
+    _step(sec) {
+      const g = this.go;
+      if (!g) return;
+      g.t += sec;
+      const x = Math.min(1, g.t / g.sec), k = x * x * (3 - 2 * x), q = this.q;
+      const arc = (a, b, out) => { q.setFromUnitVectors(a, b); out.copy(a).applyQuaternion(new THREE.Quaternion().slerp(q, k)).normalize(); };
+      arc(g.a, g.b, this.world);
+      arc(g.m0, g.m1, this.moon);
+      this.bend = g.k0 + (g.k1 - g.k0) * k;
+      if (x >= 1) this.go = null;
     }
 
     // Раз в кадр: солнце и луна над той точкой, где сейчас камера, и свет для моделей
     update() {
-      const on = this.mode !== 'day' && !(this.e.powerRunning || this.e.trailerRunning || (this.e.power4 && this.e.power4.active)); // все ролики поставлены под дневной свет
+      const now0 = performance.now(), dt = Math.min(0.1, Math.max(0, (now0 - (this.at || now0)) / 1000));
+      this.at = now0;
+      this._step(dt);
+      if (this.lights) U.uNlOn.value = Math.min(1, U.uNlOn.value + dt / 1.2); // огни разгораются, а не вспыхивают разом
+      const on = (this.mode !== 'day' || this.go) && !(this.e.powerRunning || this.e.trailerRunning || (this.e.power4 && this.e.power4.active)); // все ролики поставлены под дневной свет
       U.uTodOn.value = on ? 1 : 0;
       const sun = this.haze.uHazeSunDir.value, cam = this.e.camera.position;
       if (on) {
         this.up.set(cam.x, R_UNITS, cam.z).normalize();
+        this.up.lerp(THREE.Object3D.DefaultUp, 1 - this.bend).normalize();
         this.q.setFromUnitVectors(this.up, THREE.Object3D.DefaultUp);
         sun.copy(this.world).applyQuaternion(this.q).normalize();
         U.uTodSun.value.copy(this.world);
@@ -537,7 +588,7 @@ vec3 todSea(vec3 c, vec3 ray, vec3 v, vec3 n, float fr, float a0, float calm, ve
       const see = el + Math.acos(6371 / (6371 + km)) / RAD; // с высоты солнце видно дольше
       const t = Math.min(1, Math.max(0, 1 + Math.min(el, 0) / 14)), tw = t * t, day = ss(3, 17, el);
       const [hemi, key, rim] = L;
-      hemi.l.intensity = mix(mix(0.115, 0.50, tw), hemi.i, day);
+      hemi.l.intensity = mix(mix(0.26, 0.50, tw), hemi.i, day);
       hemi.l.color.setRGB(mix(0.62, hemi.c.r, day), mix(0.72, hemi.c.g, day), mix(1, hemi.c.b, day));
       hemi.l.groundColor.setRGB(mix(0.10, hemi.g.r, day), mix(0.10, hemi.g.g, day), mix(0.13, hemi.g.b, day));
       const s = ss(-0.9, 1.2, see), warm = ss(0, 9, see), moon = U.uTodMoon.value;
@@ -547,12 +598,12 @@ vec3 todSea(vec3 c, vec3 ray, vec3 v, vec3 n, float fr, float a0, float calm, ve
         key.l.color.setRGB(1, mix(0.52, key.c.g, warm), mix(0.24, key.c.b, warm));
       } else { // ночью ключевой свет даёт луна
         key.l.position.copy(moon).multiplyScalar(400);
-        key.l.intensity = 0.16 * ss(0.02, 0.25, moon.y);
+        key.l.intensity = 0.42 * ss(0.02, 0.25, moon.y);
         key.l.color.setRGB(0.70, 0.80, 1);
       }
       rim.l.position.copy(rim.p);
       rim.l.intensity = rim.i * mix(0.10, 0.45, tw);
-      this.shade = Math.max(0.07, mix(0.48 * tw, 1, day)); // яркость пыли и дыма простых спрайтов
+      this.shade = Math.max(0.12, mix(0.48 * tw, 1, day)); // яркость пыли и дыма простых спрайтов
       this._pads(true);
     }
 
@@ -583,7 +634,7 @@ vec3 todSea(vec3 c, vec3 ray, vec3 v, vec3 n, float fr, float a0, float calm, ve
         this.cpu = new Uint8Array(c.width * c.height);
         for (let i = 0; i < this.cpu.length; i++) this.cpu[i] = d[i * 4];
         this.streets.load(U);
-        U.uNlOn.value = 1;
+        this.lights = true;
       }).catch(() => { this.loading = false; }); // нет сети: режим работает без огней, следующая попытка при новом включении
     }
 
@@ -596,5 +647,5 @@ vec3 todSea(vec3 c, vec3 ray, vec3 v, vec3 n, float fr, float a0, float calm, ve
     }
   }
 
-  window.DayTime = Object.assign(DayTime, { CONFIG: CFG, UNIFORMS: U, GLSL, GROUND, direction, eveningHour });
+  window.DayTime = Object.assign(DayTime, { CONFIG: CFG, UNIFORMS: U, MOON_GLSL: `vec3(${f4(MOON.x)}, ${f4(MOON.y)}, ${f4(MOON.z)})`, GLSL, GROUND, direction, eveningHour });
 })();

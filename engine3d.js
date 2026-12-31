@@ -117,7 +117,7 @@
     baseFovDeg: 48,
     lambdaFast: 30, // 1/с при damping 0
     lambdaSlow: 4.5, // 1/с при damping 1
-    minAltKm: 0.015, // камера не ниже 15 м над рельефом
+    minAltKm: 0.0086, // камера не ниже 8,6 м над картой
     maxAltKm: 2500, // потолок орбиты
     altRefMinKm: 0.01, // скорость движения считается от высоты над рельефом, в этих пределах
     altRefMaxKm: 1000,
@@ -155,6 +155,7 @@
   // Площадки ПВО (x, y, z, 1): слои карты лежат ступеньками до 20 м над рельефом и закрывали бы установку в натуральную
   // величину. Вокруг площадки глубина карты пересчитывается на уровень земли, на экране карта не сдвигается
   const PAD_SLOTS = { value: Array.from({ length: 6 }, () => new THREE.Vector4()) };
+  const PAD_SLOPES = { value: Array.from({ length: 6 }, () => new THREE.Vector3()) }; // уклон земли (x, z) и 1, если машина стоит ровно
   const HAZE_UNIFORMS = {
     uHazeAgl: { value: 0 }, // высота камеры над рельефом под ней
     uHazeOn: { value: 1 },
@@ -633,6 +634,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       if (renderer.shaderWarm) renderer.shaderWarm.share(mat, TILE_OWN_UNIFORMS); // дымка, вода и районы одни на все плитки
       shader.uniforms.uTilePull = mat.__pull;
       shader.uniforms.uPads = PAD_SLOTS;
+      shader.uniforms.uPadSlopes = PAD_SLOPES;
       Object.assign(shader.uniforms, HAZE_UNIFORMS);
       if (seaMode) {
         const hu = harmUniforms();
@@ -675,17 +677,22 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
 #if defined(USE_LOGDEPTHBUF) && defined(USE_LOGDEPTHBUF_EXT)
   for (int i = 0; i < 6; i++) {
     vec4 pd = uPads[i];
-    float up = vHazeWorld.y - pd.y;
-    if (pd.w < 0.5 || up < -0.0001 || up > 0.012) continue;
-    float near = 1.0 - smoothstep(0.04, 0.07, distance(vHazeWorld.xz, pd.xz));
-    if (near <= 0.0) continue;
-    float toY = pd.y - 0.00012 + up * 0.012;
+    if (pd.w < 0.5) continue;
+    vec2 off = vHazeWorld.xz - pd.xz;
+    float far = length(off);
+    if (far > 0.07) continue;
+    // Настоящая земля у площадки: ровный пятачок под машиной, дальше — уклон склона
+    float land = pd.y + dot(uPadSlopes[i].xy, off) * (uPadSlopes[i].z > 0.5 ? smoothstep(0.003, 0.012, far) : 1.0);
+    float up = vHazeWorld.y - land;
+    if (up > 0.012) continue;
+    float near = (1.0 - smoothstep(0.04, 0.07, far)) * (1.0 - smoothstep(0.008, 0.012, up));
+    float toY = land - 0.00012 + min(up, 0.0001) + max(up, 0.0) * 0.012; // без порогов: точные слои сохраняют порядок между собой
     float k = clamp((uHazeCamPos.y - toY) / max(uHazeCamPos.y - vHazeWorld.y, 1e-6), 1.0, 60.0);
     gl_FragDepthEXT = log2(1.0 + (vFragDepth - 1.0) * mix(1.0, k, near)) * logDepthBufFC * 0.5;
     break;
   }
 #endif`);
-      shader.fragmentShader = shader.fragmentShader.replace('#include <common>', '#include <common>\nuniform vec4 uPads[6];');
+      shader.fragmentShader = shader.fragmentShader.replace('#include <common>', '#include <common>\nuniform vec4 uPads[6];\nuniform vec3 uPadSlopes[6];');
       if (seaMode) {
         // Мозаика Sentinel-2 в лесах и городах очень тёмная: мягко поднимаем только тени суши (вода и светлые пески не меняются)
         shader.fragmentShader = shader.fragmentShader.replace(
@@ -740,6 +747,16 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
     };
     mat.customProgramCacheKey = () => 'tile_' + (seaMode || 'none') + (seamOn ? '_seam' : '') + (flat ? '_flat' : '');
   }
+
+  // Узлы плиток Z12 (14 × 14 ячеек). Плитки Z13–Z14 делят эти ячейки пополам и лежат ровно на той же поверхности
+  const SURFACE_SEGS = 14;
+  const SURFACE_GRID = (() => {
+    const T = window.latLonToTile(window.MAP_CENTER.lat, window.MAP_CENTER.lon, 12), t = window.tileToLatLonBounds(12, T.tx, T.ty);
+    const p = window.latLonToXZ(t.latTop, t.lonLeft), q = window.latLonToXZ(t.latBottom, t.lonRight);
+    return { x0: p.x, z0: p.z, step: (q.x - p.x) / SURFACE_SEGS };
+  })();
+  const CAM_FLOOR = 0.0022; // камера не ниже 8,8 м над картой
+  const UNIT_LIFT = 0.00002; // 8 см: колёса над землёй, чтобы не мерцали с картой
 
   // Сдвиг вниз активного самого грубого слоя рельефа (ед. сцены): mid на 12 м; динамический, детальный и z12 — на 0
   const MID_TILE_SINK = -0.003;
@@ -1532,6 +1549,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       this.individualDomes = {}; // Индивидуальное включение купола для конкретной выбранной батареи ПВО
       this.showAtmosphere = true; // Реалистичная 1:1 видимая атмосфера (0–100 км до линии Кармана)
       this.showTerrain3D = true; // Реалистичный 1:1 3D-рельеф гор (Хермон, Кармель, Голаны, Галилея, Иерусалим, Негев)
+      this._surfaceNodes = new Map(); // высоты узлов SURFACE_GRID
       this.showBorders = true; // Видимые границы стран (прилегают к 3D-рельефу и скрываются за горами)
       this.showDefenseZones = true; // Дефолтные зоны обороны (red / orange / purple / blue)
       this.defenseZones = [];
@@ -3138,7 +3156,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
             const k = Math.min(1, body / 0.26);
             const type = this._cfType; // 0 — слоистая облачность, 1 — кучевая
             const high = this._cfHigh; // высота яруса в этом районе, 0..1
-            const ground = this.getTerrainY(x, z);
+            const ground = this._terrainFormulaY(x, z);
             // Светотень: если в сторону солнца облачность плотнее, это место в тени, если реже — освещённый склон
             const relief = (body - this._cloudField(x - 1.8, z + 1.6)) * 4.2;
             const tint = Math.max(0.5, Math.min(1, 0.72 + relief + 0.12 * k + 0.08 * Math.random()));
@@ -3947,10 +3965,66 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
 
     getTerrainY(wx, wz) {
       if (!this.showTerrain3D) return 0;
+      // Высота той же сетки, из которой собраны плитки карты Z12 и точнее: между узлами плитка плоская, а формула гор
+      // выпуклая, и на склонах они расходились до 7 м — модели, взрывы и камера висели над картой или уходили под неё
+      const G = SURFACE_GRID;
+      const u = (wx - G.x0) / G.step, v = (wz - G.z0) / G.step;
+      const i = Math.floor(u), j = Math.floor(v), fu = u - i, fv = v - j;
+      const b = this._surfaceNode(i, j + 1), d = this._surfaceNode(i + 1, j);
+      if (fu + fv <= 1) { // ячейка делится той же диагональю, что и у PlaneGeometry
+        const a = this._surfaceNode(i, j);
+        return a + (d - a) * fu + (b - a) * fv;
+      }
+      const c = this._surfaceNode(i + 1, j + 1);
+      return c + (b - c) * (1 - fu) + (d - c) * (1 - fv);
+    }
+
+    _surfaceNode(i, j) {
+      const key = i * 1048576 + j;
+      let h = this._surfaceNodes.get(key);
+      if (h === undefined) {
+        if (this._surfaceNodes.size > 200000) this._surfaceNodes.clear();
+        h = this._terrainFormulaY(SURFACE_GRID.x0 + i * SURFACE_GRID.step, SURFACE_GRID.z0 + j * SURFACE_GRID.step);
+        this._surfaceNodes.set(key, h);
+      }
+      return h;
+    }
+
+    // Формула рельефа без сетки: для узлов сетки, грубых плиток и облаков
+    _terrainFormulaY(wx, wz) {
+      if (!this.showTerrain3D) return 0;
       const ll = window.xzToLatLon(wx, wz);
-      const hKm = this.getTerrainHeightKm(ll.lat, ll.lon);
       // Реалистичные относительные высоты USGS/SRTM с аккуратным коэффициентом рельефа 1.45× для чёткого 3D-объёма
-      return hKm * window.KM_TO_UNITS * 1.45;
+      return this.getTerrainHeightKm(ll.lat, ll.lon) * window.KM_TO_UNITS * 1.45;
+    }
+
+    // ПУ угрозы встаёт на землю в точке (x, z): модель, база для меток и камеры, точка пуска, габарит для дыма
+    _seatLauncher(l, x, z) {
+      const y = this.getTerrainY(x, z) + UNIT_LIFT;
+      l.basePos.set(x, y, z);
+      if (!l.root) return;
+      l.root.position.set(x, y, z);
+      if (l.root.userData) delete l.root.userData.plumeBox;
+      if (l.ground) window.FlyerModels.settle(this, l);
+      this._syncLauncherMuzzle(l);
+    }
+
+    // Точка и направление пуска из текущего положения модели
+    _syncLauncherMuzzle(l) {
+      if (!l.rig) return;
+      l.root.updateMatrixWorld(true);
+      if (l.kind === 'rocket' && l.podGroup) {
+        l.muzzlePos = l.podGroup.localToWorld(new THREE.Vector3(0, 0.15, 0.18 + 3.28 * 0.5 + 0.12));
+        const p0 = l.podGroup.localToWorld(new THREE.Vector3(0, 0, 0));
+        const p1 = l.podGroup.localToWorld(new THREE.Vector3(0, 0, 1));
+        l.launchDir = p1.sub(p0).normalize();
+      } else if (l.kind === 'ballisticSpace' || l.kind === 'ballisticMid') {
+        l.launchPos = l.rig.localToWorld(new THREE.Vector3(0, window.Shahab3Model.launchY(l.kind), -4.45));
+        l.basePadPos = l.rig.localToWorld(new THREE.Vector3(0, 0, -4.45));
+      } else if (l.launchLocal) {
+        l.launchPos = l.rig.localToWorld(l.launchLocal.clone());
+        l.launchDir = window.FlyerModels.launchDir(l.kind, l.yaw);
+      }
     }
 
     setShowBorders(val) {
@@ -4007,6 +4081,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       const next = !!val;
       if (this.showTerrain3D === next) return;
       this.showTerrain3D = next;
+      this._surfaceNodes.clear();
       if (this.terrainDepthMesh) this.terrainDepthMesh.visible = next;
       this._loadMapTiles();
       this._drapeBordersToTerrain();
@@ -4015,18 +4090,21 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       // Обновляем высоту всех батарей ПВО и ПУ угроз под рельеф
       this.systems.forEach((sys) => {
         const bat = this.batteryObjects && this.batteryObjects[sys.id];
-        const y = sys.centerXZ ? this.getTerrainY(sys.centerXZ.x, sys.centerXZ.z) : 0;
-        if (bat) bat.position.y = y;
-        if (sys.launcherPos) sys.launcherPos.y = y + 0.002;
+        if (bat) {
+          const u = sys.unitGroup ? sys.unitGroup.position : sys.centerXZ;
+          const y = this.getTerrainY(u.x, u.z) + UNIT_LIFT;
+          if (sys.launcherPos) sys.launcherPos.y += y - bat.position.y; // срез стволов остаётся на своей высоте над землёй
+          bat.position.y = y;
+          if (sys.unitGroup && sys.unitGroup.userData) delete sys.unitGroup.userData.plumeBox;
+        }
         const mk = this.batteryMarkers && this.batteryMarkers[sys.id];
-        if (mk && mk.group) mk.group.position.y = y;
+        if (mk && mk.group) mk.group.position.y = this.getTerrainY(sys.centerXZ.x, sys.centerXZ.z);
       });
       const updateLauncherList = (arr) => {
         (arr || []).forEach((l) => {
           if (!l || !l.basePos) return;
-          const y = this.getTerrainY(l.basePos.x, l.basePos.z);
-          l.basePos.y = y;
-          if (l.root) l.root.position.y = y;
+          this._seatLauncher(l, l.basePos.x, l.basePos.z);
+          if (l.targetOverlay) l.targetOverlay.position.y = this.getTerrainY(l.targetOverlay.position.x, l.targetOverlay.position.z) + 0.006;
         });
       };
       updateLauncherList(this.mlrsLaunchers);
@@ -6846,7 +6924,7 @@ ${LOG_V}${air}${traj}
       }
       // «Град» в обычной игре: свой эффект у самой земли и свой звук
       if (isMiss && modelType === 'rocket' && this._simFxOn() && this.groundImpact) {
-        const gy = (this.showTerrain3D ? this.getTerrainY(pos.x, pos.z) : 0) + 0.0017; // плитки карты лежат на 6–7 м выше рельефа
+        const gy = (this.showTerrain3D ? this.getTerrainY(pos.x, pos.z) : 0) + 0.0001; // 40 см над картой
         if (this.soundEnabled && this._ensureRocketAudio()) this.groundImpact.prepare(this.audioCtx);
         const distM = (this.camera.position.distanceTo(pos) / window.KM_TO_UNITS) * 1000;
         const step = 0.0022; // ~9 м: уклон земли под следом гари
@@ -6874,7 +6952,7 @@ ${LOG_V}${air}${traj}
         const blast = modelType === 'uav' ? this.uavExplosion : modelType === 'cruise' ? this.cruiseExplosion : modelType === 'ghadr' ? this.ghadrExplosion : modelType === 'ballistic' ? this.ballisticExplosion : null;
         if (blast && this._simFxOn()) {
           const h = (x, z) => (this.showTerrain3D ? this.getTerrainY(x, z) : 0), step = 0.0022;
-          blast.spawn(pos.x, h(pos.x, pos.z) + 0.0017, pos.z,
+          blast.spawn(pos.x, h(pos.x, pos.z) + 0.0001, pos.z,
             threat ? threat.target.x - threat.origin.x : 0, threat ? threat.target.z - threat.origin.z : 0,
             (h(pos.x + step, pos.z) - h(pos.x - step, pos.z)) / (2 * step), (h(pos.x, pos.z + step) - h(pos.x, pos.z - step)) / (2 * step), h);
           return;
@@ -7224,46 +7302,44 @@ ${LOG_V}${air}${traj}
       const isDetailLayer = !transparent && renderOrder > -7.5 && renderOrder < -6.8;
       const isPinnedLayer = !transparent && renderOrder > -7.72 && renderOrder < -7.55;
       const isMidLayer = !transparent && renderOrder > -8.9 && renderOrder <= -8;
-      const segs = use3D ? (isDetailLayer ? 14 : isPinnedLayer ? 12 : isDynamicLayer ? 14 : isMidLayer ? 10 : 14) : 1;
+      const segs = use3D ? (isDetailLayer ? SURFACE_SEGS : isPinnedLayer ? SURFACE_SEGS : isDynamicLayer ? 14 : isMidLayer ? (z === 9 ? 28 : z === 10 ? 20 : 10) : 14) : 1; // при 10 ячейках Z10 в долинах торчал сквозь точную карту до 155 м
       // Сетка рельефа строится, когда картинка уже есть, и по очереди (_runTileJobs): сотня сеток сразу давала рывок
       const buildGeo = () => {
       const geo = new THREE.PlaneGeometry(width, height, segs, segs);
       geo.rotateX(-Math.PI / 2);
 
       // Строгое разделение слоёв по высоте в логарифмическом буфере глубины:
-      // mid (-0.008) < dynamic (0.0) < israelPinned (+0.0004) < detail (+0.0016) → 0 Z-файтинга и 0 просвечивания!
+      // mid (-0.008) < dynamic = israelPinned = detail (0). Точные слои лежат на одной поверхности getTerrainY,
+      // а порядок между ними держит uTilePull: раньше детальный висел на 6,4 м выше, и модели тонули в нём или парили без него
       const yBias = !use3D
-        ? isDetailLayer ? 0.0012 : isPinnedLayer ? 0.0004 : 0
+        ? 0
         : z <= 4
           ? -0.045
           : z === 6 && !transparent
             ? -0.024
             : isMidLayer
               ? -0.008
-              : isDetailLayer
-                ? 0.0016
-                : isPinnedLayer
-                  ? 0.0004
-                  : isDynamicLayer
-                    ? 0
-                    : 0.006;
+              : isDetailLayer || isPinnedLayer || isDynamicLayer
+                ? 0
+                : 0.006;
 
       if (use3D) {
         const pos = geo.attributes.position;
         const count = pos.count;
         const colors = !transparent ? new Float32Array(count * 3) : null;
         const eps = Math.max(0.08, width / (segs * 1.5));
+        const height3D = z >= 12 ? (x, y) => this.getTerrainY(x, y) : (x, y) => this._terrainFormulaY(x, y);
         for (let i = 0; i < count; i++) {
           const wx = cx + pos.getX(i);
           const wz = cz + pos.getZ(i);
-          const h = this.getTerrainY(wx, wz);
+          const h = height3D(wx, wz);
           pos.setY(i, h + yBias);
           if (colors) {
             let shade = 1.0;
             if (h > 0.004) {
-              // Быстрая 2-точечная нормаль (в 2× меньше вызовов getTerrainY, 0 фризов!)
-              const hE = this.getTerrainY(wx + eps, wz);
-              const hS = this.getTerrainY(wx, wz + eps);
+              // Быстрая 2-точечная нормаль (в 2× меньше вызовов формулы рельефа, 0 фризов!)
+              const hE = this._terrainFormulaY(wx + eps, wz);
+              const hS = this._terrainFormulaY(wx, wz + eps);
               const dx = (hE - h) / eps;
               const dz = (hS - h) / eps;
               const invLen = 1 / Math.sqrt(dx * dx * 9 + 1 + dz * dz * 9);
@@ -7821,7 +7897,7 @@ ${LOG_V}${air}${traj}
             entry.baseMesh.renderOrder = -8.1;
             // НИКОГДА не отключаем depthTest на устаревших 3D-тайлах — просто сдвигаем чуть ниже новых (-0.004)!
             if (entry.baseMesh.material && entry.baseMesh.material.userData && entry.baseMesh.material.userData.is3DRelief) {
-              setTileY(entry.baseMesh, -0.004);
+              setTileY(entry.baseMesh, entry.z >= 12 ? 0 : -0.004); // Z12 лежит на той же поверхности, порядок держит uTilePull
             }
             if (entry.labelMesh) entry.labelMesh.renderOrder = -5.1;
           }
@@ -7889,7 +7965,7 @@ ${LOG_V}${air}${traj}
               setTileRetired(entry.baseMesh, true);
               entry.baseMesh.renderOrder = -7.45;
               if (entry.baseMesh.material && entry.baseMesh.material.userData && entry.baseMesh.material.userData.is3DRelief) {
-                setTileY(entry.baseMesh, -0.0008);
+                setTileY(entry.baseMesh, 0); // та же поверхность, что у новых: порядок держит uTilePull
               }
             }
           }
@@ -8739,7 +8815,7 @@ ${LOG_V}${air}${traj}
       sys.launcherPos = new THREE.Vector3(wx, groundY + 0.004, wz);
 
       const wrapper = new THREE.Group();
-      wrapper.position.y = groundY + 0.00002; // стоит на земле, а не висит в 8 м над ней (карту под ней опускает PAD_SLOTS)
+      wrapper.position.y = groundY + UNIT_LIFT; // стоит на земле, а не висит в 8 м над ней (карту под ней опускает PAD_SLOTS)
       if (withLocalPad) {
         const localPadGeo = new THREE.CircleGeometry(scale < 0.001 ? scale * 12 : 0.0085, 32);
         localPadGeo.rotateX(-Math.PI / 2);
@@ -9890,20 +9966,9 @@ ${LOG_V}${air}${traj}
       // Поворачиваем 3D-установку точно на новую цель и пересчитываем мировые координаты дул/вектора пуска!
       if (launcher.rig) {
         launcher.rig.rotation.y = yawToTarget;
-        launcher.root.updateMatrixWorld(true);
-        if (launcher.kind === 'rocket' && launcher.podGroup) {
-          launcher.muzzlePos = launcher.podGroup.localToWorld(new THREE.Vector3(0, 0.15, 0.18 + 3.28 * 0.5 + 0.12));
-          const p0 = launcher.podGroup.localToWorld(new THREE.Vector3(0, 0, 0));
-          const p1 = launcher.podGroup.localToWorld(new THREE.Vector3(0, 0, 1));
-          launcher.launchDir = p1.sub(p0).normalize();
-        } else if (launcher.kind === 'ballisticSpace' || launcher.kind === 'ballisticMid') {
-          launcher.launchPos = launcher.rig.localToWorld(new THREE.Vector3(0, window.Shahab3Model.launchY(launcher.kind), -4.45));
-          launcher.basePadPos = launcher.rig.localToWorld(new THREE.Vector3(0, 0, -4.45));
-        } else if (launcher.launchLocal) {
-          launcher.launchPos = launcher.rig.localToWorld(launcher.launchLocal.clone());
-          launcher.launchDir = window.FlyerModels.launchDir(launcher.kind, yawToTarget);
-          launcher.yaw = yawToTarget;
-        }
+        if (launcher.root.userData) delete launcher.root.userData.plumeBox;
+        if (launcher.ground) window.FlyerModels.settle(this, launcher);
+        this._syncLauncherMuzzle(launcher);
       }
 
       // Аккуратная точка попадания выбранной цели на карте (БЕЗ линии/стрелки — только точка цели!)
@@ -9918,7 +9983,7 @@ ${LOG_V}${air}${traj}
         const preset = window.THREAT_PRESETS && window.THREAT_PRESETS[launcher.kind];
         const colorHex = preset ? preset.colorHex : 0xef4444;
         const ov = new THREE.Group();
-        ov.position.set(targetXZ.x, 0.16, targetXZ.z);
+        ov.position.set(targetXZ.x, this.getTerrainY(targetXZ.x, targetXZ.z) + 0.006, targetXZ.z);
 
         const outerGeo = new THREE.BufferGeometry();
         outerGeo.setAttribute('position', new THREE.Float32BufferAttribute([0, 0, 0], 3));
@@ -10043,11 +10108,7 @@ ${LOG_V}${air}${traj}
       launcher.lat = lat;
       launcher.lon = lon;
       launcher.locationName = locName;
-      launcher.basePos.set(newXZ.x, groundY + 0.002, newXZ.z);
-      if (launcher.root) {
-        launcher.root.position.set(newXZ.x, groundY + 0.002, newXZ.z);
-        launcher.root.updateMatrixWorld(true);
-      }
+      this._seatLauncher(launcher, newXZ.x, newXZ.z);
 
       // Переносим маркер ПУ прямо над визуальной 3D-установкой на реальной высоте рельефа
       const mk = (this.threatLauncherMarkers || []).find((m) => m.launcher === launcher);
@@ -10354,7 +10415,6 @@ ${LOG_V}${air}${traj}
       const sys = this.systems.find((s) => s.id === systemId);
       if (!sys) return false;
       const centerXZ = window.latLonToXZ(lat, lon);
-      const groundY = this.getTerrainY(centerXZ.x, centerXZ.z);
       const locName = this._guessLocationName(lat, lon);
       const tpl = window.DEFENSE_SYSTEMS.find((s) => s.id === (sys.typeId || sys.id));
 
@@ -10362,8 +10422,7 @@ ${LOG_V}${air}${traj}
       sys.centerXZ = centerXZ;
       sys.locationLabel = locName;
       if (tpl) sys.name = `${tpl.name} · ${locName}`;
-      sys.launcherPos = new THREE.Vector3(centerXZ.x, groundY + 0.002, centerXZ.z);
-
+      
       // Перемещаем 3D-модель батареи на новую точку и высоту рельефа
       const oldBat = this.batteryObjects[sys.id];
       if (oldBat) {
@@ -10633,10 +10692,10 @@ ${LOG_V}${air}${traj}
       const yawToTarget = Math.atan2(targetXZ.x - originXZ.x, targetXZ.z - originXZ.z);
 
       const groundY = this.getTerrainY(originXZ.x, originXZ.z);
-      const basePos = new THREE.Vector3(originXZ.x, groundY + 0.002, originXZ.z);
+      const basePos = new THREE.Vector3(originXZ.x, groundY + UNIT_LIFT, originXZ.z);
       const scale = 0.00025;
       const mlrsGroup = new THREE.Group();
-      mlrsGroup.position.set(originXZ.x, groundY + 0.002, originXZ.z);
+      mlrsGroup.position.copy(basePos);
 
       // Небольшая тёмная грунтовая/тактическая площадка под машиной
       const padGeo = new THREE.CircleGeometry(0.0020, 32);
@@ -10649,7 +10708,7 @@ ${LOG_V}${air}${traj}
         depthWrite: false
       });
       const pad = new THREE.Mesh(padGeo, padMat);
-      pad.position.y = 0.0002;
+      pad.position.y = 0.00002;
       pad.renderOrder = 16;
       mlrsGroup.add(pad);
 
@@ -11016,7 +11075,7 @@ ${LOG_V}${air}${traj}
       const groundY = this.getTerrainY(originXZ.x, originXZ.z);
       const scale = 0.00042;
       const root = new THREE.Group();
-      root.position.set(originXZ.x, groundY + 0.002, originXZ.z);
+      root.position.set(originXZ.x, groundY + UNIT_LIFT, originXZ.z);
 
         // Бетонная/тактическая стартовая площадка под тягачом
         const padGeo = new THREE.CircleGeometry(0.0044, 36);
@@ -11029,7 +11088,7 @@ ${LOG_V}${air}${traj}
           depthWrite: false
         });
         const pad = new THREE.Mesh(padGeo, padMat);
-        pad.position.y = 0.0002;
+        pad.position.y = 0.00002;
         pad.renderOrder = 16;
         root.add(pad);
 
@@ -11057,7 +11116,7 @@ ${LOG_V}${air}${traj}
           locationName: this._guessLocationName(lat, lon),
           root,
           rig: tel,
-          basePos: new THREE.Vector3(originXZ.x, 0, originXZ.z),
+          basePos: root.position.clone(),
           basePadPos,
           launchPos,
           yaw: yawToTarget
@@ -11092,7 +11151,7 @@ ${LOG_V}${air}${traj}
       const groundY = this.getTerrainY(originXZ.x, originXZ.z);
       const scale = 0.00036;
       const root = new THREE.Group();
-      root.position.set(originXZ.x, groundY + 0.002, originXZ.z);
+      root.position.set(originXZ.x, groundY + UNIT_LIFT, originXZ.z);
 
       const padGeo = new THREE.CircleGeometry(presetKey === 'cruise' ? 0.0034 : 0.0028, 28);
       padGeo.rotateX(-Math.PI / 2);
@@ -11140,7 +11199,7 @@ ${LOG_V}${air}${traj}
         ground,
         rig,
         launchLocal,
-        basePos: new THREE.Vector3(originXZ.x, groundY + 0.002, originXZ.z),
+        basePos: root.position.clone(),
         launchPos,
         launchDir,
         yaw: yawToTarget
@@ -12796,7 +12855,7 @@ ${LOG_V}${air}${traj}
       if (launcher.kind === 'rocket') {
         this.targetCam.targetX = launcher.basePos.x + fwdX * 0.0018;
         this.targetCam.targetZ = launcher.basePos.z + fwdZ * 0.0018;
-        this.targetCam.targetY = groundY + 0.0036;
+        this.targetCam.targetY = groundY + 0.0016;
         this.targetCam.distance = 0.0082;
         this.targetCam.pitch = 0.05;
         this.targetCam.yaw = launcher.yaw + 0.92;
@@ -12804,7 +12863,7 @@ ${LOG_V}${air}${traj}
         // «Шахед-136» на белом пикапе: низкий боковой 3/4 ракурс, пикап крупно справа внизу, БПЛА уходит по диагонали в небо
         this.targetCam.targetX = launcher.basePos.x + fwdX * 0.0012;
         this.targetCam.targetZ = launcher.basePos.z + fwdZ * 0.0012;
-        this.targetCam.targetY = groundY + 0.0031;
+        this.targetCam.targetY = groundY + 0.0015;
         this.targetCam.distance = 0.0036;
         this.targetCam.pitch = 0.03;
         this.targetCam.yaw = launcher.yaw + 1.12;
@@ -12812,14 +12871,14 @@ ${LOG_V}${air}${traj}
         // «Сумар» на трёхосном грузовике: тот же ракурс, но дальше — машина почти вдвое длиннее
         this.targetCam.targetX = launcher.basePos.x + fwdX * 0.0017;
         this.targetCam.targetZ = launcher.basePos.z + fwdZ * 0.0017;
-        this.targetCam.targetY = groundY + 0.0031;
+        this.targetCam.targetY = groundY + 0.0015;
         this.targetCam.distance = 0.0056;
         this.targetCam.pitch = 0.03;
         this.targetCam.yaw = launcher.yaw + 1.10;
       } else {
         this.targetCam.targetX = launcher.basePos.x;
         this.targetCam.targetZ = launcher.basePos.z;
-        this.targetCam.targetY = groundY + 0.0056;
+        this.targetCam.targetY = groundY + 0.0036;
         this.targetCam.distance = 0.0150;
         this.targetCam.pitch = 0.06;
         this.targetCam.yaw = launcher.yaw + 0.85;
@@ -12830,7 +12889,7 @@ ${LOG_V}${air}${traj}
         const cx = this.camState.targetX + Math.sin(this.camState.yaw) * horiz;
         const cz = this.camState.targetZ + Math.cos(this.camState.yaw) * horiz;
         const cy = Math.max(
-          this.getTerrainY(cx, cz) + 0.0038,
+          this.getTerrainY(cx, cz) + CAM_FLOOR,
           this.camState.targetY + Math.sin(this.camState.pitch) * this.camState.distance
         );
         this.camera.position.set(cx, cy, cz);
@@ -16778,7 +16837,7 @@ ${LOG_V}${air}${traj}
           : padLauncher
             ? padLauncher.launchPos.y
             : 0;
-      const originY = Math.max(rawOriginY, this.getTerrainY(originXZ.x, originXZ.z) + 0.002);
+      const originY = Math.max(rawOriginY, this.getTerrainY(originXZ.x, originXZ.z) + 0.0002);
       let targetXZ = window.latLonToXZ(tLat, tLon);
 
       // Жёсткое соблюдение реальной максимальной дальности оружия (например, РСЗО не может улететь дальше 70 км!)
@@ -18843,13 +18902,12 @@ const flash0 = this.particles.length;
             }
           }
 
-          // БПЛА и крылатая ракета снижаются полого: без поправки они ещё десятки метров шли бы под видимой картой (её плитки
-          // лежат на 0.0016 выше рельефа). Подрыв — в миг, когда корпус касается видимой поверхности
+          // БПЛА и крылатая ракета снижаются полого: подрыв — в миг, когда корпус касается видимой поверхности
           const flyer = threat.modelType === 'uav' || threat.modelType === 'cruise';
           const hitMountain =
             (this.showTerrain3D || flyer) &&
             threat.t > 0.035 &&
-            pos.y <= this.getTerrainY(pos.x, pos.z) + (flyer ? 0.0017 : 0.001);
+            pos.y <= this.getTerrainY(pos.x, pos.z) + (flyer ? 0.0001 : 0.001);
           if (threat.t >= 1 || hitMountain) {
             if (hitMountain) {
               pos.y = this.getTerrainY(pos.x, pos.z) + 0.002;
@@ -19800,8 +19858,8 @@ const flash0 = this.particles.length;
       const terrainAtCam = this.getTerrainY(camX, camZ);
       const baseTargetY = Math.max(targetY, terrainAtTarget);
       const rawCamY = baseTargetY + curDist * Math.sin(pitch);
-      // Камера гарантированно минимум на 0.0038 (~15 м) выше рельефа, чтобы НИКОГДА не проваливаться под полигоны склонов гор, но всегда чётко смотреть на ПУ!
-      const minCamY = terrainAtCam + Math.max(0.0038, Math.min(0.18, curDist * 0.08));
+      // Камера гарантированно минимум на CAM_FLOOR (~9 м) выше рельефа, чтобы НИКОГДА не проваливаться под полигоны склонов гор, но всегда чётко смотреть на ПУ!
+      const minCamY = terrainAtCam + Math.max(CAM_FLOOR, Math.min(0.18, curDist * 0.08));
       let camY = rawCamY;
       let lookY = baseTargetY;
       if (rawCamY < minCamY) {
@@ -19855,13 +19913,22 @@ const flash0 = this.particles.length;
       HAZE_UNIFORMS.uHazeAgl.value = Math.max(0, this.camera.position.y - (this.showTerrain3D ? this.getTerrainY(this.camera.position.x, this.camera.position.z) : 0));
       HAZE_UNIFORMS.uSeaTime.value = (performance.now() / 1000) % 1000;
       // Ближайшие к камере площадки; издалека сдвиг карты на несколько метров не виден
-      const cp = this.camera.position;
-      const padD = (s) => { const e = s.unitGroup.matrixWorld.elements; return Math.hypot(e[12] - cp.x, cp.y - e[13], e[14] - cp.z); };
-      const pads = this.systems.filter((s) => s.unitGroup && s.unitGroup.parent && padD(s) < 6).sort((a, b) => padD(a) - padD(b));
+      const cp = this.camera.position, pads = this._nearPads || (this._nearPads = []);
+      pads.length = 0;
+      const addPad = (p, y, level) => {
+        const d = Math.hypot(p.x - cp.x, cp.y - y, p.z - cp.z);
+        if (d < 6) pads.push({ x: p.x, y, z: p.z, level, d });
+      };
+      for (const q of this.systems) if (q.unitGroup && q.unitGroup.parent) addPad(q.unitGroup.position, q.unitGroup.parent.position.y, 1);
+      for (const list of [this.mlrsLaunchers, ...Object.values(this.shahabLaunchers || {}), ...Object.values(this.padLaunchers || {})]) {
+        for (const l of list || []) if (l.root) addPad(l.root.position, l.root.position.y, l.ground ? 0 : 1);
+      }
+      pads.sort((a, b) => a.d - b.d);
       let padN = 0;
-      for (const s of pads.slice(0, PAD_SLOTS.value.length)) {
-        const e = s.unitGroup.matrixWorld.elements;
-        PAD_SLOTS.value[padN++].set(e[12], s.unitGroup.parent.position.y, e[14], 1);
+      for (const p of pads.slice(0, PAD_SLOTS.value.length)) {
+        const h = this.getTerrainY(p.x, p.z), st = 0.005, tilt = this.flatPads ? 0 : 1 / st; // flatPads: у Power 5 свой ровный луг вокруг машин
+        PAD_SLOPES.value[padN].set((this.getTerrainY(p.x + st, p.z) - h) * tilt, (this.getTerrainY(p.x, p.z + st) - h) * tilt, p.level);
+        PAD_SLOTS.value[padN++].set(p.x, p.y, p.z, 1);
       }
       while (padN < PAD_SLOTS.value.length) PAD_SLOTS.value[padN++].w = 0;
 

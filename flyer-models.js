@@ -716,9 +716,9 @@
     return m;
   }
 
-  // Машина стоит колёсами на земле и повторяет её уклон. Крупные плитки карты лежат на 6,4 м выше рельефа (0.0016)
+  // Машина стоит колёсами на земле и повторяет её уклон.
   const PLUME = { uav: [2.4, 5.8, 2.1], cruise: [2.8, 9.4, 3.4] };
-  const TILE_LIFT = 0.0016, up = V(0, 1, 0);
+  const up = V(0, 1, 0);
   function settle(engine, l) {
     const r = l.root.position, key = l.rig.rotation.y + ',' + r.x + ',' + r.y + ',' + r.z + ',' + engine.getTerrainY(r.x, r.z);
     if (l.settled === key) return;
@@ -727,7 +727,7 @@
     const n = V(h(-a, 0) - h(a, 0), 2 * a, h(0, -a) - h(0, a)).normalize();
     if (n.y < Math.cos(0.26)) n.set(n.x, 0, n.z).setLength(Math.sin(0.26)).setY(Math.cos(0.26)); // круче 15° машина не встаёт
     l.ground.quaternion.setFromUnitVectors(up, n);
-    l.ground.position.y = (h(-a, 0) + h(a, 0) + h(0, -a) + h(0, a)) / 4 + TILE_LIFT + 0.02 / 4000 - r.y;
+    l.ground.position.y = (h(-a, 0) + h(a, 0) + h(0, -a) + h(0, a)) / 4 + 0.02 / 4000 - r.y;
     l.root.updateMatrixWorld(true);
     // Габарит для стартового дыма (solid-plume.js): только кузов, без антенн и ракеты. Клуб у земли тает снизу,
     // поэтому основание взято ниже колёс, иначе машина стояла бы резкой под облаком

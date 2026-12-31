@@ -19,6 +19,7 @@
   // экранная позиция не меняется, меняется только глубина), устаревший тайл — ещё на полшага дальше. Самый точный слой
   // остаётся на истинной глубине, поэтому границы, круги и метки над рельефом не уходят под карту.
   const TILE_PULL_STEP = 0.0025;
+  const ARROW2_MAX_ALT_KM = 48; // «Хец-2» сбивает не выше 50 км, как в карточке; 2 км запаса на неточность прогноза. Пуск ждёт, пока точка встречи опустится
   const TERRAIN_Z = 0.91; // горы в формуле рельефа складываются из перекрывающихся холмов и выходят на ~10% выше: с этой поправкой Хермон 2,8 км, как на самом деле
   const FLYER_CLEARANCE_KM = 0.15; // запас высоты БПЛА и крылатых над рельефом
   const FLYER_DIVE_KM = 2; // последние километры: снижение с обхода холмов прямо к цели
@@ -16350,13 +16351,13 @@ ${LOG_V}${air}${traj}
         // Шахаб-3 (sh3): Хец-3 -> Хец-2 -> Праща Давида (строго без Железного купола)
         chain = [
           { id: 'arrow-3', minAltKm: a3MinAlt, maxAltKm: 400, maxRangeKm: 2400, terminalOnly: false },
-          { id: 'arrow-2', minAltKm: 10, maxAltKm: 85, maxRangeKm: 380, terminalOnly: true },
+          { id: 'arrow-2', minAltKm: 10, maxAltKm: ARROW2_MAX_ALT_KM, maxRangeKm: 380, terminalOnly: true },
           { id: 'davids-sling', minAltKm: 1.5, maxAltKm: 42, maxRangeKm: 380, terminalOnly: true }
         ];
       } else if (modelType === 'ghadr') {
         // Гадр: Хец-2 -> Праща Давида (строго без Хец-3 и Железного купола по матрице перехвата)
         chain = [
-          { id: 'arrow-2', minAltKm: 10, maxAltKm: 85, maxRangeKm: 380, terminalOnly: false },
+          { id: 'arrow-2', minAltKm: 10, maxAltKm: ARROW2_MAX_ALT_KM, maxRangeKm: 380, terminalOnly: false },
           { id: 'davids-sling', minAltKm: 1.5, maxAltKm: 42, maxRangeKm: 380, terminalOnly: true }
         ];
       } else if (modelType === 'cruise') {
@@ -16600,7 +16601,7 @@ ${LOG_V}${air}${traj}
       for (const r of baseChain) byId[r.id] = r;
       const fallbackRules = {
         'arrow-3': { id: 'arrow-3', minAltKm: a3MinAlt, maxAltKm: 400, maxRangeKm: 2400, terminalOnly: false },
-        'arrow-2': { id: 'arrow-2', minAltKm: 10, maxAltKm: isBallistic ? 85 : 50, maxRangeKm: isBallistic ? 380 : 150, terminalOnly: false },
+        'arrow-2': { id: 'arrow-2', minAltKm: 10, maxAltKm: ARROW2_MAX_ALT_KM, maxRangeKm: isBallistic ? 380 : 150, terminalOnly: false },
         'davids-sling': { id: 'davids-sling', minAltKm: threat.modelType === 'cruise' ? 0.2 : isBallistic ? 1.5 : 1, maxAltKm: isBallistic ? 42 : 25, maxRangeKm: isBallistic ? 380 : threat.modelType === 'cruise' ? 180 : 75, terminalOnly: isBallistic },
         'iron-dome': { id: 'iron-dome', minAltKm: 0, maxAltKm: 10.5, maxRangeKm: 70, terminalOnly: false }
       };

@@ -48,7 +48,7 @@
   const ss = (a, b, x) => { const k = clamp01((x - a) / (b - a)); return k * k * (3 - 2 * k); };
   const KM = () => window.KM_TO_UNITS;
   const SHARDS = 480; // листов обшивки одновременно, лишние самые старые исчезают
-  const TILE_LIFT = 0.0017; // плитки карты лежат на 6–7 м выше рельефа
+  const TILE_LIFT = 0.0001; // 40 см над картой
 
   function capAt(altKm, shift) {
     const P = CFG.speed;

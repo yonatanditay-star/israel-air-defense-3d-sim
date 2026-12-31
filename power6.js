@@ -244,7 +244,7 @@
     impact(pos, th) {
       const e = this.e, h = (x, z) => (e.showTerrain3D ? e.getTerrainY(x, z) : 0), step = 0.0022;
       if (e.plumeAudio) e.plumeAudio.kill(th, pos.x, pos.y, pos.z);
-      e.ballisticExplosion.spawn(pos.x, h(pos.x, pos.z) + 0.0017, pos.z, th.target.x - th.origin.x, th.target.z - th.origin.z,
+      e.ballisticExplosion.spawn(pos.x, h(pos.x, pos.z) + 0.0001, pos.z, th.target.x - th.origin.x, th.target.z - th.origin.z,
         (h(pos.x + step, pos.z) - h(pos.x - step, pos.z)) / (2 * step), (h(pos.x, pos.z + step) - h(pos.x, pos.z - step)) / (2 * step), h);
       const distM = (e.camera.position.distanceTo(pos) / KM()) * 1000;
       if (e.soundEnabled && e.ballisticImpactAudio) e.ballisticImpactAudio.emit(pos.x, pos.y, pos.z, distM);

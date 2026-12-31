@@ -108,7 +108,7 @@
   };
   const wave = (x, z) => Math.sin(x * 0.071 + z * 0.043) * 0.5 + Math.sin(x * 0.031 - z * 0.087 + 2) * 0.3 + Math.sin(x * 0.19 + z * 0.23 + 1) * 0.2;
   const MT = 0.00025; // метр в единицах сцены
-  const LIFT = { launcher: 0.002, battery: 0.00002 }; // на какой высоте над рельефом движок ставит модель
+  const LIFT = { launcher: 0.00002, battery: 0.00002 }; // на какой высоте над рельефом движок ставит модель
   class Site {
     constructor(e, name, tex) {
       this.e = e;
@@ -243,6 +243,7 @@
         e._spawnParticle = (p, v, c, s0, s1, ...q) => Object.getPrototypeOf(e)._spawnParticle.call(e, p, v, c, s0 * CFG.flash, s1 * CFG.flash, ...q);
         try { Object.getPrototypeOf(e)._spawnLaunchFX.apply(e, a); } finally { delete e._spawnParticle; }
       };
+      e.flatPads = true; // карта под площадками опускается до ровного луга, снимается в stop()
       e._updateClouds3D = (dt, simDt) => { // только на время сцены, снимается в stop()
         Object.getPrototypeOf(e)._updateClouds3D.call(e, dt, simDt); // без simDt ветер становился NaN, и после ролика мир чернел
         const u = e.cloudMat && e.cloudMat.uniforms;
@@ -866,6 +867,7 @@
       window.LAUNCH_PLUME_VFX_CONFIG.profiles.rocket = this.savedSmoke[1];
       delete e._spawnLaunchFX;
       delete e._updateClouds3D;
+      delete e.flatPads;
       if (e.cloudMat) e.cloudMat.uniforms.uClear.value = 0;
       const fov = e.camera.fov;
       super.stop(keepCamera);

@@ -243,6 +243,8 @@
   const attribution = $('mapAttribution');
   const mapStyle = () => segment('Стиль карты', [['satellite', 'Спутник'], ['tactical', 'Тактическая']],
     () => attribution.dataset.style, (k) => { if (attribution.dataset.style !== k) $('btnMapStyle').click(); });
+  const dayMode = () => segment('Время суток', [['day', 'День'], ['sunset', 'Закат'], ['night', 'Ночь']],
+    () => engine.dayTime.mode, (k) => window.pvoSetDayMode(k));
   const LAYERS = {
     atmo: ['Атмосфера', () => engine.showAtmosphere, 'btnAtmosphere', 'Голубое свечение воздуха вокруг Земли. Чем выше камера, тем темнее небо, вплоть до космоса.'],
     clouds: ['Облака', () => engine.showClouds, 'btnClouds', 'Объёмные облака над картой. Сколько их, задаёт «Облачность».'],
@@ -504,7 +506,7 @@
   };
 
   // --- Слои
-  add(rail, section('layers', 'lay', 'Слои', 'Слои', [mapStyle(), caption('Природа'), layer('atmo'), layer('clouds2'), layer('clouds'), cloudCover(), layer('haze'), layer('terrain'),
+  add(rail, section('layers', 'lay', 'Слои', 'Слои', [mapStyle(), caption('Время суток'), dayMode(), caption('Природа'), layer('atmo'), layer('clouds2'), layer('clouds'), cloudCover(), layer('haze'), layer('terrain'),
     caption('Обстановка'), layer('borders'), layer('domes'), defenseZonesControl(), layer('trails'), layer('labels'), caption('Отметки'), layer('dots'), layer('debris')], { width: 268 }));
 
   // --- ПВО: готовый список и карточка комплекса из прежней левой панели
@@ -962,7 +964,7 @@ const short = (s) => (s === 'БПЛА' ? t(s) : tr(s)).replace(/ \((?:космо
     resume.hidden = x.hidden = !started;
     set(start, t(started ? 'Начать заново' : 'Начать симуляцию'));
   });
-  const colMap = add(el('div'), span('Карта и слои', 'u-h', 'b'), mapStyle(),
+  const colMap = add(el('div'), span('Карта и слои', 'u-h', 'b'), mapStyle(), dayMode(),
     add(el('div', 'u-grid2'), ...['atmo', 'borders', 'clouds2', 'clouds', 'domes', 'haze', 'trails', 'terrain', 'dots', 'debris', 'labels'].map(layer)), defenseZonesControl(), cloudCover(), grain());
   const colSound = add(el('div'), span('Звук', 'u-h', 'b'), volumeRow(), soundDelay(), ...ambRows(), span('Шанс перехвата', 'u-h', 'b'), chance(true));
   add(menu, add(el('div', 'u-menu-head'), add(el('div'), span('Настройка симуляции', '', 'h2'), span('Изменения сразу видны на карте за окном', 'u-dim')), add(el('div', 'u-menu-tools'), langButton(), x)),

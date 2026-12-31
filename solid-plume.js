@@ -1574,6 +1574,8 @@
       this.u.uPx.value = h / (2 * Math.tan((cam.fov * Math.PI) / 360));
 
       const F = this.flm;
+      const fires = (this.fires = this.fires || []); // какие двигатели сейчас светят и насколько: ночью от них светло на земле (daytime.js)
+      fires.length = 0;
       let n = 0;
       for (const st of this.tracked) {
         const mo = st.motor;
@@ -1591,6 +1593,7 @@
         if (own < 0.01) continue;
         this._put(F, n, 'iA', p.x, p.y, p.z, own * mo.k * (st.o.flameMul ?? 1) * (1 - 0.45 * vac) * (1 + 0.6 * fl));
         this._put(F, n, 'iB', d.x, d.y, d.z, st.seed);
+        if (p.y < 1.5) fires.push({ x: p.x, y: p.y, z: p.z, kind: st.kind, k: Math.min(1.2, own * mo.k) });
         const fk = st.K.flame && !st.o.stage1Sep ? 1 - vac : 0;
         // пока хвост в стволе, факела снаружи нет; дальше он вытягивается от среза трубы
         const out = st.K.flame && st.o.launchPos ? clamp01((pos.distanceTo(st.o.launchPos) / M - 6.5) / 11) : 1;

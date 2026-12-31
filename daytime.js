@@ -10,6 +10,8 @@
     sunsetElDeg: 0.75,   // «Закат»: диск только что коснулся бы моря, видно его целиком
     nightElDeg: -27,     // «Ночь»: около девяти вечера, в Израиле и Иране совсем темно
     storageKey: 'pvoDayMode',
+    // до какого расстояния пламя двигателя заметно освещает землю, м
+    fireM: { tamir: 34, stunner: 60, arrow2: 110, arrow3: 110, ghadr: 170, ballistic: 170, rocket: 26, cruise: 22, uav: 3 },
     // плитки NASA Black Marble, из которых собраны карты огней (tools/bake_night_lights.py): зум, x0, y0, x1, y1
     lights: { wide: [6, 32, 19, 48, 32], levant: [8, 149, 98, 157, 109], coast: [10, 608, 407, 615, 426] }
   };
@@ -47,6 +49,8 @@
     uTodOn: { value: 0 },                          // 0 — обычный день, шейдеры работают как раньше
     uTodSun: { value: new THREE.Vector3(0, 1, 0) }, // солнце в осях Тель-Авива; местная высота считается в точке
     uTodMoon: { value: new THREE.Vector3(0, -1, 0) },
+    uTodFire: { value: Array.from({ length: 4 }, () => new THREE.Vector4()) }, // пламя двигателей у земли: место и радиус света
+    uTodCity: { value: 0 },                        // насколько ярок город под камерой, 0..1
     uNlOn: { value: 0 },
     uNlNear: { value: 0 },                         // радиус отдельных фонарей вокруг камеры: внутри него россыпь из шейдера гаснет
     uTodPath: { value: 1 },                        // дорожка солнца на воде: 0, если солнце над водой закрыто горами
@@ -107,6 +111,7 @@ uniform float uTodOn, uNlOn, uNlNear, uTodPath;
 uniform vec3 uTodSun, uTodMoon;
 uniform sampler2D uNlWide, uNlLev;
 uniform vec4 uNlWideR, uNlLevR;
+uniform vec4 uTodFire[4];
 float nlHash(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
 float todLocal(vec3 p) { return todDeg(dot(normalize(vec3(p.x, ${R_UNITS.toFixed(2)}, p.z)), uTodSun)); }
 vec3 todLand(vec3 c, vec3 p, vec3 ray, float el) {
@@ -145,11 +150,23 @@ vec3 todLights(vec3 p, float el, float land) {
   mat2 inv = mat2(dy.y, -dx.y, -dy.x, dx.x) / (abs(det) < 1e-14 ? 1e-14 : det);
   // Вблизи горят отдельные огни, издали город светится пятном
   float far = smoothstep(0.004, 0.12, f);
-  vec3 c = mix(vec3(1.0, 0.56, 0.24), vec3(1.0, 0.80, 0.56), E * E) * pow(E, 1.35) * mix(0.10, 0.95, far);
+  vec3 c = mix(vec3(1.0, 0.56, 0.24), vec3(1.0, 0.80, 0.56), E * E) * mix(pow(E, 1.35) * 0.10, pow(E, 2.1) * 1.15 + 0.10 * E, far);
   float l = log2(max(f * 5.0, 0.011) / 0.011), n = floor(l), b = smoothstep(0.0, 1.0, l - n);
   float near = uNlNear > 0.0 ? smoothstep(0.55 * uNlNear, uNlNear, distance(p, uHazeCamPos)) : 1.0;
   if (far < 1.0 && near > 0.0) c += near * (nlDots(p.xz, inv, 0.011 * exp2(n), E) * (1.0 - b) + nlDots(p.xz + 3.7, inv, 0.011 * exp2(n + 1.0), E) * b) * (1.0 - far) * 1.15;
   return c * on;
+}
+// Свет пламени на земле и воде
+vec3 todFires(vec3 c, vec3 p) {
+  float s = 0.0;
+  for (int i = 0; i < 4; i++) {
+    float R = uTodFire[i].w;
+    if (R <= 0.0) continue;
+    vec3 d = uTodFire[i].xyz - p;
+    float r2 = dot(d, d);
+    s += R * R * (max(d.y, 0.0) + 0.12 * R) / (sqrt(r2) * (r2 + 0.10 * R * R) + 0.03 * R * R * R);
+  }
+  return (c * 0.85 + 0.03) * vec3(1.0, 0.60, 0.30) * (1.0 - exp(-s * 0.55)) * 1.3;
 }
 vec3 todSea(vec3 c, vec3 ray, vec3 v, vec3 n, float fr, float a0, float calm, vec2 sp) {
   float el = todDeg(uHazeSunDir.y), t = clamp(1.0 + min(el, 0.0) / 14.0, 0.0, 1.0);
@@ -157,6 +174,7 @@ vec3 todSea(vec3 c, vec3 ray, vec3 v, vec3 n, float fr, float a0, float calm, ve
   vec3 sea = c * (vec3(0.16, 0.20, 0.32) * t * t + vec3(0.020, 0.026, 0.040)) + todSky(r, max(r.y, 0.0), uHazeSunDir, 0.0) * (0.10 + 0.72 * fr);
   // Волны: чем дальше, тем ровнее (мип-уровни шума сами сходятся к среднему)
   float wv = (texture2D(uSeaNoise, sp * 0.43).r + texture2D(uSeaNoise, sp * vec2(7.3, 11.1)).r + texture2D(uSeaNoise, sp.yx * vec2(31.0, 47.0)).r) / 1.5 - 1.0;
+  wv /= 1.0 + 0.10 * length(ray); // с высоты рябь сливается, иначе виден повтор рисунка
   sea *= 1.0 + 0.5 * wv;
   // Дорожка света под солнцем
   float az = acos(clamp(dot(normalize(ray.xz), normalize(uHazeSunDir.xz)), -1.0, 1.0));
@@ -184,7 +202,7 @@ vec3 todSea(vec3 c, vec3 ray, vec3 v, vec3 n, float fr, float a0, float calm, ve
       if (e < 0.0) discard;
       float space = smoothstep(12.0, 60.0, uCamAltKm);
       float dark = max(smoothstep(-3.0, -13.0, el), space * smoothstep(0.02, 0.20, e));
-      vec3 c = vec3(0.062, 0.040, 0.026) * uCity * exp(-e * 5.0) * smoothstep(2.0, -10.0, el); // зарево над городом
+      vec3 c = vec3(0.062, 0.040, 0.026) * uCity * smoothstep(0.0, 0.07, e) * exp(-e * 5.0) * smoothstep(2.0, -10.0, el); // зарево над городом
       vec3 p = rd * 230.0, i = floor(p);
       float r = h3(i), first = mix(mix(0.984, 0.968, space), 0.992, uCity); // над большим городом видны только яркие
       if (r > first) {
@@ -387,7 +405,7 @@ vec3 todSea(vec3 c, vec3 ray, vec3 v, vec3 n, float fr, float a0, float calm, ve
       this.streets = new StreetLights(engine);
       this.cpu = null; // огни широкой карты для процессора: засветка неба над городом
       const mat = new THREE.ShaderMaterial({
-        uniforms: { uSun: haze.uHazeSunDir, uMoon: { value: new THREE.Vector3(0, -1, 0) }, uCamAltKm: haze.uHazeCamAltKm, uInCloud: haze.uHazeInCloud, uCity: { value: 0 }, uPx: { value: 0.1 } },
+        uniforms: { uSun: haze.uHazeSunDir, uMoon: { value: new THREE.Vector3(0, -1, 0) }, uCamAltKm: haze.uHazeCamAltKm, uInCloud: haze.uHazeInCloud, uCity: U.uTodCity, uPx: { value: 0.1 } },
         vertexShader: 'varying vec3 vRd; void main() { vRd = position; gl_Position = projectionMatrix * vec4(mat3(viewMatrix) * position * 100.0, 1.0); }',
         fragmentShader: SKY_FRAG.replace('varying vec3 vRd;', 'varying vec3 vRd;\n' + colorGlsl),
         side: THREE.BackSide, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, depthTest: false
@@ -397,6 +415,10 @@ vec3 todSea(vec3 c, vec3 ray, vec3 v, vec3 n, float fr, float a0, float calm, ve
       m.renderOrder = -9.44; // после неба и солнца, до карты
       m.visible = false;
       engine.scene.add(m);
+      if (!engine.touchUi) { // один источник на всё время: число огней не меняется, шейдеры моделей не пересобираются
+        this.lamp = new THREE.PointLight(0xffa050, 0, 1, 1.6);
+        engine.scene.add(this.lamp);
+      }
     }
 
     // Закрыто ли солнце горами для воды под камерой: из Эйлата оно уходит за хребет, а не в залив
@@ -421,14 +443,15 @@ vec3 todSea(vec3 c, vec3 ray, vec3 v, vec3 n, float fr, float a0, float calm, ve
         this.moon.copy(direction(h, c.lat, c.lon, 90)); // первая четверть: луна на 90° восточнее солнца
         this._loadLights();
       }
-      U.uTodOn.value = mode === 'day' ? 0 : 1;
       this.update();
       return mode;
     }
 
     // Раз в кадр: солнце и луна над той точкой, где сейчас камера, и свет для моделей
     update() {
-      const on = this.mode !== 'day', sun = this.haze.uHazeSunDir.value, cam = this.e.camera.position;
+      const on = this.mode !== 'day' && !this.e.powerRunning; // ролики «Мощность» поставлены под дневной свет
+      U.uTodOn.value = on ? 1 : 0;
+      const sun = this.haze.uHazeSunDir.value, cam = this.e.camera.position;
       if (on) {
         this.up.set(cam.x, R_UNITS, cam.z).normalize();
         this.q.setFromUnitVectors(this.up, THREE.Object3D.DefaultUp);
@@ -437,13 +460,54 @@ vec3 todSea(vec3 c, vec3 ray, vec3 v, vec3 n, float fr, float a0, float calm, ve
         U.uTodMoon.value.copy(this.moon).applyQuaternion(this.q).normalize();
         this.dome.material.uniforms.uMoon.value.copy(U.uTodMoon.value);
         const du = this.dome.material.uniforms, now = performance.now();
-        du.uCity.value = this._cityAt(cam);
+        U.uTodCity.value += (this._cityAt(cam) - U.uTodCity.value) * 0.05; // плавно, без скачков по клеткам карты
         du.uPx.value = (230 * 2 * Math.tan((this.e.camera.fov * RAD) / 2)) / Math.max(1, this.e.canvas.height);
         if (!(now - this.pathAt < 400)) { this.pathAt = now; this._path(cam); }
       } else sun.copy(this.daySun);
+      this._fires(on, sun, cam);
       this.dome.visible = on && this.e.showAtmosphere;
       this.streets.update(on && U.uNlOn.value > 0, cam);
       this._light(on, sun, cam);
+    }
+
+    // Четыре самых заметных с этой точки двигателя освещают землю, ближайший ещё и установку рядом
+    _fires(on, sun, cam) {
+      const F = U.uTodFire.value, list = (on && this.e.solidPlume.fires) || [], M = (window.KM_TO_UNITS || 0.25) / 1000;
+      const dark = Math.min(1, Math.max(0, (0.12 - sun.y) / 0.22));
+      for (const f of list) {
+        f.R = (CFG.fireM[f.kind] || 30) * M * Math.sqrt(f.k) * (0.45 + 0.55 * dark);
+        f.d = Math.hypot(f.x - cam.x, f.y - cam.y, f.z - cam.z);
+      }
+      if (list.length > 4) list.sort((a, b) => b.R / (b.d + b.R) - a.R / (a.d + a.R));
+      for (let i = 0; i < 4; i++) {
+        const f = list[i];
+        if (f && f.d < 60) F[i].set(f.x, f.y, f.z, f.R); else F[i].w = 0;
+      }
+      if (!this.lamp) return;
+      const f = list[0];
+      if (!f || f.d > 2) { this.lamp.intensity = 0; return; }
+      const j = 0.9 + 0.2 * Math.random();
+      this.lamp.position.set(f.x, f.y, f.z);
+      this.lamp.distance = f.R * 6;
+      this.lamp.intensity = 3.2 * dark * j;
+    }
+
+    // Тёмные площадки под установками рисуются без света: ночью их цвет приглушается вручную
+    _pads(on) {
+      if (!this.pads) this.pads = new Map();
+      if (on && !(performance.now() - this.padsAt < 1000)) {
+        this.padsAt = performance.now();
+        this.e.scene.traverse((o) => {
+          const m = o.material;
+          if (m && m.isMeshBasicMaterial && !this.pads.has(m) && m.color.getHex() === 0x0f172a) this.pads.set(m, [m.color.clone(), m.opacity]);
+        });
+      }
+      const k = on ? 0.12 + 0.5 * Math.max(0, this.shade - 0.07) : 1;
+      for (const [m, [c, o]] of this.pads) {
+        m.color.copy(c).multiplyScalar(k);
+        m.opacity = on ? o * 0.45 : o; // площадка не должна прятать свет пламени на земле
+      }
+      if (!on) { this.pads.clear(); this.padsAt = NaN; }
     }
 
     _light(on, sun, cam) {
@@ -455,6 +519,7 @@ vec3 todSea(vec3 c, vec3 ray, vec3 v, vec3 n, float fr, float a0, float calm, ve
         this.lit = false;
         for (const { l, i, c, g, p } of L) { l.intensity = i; l.color.copy(c); if (g) l.groundColor.copy(g); l.position.copy(p); }
         this.shade = 1;
+        this._pads(false);
         return;
       }
       this.lit = true;
@@ -480,6 +545,7 @@ vec3 todSea(vec3 c, vec3 ray, vec3 v, vec3 n, float fr, float a0, float calm, ve
       rim.l.position.copy(rim.p);
       rim.l.intensity = rim.i * mix(0.10, 0.45, tw);
       this.shade = Math.max(0.07, mix(0.48 * tw, 1, day)); // яркость пыли и дыма простых спрайтов
+      this._pads(true);
     }
 
     // ── Карты огней: грузятся только при первом включении заката или ночи ──

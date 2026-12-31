@@ -3001,6 +3001,12 @@ body.trailer-active .toast-stack {
   line-height: 1.45;
 }
 
+/* Время суток в стартовом меню: три кнопки в ряд */
+.sm-day { display: flex; gap: 4px; width: 100%; padding: 4px; border-radius: 10px; border: 1px solid rgba(148, 163, 184, 0.22); background: rgba(15, 23, 42, 0.55); }
+.sm-day button { flex: 1; min-height: 34px; border: 0; border-radius: 7px; background: transparent; color: #94a3b8; font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; }
+.sm-day button[aria-pressed=true] { background: rgba(56, 189, 248, 0.22); color: #e0f2fe; }
+html.is-mobile .sm-day button { min-height: 44px; }
+
 .sm-section-label {
   font-family: var(--font-mono);
   font-size: 10px;

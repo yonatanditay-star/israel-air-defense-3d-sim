@@ -1843,6 +1843,24 @@
     });
   });
 
+  // Время суток: день, закат, ночь (daytime.js). Выбор запоминается между входами
+  const DAY_NAMES = { day: 'День', sunset: 'Закат', night: 'Ночь' };
+  const btnDayMode = document.getElementById('btnDayMode');
+  const setDayMode = (mode) => {
+    mode = engine.setDayMode(mode);
+    if (btnDayMode) btnDayMode.textContent = DAY_NAMES[mode];
+    document.querySelectorAll('.sm-day button').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.day === mode)));
+    try { localStorage.setItem(window.DayTime.CONFIG.storageKey, mode); } catch (e) {}
+  };
+  window.pvoSetDayMode = setDayMode;
+  document.querySelectorAll('.sm-day button').forEach((b) => b.addEventListener('click', () => setDayMode(b.dataset.day)));
+  if (btnDayMode) btnDayMode.addEventListener('click', () => setDayMode({ day: 'sunset', sunset: 'night', night: 'day' }[engine.dayTime.mode]));
+  {
+    let saved = null;
+    try { saved = localStorage.getItem(window.DayTime.CONFIG.storageKey); } catch (e) {}
+    if (saved && saved !== 'day') setDayMode(saved);
+  }
+
   // Облачность: значение запоминается между входами, облака за меню перестраиваются сразу
   const smCloudAmount = document.getElementById('smCloudAmount');
   const smCloudAmountVal = document.getElementById('smCloudAmountVal');

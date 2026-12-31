@@ -185,6 +185,7 @@
       this.uniforms = {
         uShape: { value: null },
         uHazeSunDir: hazeU.uHazeSunDir,
+        uCity: hazeU.uTodCity,
         uCloudTime: { value: 0 },
         uCover: { value: 0.55 },
         uMap: { value: null },
@@ -223,6 +224,7 @@
           precision highp float;
           precision highp sampler3D;
           uniform sampler3D uShape;
+          uniform float uCity;
           uniform vec3 uHazeSunDir;
           uniform float uCloudTime, uCover;
           uniform sampler2D uMap;
@@ -313,6 +315,15 @@
             vec3 sunCol = mix(vec3(1.30, 0.62, 0.28), vec3(1.0, 0.972, 0.925), smoothstep(0.0, 0.42, sun.y)) * 1.78 * day + vec3(0.030, 0.042, 0.075) * (1.0 - day);
             vec3 skyCol = mix(vec3(0.012, 0.018, 0.036), vec3(0.20, 0.30, 0.50), day);
             vec3 gndCol = mix(vec3(0.006, 0.008, 0.012), vec3(0.105, 0.122, 0.148), day);
+            float tk = todK(sun);
+            if (tk > 0.0) { // закат и ночь: рыжий свет снизу сбоку, тени сизые; ночью только луна и зарево города
+              float cEl = todDeg(sun.y) + 1.6, tw = clamp(1.0 + min(cEl, 0.0) / 14.0, 0.0, 1.0); // с высоты облаков солнце видно чуть дольше
+              tw *= tw;
+              vec3 low = mix(vec3(1.75, 0.50, 0.16), vec3(1.9, 1.25, 0.80), smoothstep(1.0, 12.0, cEl)) * smoothstep(-1.5, 2.4, cEl);
+              sunCol = mix(sunCol, low + vec3(0.010, 0.014, 0.024) * (1.0 - tw), tk);
+              skyCol = mix(skyCol, mix(vec3(0.0035, 0.0050, 0.0095), vec3(0.075, 0.082, 0.150), tw), tk);
+              gndCol = mix(gndCol, mix(vec3(0.0015, 0.0020, 0.0032), vec3(0.060, 0.040, 0.050), tw) + vec3(0.015, 0.010, 0.006) * uCity * (1.0 - tw), tk);
+            }
             float mu = dot(rd, L);
             float fwd1 = 0.66 + 0.12 * mu + 2.0 * pow(max(mu, 0.0), 9.0) + 0.25 * max(mu, 0.0); // рассеяние вперёд: кромка против солнца горит
 
@@ -389,7 +400,7 @@
             alpha = min(alpha / 0.985, 1.0);
             float tc = depthT / weightT;
             float haze = smoothstep(4.0, fade1 * 0.75, tc) * (1.0 - 0.45 * smoothstep(8.0, 40.0, ro.y)); // сверху воздуха на пути мало
-            col = mix(col, hazeAirColor(rd, uHazeSunDir) * mix(0.16, 1.0, day), haze * 0.92);
+            col = mix(col, hazeAirColor(rd, uHazeSunDir) * mix(mix(0.16, 1.0, day), 1.0, tk), haze * 0.92);
             gl_FragColor = vec4(col * alpha, alpha); // цвет уже умножен на прозрачность — так растягивается без каймы
             // карта плоская, а слой повторяет кривизну: далёкое облако не должно уходить под неё
             if (rd.y < 0.0 && ro.y > BASE) tc = min(tc, (ro.y - 0.72) / -rd.y); // не ниже 2,9 км над картой: горы не прорезают слой полосами

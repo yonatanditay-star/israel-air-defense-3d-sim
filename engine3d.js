@@ -493,10 +493,11 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
   }`;
   const HAZE_FRAGMENT = `
   float todEl = 90.0;
-  if (uTodOn > 0.5) { // закат и ночь: у каждой точки земли своя высота солнца
+  if (uTodOn > 0.5) {
+    vec3 todRaw = gl_FragColor.rgb; // закат и ночь: у каждой точки земли своя высота солнца
     todEl = todLocal(vHazeWorld);
     if (todEl < 17.0) gl_FragColor.rgb = mix(todLand(gl_FragColor.rgb, vHazeWorld, vHazeWorld - uHazeCamPos, todEl), gl_FragColor.rgb, gSea);
-    if (todEl < 6.0) gl_FragColor.rgb += todLights(vHazeWorld, todEl, 1.0 - gSea);
+    if (todEl < 6.0) gl_FragColor.rgb += todLights(vHazeWorld, todEl, 1.0 - gSea) + todFires(todRaw, vHazeWorld);
   }
   if (uDetail > 0.0 && uHazeCamAltKm < 7.0) {
     vec2 gd = vHazeWorld.xz;

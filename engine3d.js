@@ -205,7 +205,8 @@ float hazeLimit(float d, float camKm, float elev) {
   far = max(far, near * 1.5);
   float lowLim = smoothstep(near, far, d) * mix(1.0, 1.0 - smoothstep(0.05, 0.35, elev), smoothstep(10.0, 60.0, camKm));
   // С орбиты плотный воздух тонкий: земля ясная почти до самого края, в лимб уходит только узкая полоса у горизонта
-  return mix(lowLim, 1.0 - smoothstep(0.004, 0.065, elev - hazeHorizon(camKm)), hazeOrbit(camKm));
+  // На закате и ночью слой воздуха у края виден тонкой линией, иначе рыжее заливало бы полконтинента
+  return mix(lowLim, 1.0 - smoothstep(0.002, mix(0.065, 0.026, smoothstep(3.0, 14.0, uTodDip)), elev - hazeHorizon(camKm)), hazeOrbit(camKm));
 }`;
   // Лимб Земли — светящаяся кромка атмосферы на границе с космосом. Все настройки здесь; на ходу их меняет
   // engine.setLimbConfig({ intensity: 1.2 })
@@ -2276,7 +2277,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
           void main() {
             vec3 rd = normalize(vRd);
             float e = rd.y + hazeHorizon(uCamAltKm);
-            float x = e / (e < 0.0 ? 0.016 : 0.024);
+            float x = e / (e < 0.0 ? 0.016 : 0.024) * mix(1.0, 1.9, smoothstep(3.0, 14.0, uTodDip));
             float k = 0.92 * exp(-x * x) * smoothstep(12.0, 40.0, uCamAltKm) * (1.0 - uInCloud);
             // диск солнца у самого края не тонет в вуали
             float sa = degrees(acos(clamp(dot(rd, uSunView), -1.0, 1.0)));

@@ -82,7 +82,7 @@ vec3 todSky(vec3 rd, float e, vec3 sun, float km) {
   float a = 0.5 + 0.5 * az;
   float k = pow(a, 5.0), w = pow(a, 60.0), sp = smoothstep(8.0, 60.0, km);
   // Рыжая полоса тоньше с каждым градусом под горизонтом
-  float x = max(e, 0.0) * mix(1.0, 1.9, sp) * (1.0 + 0.09 * low);
+  float x = max(e, 0.0) * mix(1.0, 3.4, sp) * (1.0 + 0.09 * low);
   vec3 lo = mix(mix(vec3(0.20, 0.22, 0.36), vec3(1.05, 0.50, 0.17), k), vec3(1.35, 0.80, 0.34), w * 0.8 * exp(-low * 0.5));
   vec3 mid = mix(vec3(0.13, 0.17, 0.34), vec3(0.62, 0.30, 0.30), k);
   float noon = smoothstep(3.0, 16.0, el) * sp; // с орбиты под высоким солнцем воздух у края голубой, а не рыжий
@@ -597,7 +597,7 @@ vec3 todSea(vec3 c, vec3 ray, vec3 v, vec3 n, float fr, float a0, float calm, ve
       const lift = (from, to, k) => {
         const el = Math.asin(Math.min(1, Math.max(-1, from.y))) / RAD, h = Math.hypot(from.x, from.z) || 1;
         // выше 6° над краем светило поднимается всё медленнее: с орбиты оно остаётся в кадре рядом с Землёй
-        const real = el + dip, over = real < 3.4 ? real + (3.332 - real * 0.98) * k : real, near = over > 6 ? 6 + 7 * (1 - Math.exp((6 - over) / 7)) : over;
+        const real = el + dip, edge = 0.75 + 0.5 * Math.log(1 + Math.exp((real - 0.75) / 0.5)), over = real + (edge - real) * k, near = over > 6 ? 6 + 7 * (1 - Math.exp((6 - over) / 7)) : over;
         const up = (el + (near - seen - el) * ss(0, 1, dip) * (1 - ss(12, 30, el)) * low) * RAD, c = Math.cos(up) / h;
         to.set(from.x * c, Math.sin(up), from.z * c);
         return over - el;

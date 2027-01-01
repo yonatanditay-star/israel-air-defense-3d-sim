@@ -94,7 +94,10 @@
           uniform sampler2D uWx;
           float weather(vec2 p) { return textureLod(uWx, p / ${WX.toFixed(1)} + 0.5, 0.0).r + (uCover - 0.8) * (uCover < 0.8 ? 0.62 : 2.2); }
           // к краю скопления облака становятся ниже и мельче и сходят на нет: ни стен, ни дыр
-          float absent(float turn, float wx) { float x = clamp((turn - wx) / 0.30, 0.0, 1.0); return 0.50 * x * x * (1.5 - 0.5 * x); }`;
+          // узор скоплений берётся в основном из погоды: своя карта облаков повторяется каждые 384 км, и с орбиты это было бы видно
+          float absent(float turn, float wx) { float x = clamp((mix(0.45, turn, 0.25) - wx) / 0.30, 0.0, 1.0); return 0.50 * x * x * (1.5 - 0.5 * x); }
+          // в плотной погоде облака шире и смыкаются в покров. От расстояния до камеры это не зависит: иначе при зуме облаков становилось бы то больше, то меньше
+          float thick(float wx) { return 0.22 * smoothstep(0.42, 0.90, wx); }`;
   const wxFrag = `
         precision highp float;
         varying vec2 vXz;
@@ -111,10 +114,13 @@
           float field = fbm(vec2(w.x / 330.0, w.y / 150.0) + 23.0);
           float street = fbm(vec2(w.x / 120.0, w.y / 30.0) + 61.0);
           float north = smoothstep(450.0, -700.0, km.y + 0.22 * km.x); // зимой к северу облачно, над пустынями на юге почти чисто
-          float c = (front - 0.5) * 1.5 + (field - 0.5) * 1.15 + (street - 0.5) * 0.70 + mix(-0.30, 0.10, north);
+          // скопления и просветы в десятки километров: они здесь, а не в повторяющейся карте облаков, поэтому узор нигде не повторяется
+          vec2 r = km + 26.0 * (vec2(fbm(km / 70.0 + 3.7), fbm(km / 70.0 + 55.1)) - 0.5);
+          float crowd = fbm(r / 62.0 + 11.0) - 0.5, rows = fbm(vec2(r.x * 0.9 - r.y * 0.44, 3.0 * (r.x * 0.44 + r.y * 0.9)) / 58.0 + 31.0) - 0.5;
+          float c = (front - 0.5) * 1.5 + (field - 0.5) * 1.15 + (street - 0.5) * 0.70 + crowd * 0.55 + rows * 0.40 + mix(-0.30, 0.10, north);
           float d = 0.33 + c * 1.9;
           float near = 1.0 - smoothstep(120.0, 420.0, length(km)); // над Израилем облака есть всегда
-          d = mix(d, clamp(0.44 + (field - 0.5) * 1.0 + (street - 0.5) * 0.5, 0.26, 0.72), near);
+          d = mix(d, clamp(0.44 + (field - 0.5) * 1.0 + (street - 0.5) * 0.5 + crowd * 0.9 + rows * 0.6, 0.10, 0.66), near);
           gl_FragColor = vec4(clamp(d, -0.2, 1.0), 0.0, 0.0, 1.0);
         }`;
   // Карта облаков: повторяющийся квадрат 384 × 384 км. Каждое облако — куча куполов на общем плоском основании.
@@ -352,7 +358,7 @@
             cell.g = max(cell.g - 2.0 * off, 0.03); // уходящее облако оседает целиком, а не остаётся столбом
             off -= grow;
             float h = max(cell.g, 0.04), v = q.y - 0.16 * h; // бока чуть шире основания
-            return cell.r - 0.35 - off - 0.016 * (1.0 - smoothstep(0.05, 0.10, cell.g)) - (v < h ? v * v / (2.0 * h) : v - 0.5 * h);
+            return cell.r - 0.35 - off - 0.016 * (1.0 - smoothstep(0.05, 0.10, cell.g)) - (v < h ? v * v / (2.0 * h) : mix(v - 0.5 * h, min(v * v / (2.0 * h), 1.7 * v - 1.2 * h), smoothstep(0.0, 0.05, grow))); // разросшееся облако округлое: прямой скат дал бы колпак
           }
           float hem() { return 1.0 - smoothstep(0.01, 0.11, cell.r - 0.35 - off); } // 1 у тонкой кромки облака
           float valley; // то же для крупных куполов
@@ -406,7 +412,13 @@
             float a = k / A, b = C / (abs(k) < 1e-12 ? 1e-12 : k);
             return vec2(min(a, b), max(a, b));
           }
-          float firstAhead(vec2 r) { return r.x > 0.0 ? r.x : (r.y > 0.0 ? r.y : 1e9); }
+          // Где луч проходит высоту h: первое и второе место. До tb слой плоский, дальше загибается
+          vec2 cross2(float A, float B, float y0, float tb, float h) {
+            vec2 r = roots(A, B, y0 + B * tb - h);
+            r = vec2(r.x < 1e8 && r.x > 0.0 ? r.x + tb : 1e9, r.y < 1e8 && r.y > 0.0 ? r.y + tb : 1e9);
+            float l = abs(B) < 1e-9 ? -1.0 : (h - y0) / B;
+            return l > 0.0 && l <= tb ? vec2(l, r.y) : vec2(min(r.x, r.y), r.y);
+          }
 
           float cityAt(vec2 p) { // размытые огни городов под облаком
             vec2 a = p * uNlLevR.zw + uNlLevR.xy, b = p * uNlWideR.zw + uNlWideR.xy;
@@ -418,19 +430,21 @@
           void main() {
             vec3 rd = normalize(vRd);
             vec3 ro = cameraPosition;
-            // высота вдоль луча над круглой Землёй: alt(t) ≈ A t² + B t + alt0. Изгиб отсчитывается от камеры: карта плоская,
-            // и при счёте от Тель-Авива слой над Эйлатом и дальше уходил бы под землю
+            // Высота вдоль луча: карта плоская, и слой над ней тоже плоский — облако стоит над своей точкой карты с любого расстояния.
+            // Вниз он загибается только у самого края видимой карты (дальше FLAT), чтобы облака не висели за краем Земли.
+            // Изгиб по всему слою нельзя: карта не изогнута, и при каждом наезде и отъезде облака ехали бы по ней на десятки километров
             float B = rd.y;
-            float alt0 = ro.y;
-            // с большой высоты карта видна дальше настоящего горизонта: изгиб слоя ослаблен ровно настолько, чтобы его край лёг на край карты
-            float rim = hazeHorizon(max(alt0, 0.0) * 4.0), bendR = mix(0.5 / R, min(0.5 / R, rim * rim / max(4.0 * alt0, 1.0)), smoothstep(5.0, 30.0, alt0));
-            float A = max(dot(rd.xz, rd.xz) * bendR, 1e-10);
-            vec2 rb = roots(A, B, alt0 - BASE), rt = roots(A, B, alt0 - TOP);
-            float ground = firstAhead(roots(A, B, alt0));
+            float alt0 = ro.y, H = max(alt0, 0.0), side = length(rd.xz);
+            float edge = min(0.4 * sqrt(12742.0 * 4.0 * H + 16.0 * H * H), 1075.0); // докуда видна карта, как в hazeHorizon
+            float flatK = 0.85 * smoothstep(0.5, 3.0, H); // из-под облаков небо круглое, как настоящее
+            float bendR = mix(0.5 / R, H / max(4.0 * edge * edge * (1.0 - flatK), 1e-3), smoothstep(5.0, 30.0, H));
+            float A = max(side * side * bendR, 1e-10), tb = flatK * edge / max(side, 1e-4);
+            vec2 rb = cross2(A, B, alt0, tb, BASE), rt = cross2(A, B, alt0, tb, TOP);
+            float ground = cross2(A, B, alt0, tb, 0.0).x;
             float t0, t1;
-            if (alt0 < BASE) { t0 = firstAhead(rb); t1 = firstAhead(rt); }
-            else if (alt0 > TOP) { t0 = firstAhead(rt); t1 = min(firstAhead(rb), rt.y); }
-            else { t0 = 0.0; t1 = min(firstAhead(rb), firstAhead(rt)); }
+            if (alt0 < BASE) { t0 = rb.x; t1 = rt.x; }
+            else if (alt0 > TOP) { t0 = rt.x; t1 = min(rb.x, rt.y); }
+            else { t0 = 0.0; t1 = min(rb.x, rt.x); }
             gl_FragColor = vec4(0.0); gl_FragDepthEXT = 1.0;
             if (t0 > 1e8 || t0 > ground) return;
             // Дальняя дымка: облака тают задолго до горизонта, из-под самого космоса видно дальше
@@ -467,11 +481,11 @@
               float px0 = t * uPix; // размер точки экрана на этом расстоянии
               float fineStep = clamp(px0 * 1.1, FINE, 0.06) * (1.0 + float(i) * 0.02); // длинный путь — шаг крупнее, луч всегда доходит
               vec3 p = ro + rd * t;
-              vec3 q = vec3(p.x - uCloudTime * 0.004, alt0 + t * (B + A * t) - BASE, p.z);
+              vec3 q = vec3(p.x - uCloudTime * 0.004, alt0 + t * B + A * max(t - tb, 0.0) * max(t - tb, 0.0) - BASE, p.z);
               float mapLod = clamp(log2(max(px0, 1e-4) * 14.0), 0.0, 5.0);
               if (i % 6 == 0) wx = weather(q.xz);
-              // издалека плотные облака сливаются в покров: мелочь между ними меньше точки экрана
-              grow = 0.22 * smoothstep(0.42, 0.90, wx) * smoothstep(0.03, 0.30, px0);
+              // малая добавка вдали возвращает мелочь, которая меньше точки экрана: закрытого неба столько же, сколько вблизи
+              grow = thick(wx) + 0.028 * smoothstep(0.04, 0.30, px0);
               float s = shape(q, mapLod);
               float reach = s + 0.05 + 0.14 * min(1.0, cell.g * 3.2) + 0.03 * (1.0 - smoothstep(0.08, 0.28, cell.g));
               float jit = 0.75 + 0.5 * dith; // сдвиг свой у каждого кадра: соседние кадры складываются в гладкую картинку
@@ -752,7 +766,7 @@
             vec2 g = cameraPosition.xz + rd.xz * t + uHazeSunDir.xz / sy * ${(BASE + 0.06).toFixed(3)} - vec2(uCloudTime * 0.004, 0.0);
             float lod = clamp(log2(max(t * uPix * 14.0 / max(-rd.y, 0.1), 1e-3)), 0.6, 6.0);
             vec4 m = textureLod(uMap, g / ${MAP.toFixed(1)}, lod);
-            float f = m.r - 0.35 - absent(m.a, weather(g));
+            float w = weather(g), f = m.r - 0.35 - absent(m.a, w) + thick(w);
             float s = smoothstep(-0.04, 0.12, f) * mix(0.50, 0.30, smoothstep(4.0, 40.0, cameraPosition.y)) * smoothstep(0.02, 0.25, uHazeSunDir.y);
             s *= smoothstep(0.6, 2.0, cameraPosition.y) * smoothstep(-0.02, -0.12, rd.y + hazeHorizon(max(cameraPosition.y, 0.0) * 4.0));
             s *= uShow;

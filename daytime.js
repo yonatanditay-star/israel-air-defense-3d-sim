@@ -576,6 +576,7 @@ vec3 todSea(vec3 c, vec3 ray, vec3 v, vec3 n, float fr, float a0, float calm, ve
         if (this._film()) sun.copy(this.daySun);
         else { this.q.setFromUnitVectors(this.up.set(cam.x, R_UNITS, cam.z).normalize(), THREE.Object3D.DefaultUp); sun.copy(this._local(this.daySun)); }
         U.uSunView.value.copy(sun);
+        if (this._film()) this.far = null; else this._far(cam, -1);
         U.uTodDip.value = 0;
       }
       U.uZoneDim.value = on ? Math.min(1, Math.max(0, (4 - Math.asin(sun.y) / RAD) / 10)) : 0;
@@ -604,7 +605,27 @@ vec3 todSea(vec3 c, vec3 ray, vec3 v, vec3 n, float fr, float a0, float calm, ve
       };
       const drop = lift(this.haze.uHazeSunDir.value, U.uSunView.value, keep);
       U.uTodDip.value = drop * this.bend;
+      this._far(cam, Math.sin((0.75 - seen) * RAD));
       lift(U.uTodMoon.value, this.dome.material.uniforms.uMoon.value, 0);
+    }
+
+    // Солнце бесконечно далеко: при отъезде и наезде камеры оно стоит на экране на месте, а Земля под ним уходит.
+    // Положение для нового места набирается незаметно, пока камеру поворачивают или ведут над картой.
+    // low — ниже этого видимое солнце не опускается, если по расчёту оно над краем Земли
+    _far(cam, low) {
+      const S = U.uSunView.value, F = this.far, c = this.e.camera, km = Math.max(0, cam.y / (window.KM_TO_UNITS || 0.25));
+      const turnQ = c.quaternion;
+      if (!F || F.mode !== this.mode || this.go) { this.far = { mode: this.mode, v: S.clone(), p: cam.clone(), q: turnQ.clone() }; return; }
+      const dx = cam.x - F.p.x, dz = cam.z - F.p.z, dy = Math.abs(cam.y - F.p.y), side = Math.hypot(dx, dz), h = Math.max(cam.y, 0.5);
+      const turn = F.q.angleTo(turnQ) / RAD, slide = Math.max(0, side - 4 * dy) / h / RAD;
+      if (side + dy > 40 + 3 * h) F.v.copy(S); // другое место, а не движение
+      F.p.copy(cam); F.q.copy(turnQ);
+      F.v.lerp(S, 1 - Math.exp(-0.022 * (turn + Math.min(slide, 30)))).normalize();
+      const t = Math.min(1, Math.max(0, (km - 15) / 105)), lim = 8 * t * t * (3 - 2 * t) * RAD, off = F.v.angleTo(S); // у земли солнце точно там, где свет
+      if (off > lim) F.v.lerp(S, 1 - lim / off).normalize();
+      const fl = Math.min(low, S.y);
+      if (F.v.y < fl) { const n = Math.hypot(F.v.x, F.v.z) || 1, k = Math.sqrt(1 - fl * fl) / n; F.v.set(F.v.x * k, fl, F.v.z * k); }
+      S.copy(F.v);
     }
 
     // Четыре самых заметных с этой точки двигателя освещают землю, ближайший ещё и установку рядом

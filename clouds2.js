@@ -230,6 +230,7 @@
       this.uniforms = {
         uShape: { value: null },
         uHazeSunDir: hazeU.uHazeSunDir,
+        uTodDip: hazeU.uTodDip,
         uCloudTime: { value: 0 },
         uJit: { value: new THREE.Vector2() },
         uFrame: { value: 0 },

@@ -52,6 +52,8 @@
     uTodMoon: { value: new THREE.Vector3(0, -1, 0) },
     uTodFire: { value: Array.from({ length: 4 }, () => new THREE.Vector4()) }, // пламя двигателей у земли: место и радиус света
     uTodCity: { value: 0 },                        // насколько ярок город под камерой, 0..1
+    uTodDip: { value: 0 },                         // насколько ниже из-за высоты камеры лежит край Земли, градусы
+    uSunView: { value: new THREE.Vector3(0, 1, 0) }, // где солнце видно с высоты камеры; uHazeSunDir — то же солнце для земли под ней
     uNlOn: { value: 0 },
     uNlNear: { value: 0 },                         // радиус отдельных фонарей вокруг камеры: внутри него россыпь из шейдера гаснет
     uTodPath: { value: 1 },                        // дорожка солнца на воде: 0, если солнце над водой закрыто горами
@@ -67,18 +69,24 @@
 
   // ── Общие функции шейдеров. Всё следует из направления солнца, поэтому отдельных настроек им не нужно ──
   const GLSL = `
+uniform float uTodDip;
 // 0 — обычный день (картинка прежняя), 1 — низкое солнце, сумерки, ночь
 float todK(vec3 sun) { return 1.0 - smoothstep(0.10, 0.30, sun.y); }
 float todDeg(float s) { return degrees(asin(clamp(s, -1.0, 1.0))); }
 // Цвет неба: rd — луч, e — синус угла над горизонтом, km — высота камеры
 vec3 todSky(vec3 rd, float e, vec3 sun, float km) {
-  float el = todDeg(sun.y), low = max(-el, 0.0);
-  float a = clamp(0.5 + 0.5 * dot(rd.xz, sun.xz) / max(length(rd.xz) * length(sun.xz), 1e-5), 0.0, 1.0);
+  float az = clamp(dot(rd.xz, sun.xz) / max(length(rd.xz) * length(sun.xz), 1e-5), -1.0, 1.0);
+  // С высоты край Земли далеко: в стороне солнца там ещё светло, в обратной уже ночь
+  float el = todDeg(sun.y) + uTodDip * az, low = max(-el, 0.0);
+  float a = 0.5 + 0.5 * az;
   float k = pow(a, 5.0), w = pow(a, 60.0), sp = smoothstep(8.0, 60.0, km);
   // Рыжая полоса тоньше с каждым градусом под горизонтом
   float x = max(e, 0.0) * mix(1.0, 1.9, sp) * (1.0 + 0.09 * low);
   vec3 lo = mix(mix(vec3(0.20, 0.22, 0.36), vec3(1.05, 0.50, 0.17), k), vec3(1.35, 0.80, 0.34), w * 0.8 * exp(-low * 0.5));
   vec3 mid = mix(vec3(0.13, 0.17, 0.34), vec3(0.62, 0.30, 0.30), k);
+  float noon = smoothstep(3.0, 16.0, el) * sp; // с орбиты под высоким солнцем воздух у края голубой, а не рыжий
+  lo = mix(lo, vec3(0.62, 0.66, 0.74), noon * 0.75);
+  mid = mix(mid, vec3(0.20, 0.36, 0.66), noon * 0.75);
   vec3 hi = mix(vec3(0.060, 0.112, 0.255), vec3(0.11, 0.17, 0.345), k);
   vec3 top = mix(vec3(0.030, 0.070, 0.175), vec3(0.002, 0.004, 0.013), sp);
   vec3 c = mix(lo, mid, smoothstep(0.0, 0.075, x));
@@ -204,7 +212,7 @@ float todWaves(vec2 p) {
   return (fine * 1.5 + big) / 1.25 - 1.0;
 }
 vec3 todSea(vec3 c, vec3 ray, vec3 v, vec3 n, float fr, float a0, float calm, vec2 sp) {
-  float el = todDeg(uHazeSunDir.y), t = clamp(1.0 + min(el, 0.0) / 14.0, 0.0, 1.0);
+  float el = todLocal(vHazeWorld), t = clamp(1.0 + min(el, 0.0) / 14.0, 0.0, 1.0);
   vec3 r = reflect(-v, n);
   vec3 sea = c * (vec3(0.16, 0.20, 0.32) * t * t + vec3(0.040, 0.054, 0.085)) + todSky(r, max(r.y, 0.0), uHazeSunDir, 0.0) * (0.10 + 0.72 * fr);
   // Волны: чем дальше, тем ровнее (мип-уровни шума сами сходятся к среднему)
@@ -213,7 +221,10 @@ vec3 todSea(vec3 c, vec3 ray, vec3 v, vec3 n, float fr, float a0, float calm, ve
   sea *= 1.0 + 0.5 * wv;
   // Дорожка света под солнцем
   float az = acos(clamp(dot(normalize(ray.xz), normalize(uHazeSunDir.xz)), -1.0, 1.0));
-  float band = exp(-pow(az / 0.05, 2.0)) * 0.95 + exp(-pow(az / 0.15, 2.0)) * 0.42 + exp(-pow(az / 0.45, 2.0)) * 0.10;
+  // С высоты дорожка шире и мягче и лежит там, где вода отражает солнце к камере, а не тянется под неё столбом
+  float hi = smoothstep(8.0, 60.0, uHazeCamAltKm), wd = 1.0 + 1.6 * hi;
+  float band = exp(-pow(az / (0.05 * wd), 2.0)) * mix(0.95, 0.22, hi) + exp(-pow(az / (0.15 * wd), 2.0)) * mix(0.42, 0.34, hi) + exp(-pow(az / 0.45, 2.0)) * 0.10;
+  band *= mix(1.0, exp(-pow((todDeg(-normalize(ray).y) - max(el, 0.0)) / 15.0, 2.0)), hi);
   float up = smoothstep(-2.0, 0.6, el) * (1.0 - smoothstep(0.05, 1.1, -normalize(ray).y));
   sea += vec3(1.0, 0.50, 0.20) * up * uTodPath * band * (0.40 * (1.0 + 0.9 * wv) + 1.1 * smoothstep(0.15, 1.3, 1.5 * wv + band * 0.8));
   // Лунная дорожка: слабая, холодная
@@ -460,7 +471,7 @@ vec3 todSea(vec3 c, vec3 ray, vec3 v, vec3 n, float fr, float a0, float calm, ve
       this.streets = new StreetLights(engine);
       this.cpu = null; // огни широкой карты для процессора: засветка неба над городом
       const mat = new THREE.ShaderMaterial({
-        uniforms: { uSun: haze.uHazeSunDir, uMoon: { value: new THREE.Vector3(0, -1, 0) }, uCamAltKm: haze.uHazeCamAltKm, uInCloud: haze.uHazeInCloud, uCity: U.uTodCity, uPx: { value: 0.1 } },
+        uniforms: { uSun: haze.uHazeSunDir, uMoon: { value: new THREE.Vector3(0, -1, 0) }, uCamAltKm: haze.uHazeCamAltKm, uInCloud: haze.uHazeInCloud, uCity: U.uTodCity, uPx: { value: 0.1 }, uTodDip: U.uTodDip },
         vertexShader: 'varying vec3 vRd; void main() { vRd = position; gl_Position = projectionMatrix * vec4(mat3(viewMatrix) * position * 100.0, 1.0); }',
         fragmentShader: SKY_FRAG.replace('varying vec3 vRd;', 'varying vec3 vRd;\n' + colorGlsl),
         side: THREE.BackSide, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, depthTest: false
@@ -491,7 +502,7 @@ vec3 todSea(vec3 c, vec3 ray, vec3 v, vec3 n, float fr, float a0, float calm, ve
         const y = this.e.getTerrainY(cam.x + (s.x / h) * km * K, cam.z + (s.z / h) * km * K) / K;
         block = Math.max(block, Math.atan2(y - (km * km) / 12742, km) / RAD);
       }
-      const el = Math.asin(s.y) / RAD;
+      const el = Math.asin(s.y) / RAD + U.uTodDip.value;
       U.uTodPath.value = Math.min(1, Math.max(0, (el - block + 0.35) / 0.7));
     }
 
@@ -543,16 +554,38 @@ vec3 todSea(vec3 c, vec3 ray, vec3 v, vec3 n, float fr, float a0, float calm, ve
         sun.copy(this.world).applyQuaternion(this.q).normalize();
         U.uTodSun.value.copy(this.world);
         U.uTodMoon.value.copy(this.moon).applyQuaternion(this.q).normalize();
-        this.dome.material.uniforms.uMoon.value.copy(U.uTodMoon.value);
+        this._rise(cam);
         const du = this.dome.material.uniforms, now = performance.now();
         U.uTodCity.value += (this._cityAt(cam) - U.uTodCity.value) * 0.05; // плавно, без скачков по клеткам карты
         du.uPx.value = (230 * 2 * Math.tan((this.e.camera.fov * RAD) / 2)) / Math.max(1, this.e.canvas.height);
         if (!(now - this.pathAt < 400)) { this.pathAt = now; this._path(cam); }
-      } else sun.copy(this.daySun);
+      } else { sun.copy(this.daySun); U.uSunView.value.copy(sun); U.uTodDip.value = 0; }
       this._fires(on, sun, cam);
       this.dome.visible = on && this.e.showAtmosphere;
       this.streets.update(on && U.uNlOn.value > 0, cam);
       this._light(on, sun, cam);
+    }
+
+    // Подъём камеры открывает то, что с земли уже за горизонтом: солнце и луна стоят выше над краем Земли.
+    // Край на экране проведён ближе настоящего (hazeHorizon), поэтому светило сдвигается на разницу
+    _rise(cam) {
+      const km = Math.max(0, cam.y / (window.KM_TO_UNITS || 0.25)), ss = (a, b, x) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
+      const dip = (Math.acos(6371 / (6371 + km)) / RAD) * ss(1, 12, km), dist = Math.min(1.6 * Math.sqrt(12742 * km + km * km), 4300);
+      const seen = km > 0 ? Math.asin((ss(10, 55, km) * km) / Math.hypot(km, dist)) / RAD : 0;
+      // «Закат»: камера отъезжает от Израиля на тысячи километров к востоку, где уже ночь, но с высоты солнце
+      // всё равно остаётся над краем Земли, а не пропадает посреди подъёма
+      const keep = ss(15, 120, km) * ss(-12, -2, Math.asin(this.world.y) / RAD);
+      const lift = (from, to, k) => {
+        const el = Math.asin(Math.min(1, Math.max(-1, from.y))) / RAD, h = Math.hypot(from.x, from.z) || 1;
+        // выше 6° над краем светило поднимается всё медленнее: с орбиты оно остаётся в кадре рядом с Землёй
+        const real = el + dip, over = real < 5 ? real + (4.9 - real * 0.98) * k : real, near = over > 6 ? 6 + 7 * (1 - Math.exp((6 - over) / 7)) : over;
+        const up = (el + (near - seen - el) * ss(0, 1, dip) * (1 - ss(12, 60, el))) * RAD, c = Math.cos(up) / h;
+        to.set(from.x * c, Math.sin(up), from.z * c);
+        return over - el;
+      };
+      const drop = lift(this.haze.uHazeSunDir.value, U.uSunView.value, keep);
+      U.uTodDip.value = drop * this.bend;
+      lift(U.uTodMoon.value, this.dome.material.uniforms.uMoon.value, 0);
     }
 
     // Четыре самых заметных с этой точки двигателя освещают землю, ближайший ещё и установку рядом
@@ -619,7 +652,7 @@ vec3 todSea(vec3 c, vec3 ray, vec3 v, vec3 n, float fr, float a0, float calm, ve
       hemi.l.groundColor.setRGB(mix(0.10, hemi.g.r, day), mix(0.10, hemi.g.g, day), mix(0.13, hemi.g.b, day));
       const s = ss(-0.9, 1.2, see), warm = ss(0, 9, see), moon = U.uTodMoon.value;
       if (s > 0.02 || moon.y < 0.02) {
-        key.l.position.copy(sun).multiplyScalar(400);
+        key.l.position.copy(U.uSunView.value).multiplyScalar(400);
         key.l.intensity = key.i * mix(0.85, 1, warm) * s;
         key.l.color.setRGB(1, mix(0.52, key.c.g, warm), mix(0.24, key.c.b, warm));
       } else { // ночью ключевой свет даёт луна

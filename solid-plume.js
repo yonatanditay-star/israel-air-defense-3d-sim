@@ -171,7 +171,8 @@
         uH: { value: 1000 },
         uNoise: { value: this._noise() },
         uHazeOn: haze.U.uHazeOn,
-        uHazeSunDir: haze.U.uHazeSunDir
+        uHazeSunDir: haze.U.uHazeSunDir,
+        uTodDip: haze.U.uTodDip
       };
       const T = this.long;
       if (T) {

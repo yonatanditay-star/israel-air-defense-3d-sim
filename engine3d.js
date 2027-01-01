@@ -488,7 +488,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
     float glint = exp(-t2 / rough) * mix(1.15, 0.75, calm);
     sea += vec3(1.0, 0.89, 0.70) * glint * ${glslNum(VISUAL_ATMOSPHERE_CONFIG.water.waterGlintIntensity)} * (1.0 + (a0 - 0.45) * 0.7 * ripple);
     sea = mix(sea, vec3(0.17, 0.37, 0.64), ${glslNum(VISUAL_ATMOSPHERE_CONFIG.water.waterOrbitalVeil)} * smoothstep(15.0, 160.0, uHazeCamAltKm));
-    if (uTodOn > 0.5) sea = mix(sea, todSea(gl_FragColor.rgb, vHazeWorld - uHazeCamPos, seaV, seaN, fr, a0, calm, sp), todK(uHazeSunDir));
+    if (uTodOn > 0.5) sea = mix(sea, todSea(gl_FragColor.rgb, vHazeWorld - uHazeCamPos, seaV, seaN, fr, a0, calm, sp), todK(uHazeSunDir) * (1.0 - smoothstep(5.0, 20.0, todLocal(vHazeWorld)))); // где солнце ещё высоко, море дневное
     gl_FragColor.rgb = mix(gl_FragColor.rgb, sea, gSea);
   }`;
   const HAZE_FRAGMENT = `
@@ -1923,6 +1923,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
         uOuterRadius: { value: outerRadius },
         uKmToUnits: { value: kmToU },
         uSunDir: HAZE_UNIFORMS.uHazeSunDir,
+        uTodDip: HAZE_UNIFORMS.uTodDip,
         uCamDist: { value: 280.0 }
       };
 
@@ -2102,7 +2103,8 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       const c = VISUAL_ATMOSPHERE_CONFIG.sun;
       const mat = new THREE.ShaderMaterial({
         uniforms: {
-          uSunDirection: HAZE_UNIFORMS.uHazeSunDir,
+          uSunDirection: HAZE_UNIFORMS.uSunView,
+          uGroundSun: HAZE_UNIFORMS.uHazeSunDir,
           uCamAltKm: HAZE_UNIFORMS.uHazeCamAltKm,
           uInCloud: HAZE_UNIFORMS.uHazeInCloud
         },
@@ -2117,7 +2119,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
           }`,
         fragmentShader: `
           precision highp float;
-          uniform vec3 uSunDirection;
+          uniform vec3 uSunDirection, uGroundSun;
           uniform float uCamAltKm, uInCloud;
           varying vec3 vRd;
           ${HAZE_COLOR_GLSL}
@@ -2134,10 +2136,10 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
             float vis = smoothstep(-0.002, 0.004, horizon) * (1.0 - uInCloud);
             // Свет замещает синеву неба, а не складывается с ней: ореол тёплый, а не бирюзовый
             float k = clamp(disc + halo * 1.15, 0.0, 1.0) * vis;
-            float tk = todK(uSunDirection);
+            float tk = todK(uGroundSun);
             if (tk > 0.0) { // низкое солнце: рыжий диск и широкое тёплое сияние, в космосе диск снова белый
-              vec3 glow = todGlow(a, todDeg(uSunDirection.y)) * (1.0 - space * 0.9) * (1.0 - smoothstep(24.0, 33.0, a)) * (1.0 - uInCloud) * smoothstep(-0.004, 0.006, horizon);
-              vec4 low = vec4(glow * (1.0 - disc * vis) + mix(vec3(1.0, 0.95, 0.74), vec3(1.0, 0.98, 0.93), space) * disc * vis, disc * vis);
+              vec3 glow = todGlow(a, todDeg(uSunDirection.y + hazeHorizon(uCamAltKm))) * (1.0 - space * 0.72) * (1.0 - smoothstep(24.0, 33.0, a)) * (1.0 - uInCloud) * smoothstep(-0.004, 0.006, horizon);
+              vec4 low = vec4(glow * (1.0 - disc * vis) + mix(vec3(1.0, 0.95, 0.74), mix(vec3(1.0, 0.66, 0.34), vec3(1.0, 0.98, 0.93), smoothstep(0.0, 0.05, horizon)), space) * disc * vis, disc * vis);
               vec4 noon = vec4(min(mix(vec3(1.0, 0.92, 0.74), vec3(1.0, 0.985, 0.93), clamp(disc + halo, 0.0, 1.0)), 1.0) * k, k);
               gl_FragColor = mix(noon, low, tk);
               return;
@@ -2166,6 +2168,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
     _buildLimb() {
       const uniforms = {
         uSunDirection: HAZE_UNIFORMS.uHazeSunDir,
+        uTodDip: HAZE_UNIFORMS.uTodDip,
         uCamAltKm: HAZE_UNIFORMS.uHazeCamAltKm,
         uThick: { value: 0 }, uLine: { value: 0 }, uFresnel: { value: 0 }, uIntensity: { value: 0 },
         uAlt: { value: new THREE.Vector2() },
@@ -2232,12 +2235,12 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       // Мягкий шов «земля — космос»: тонкая вуаль по горизонту рисуется поверх карты и облаков и растворяет
       // резкую кромку. Дочерняя лимбу, поэтому выключается вместе с атмосферой
       const seam = new THREE.Mesh(limb.geometry, new THREE.ShaderMaterial({
-        uniforms: { uSunDirection: uniforms.uSunDirection, uCamAltKm: uniforms.uCamAltKm, uDay: uniforms.uDay, uInCloud: HAZE_UNIFORMS.uHazeInCloud },
+        uniforms: { uSunDirection: uniforms.uSunDirection, uSunView: HAZE_UNIFORMS.uSunView, uTodDip: HAZE_UNIFORMS.uTodDip, uCamAltKm: uniforms.uCamAltKm, uDay: uniforms.uDay, uInCloud: HAZE_UNIFORMS.uHazeInCloud },
         vertexShader: mat.vertexShader,
         fragmentShader: `
           precision highp float;
           uniform float uCamAltKm, uInCloud;
-          uniform vec3 uSunDirection, uDay;
+          uniform vec3 uSunDirection, uSunView, uDay;
           varying vec3 vRd;
           ${HAZE_COLOR_GLSL}
           void main() {
@@ -2245,8 +2248,14 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
             float e = rd.y + hazeHorizon(uCamAltKm);
             float x = e / (e < 0.0 ? 0.016 : 0.024);
             float k = 0.92 * exp(-x * x) * smoothstep(12.0, 40.0, uCamAltKm) * (1.0 - uInCloud);
+            // диск солнца у самого края не тонет в вуали
+            k *= 1.0 - 0.85 * todK(uSunDirection) * smoothstep(0.0, 0.004, e) * smoothstep(1.3, 0.5, degrees(acos(clamp(dot(rd, uSunView), -1.0, 1.0))));
             if (k < 0.004) discard;
-            vec3 col = mix(hazeAirColor(rd, uSunDirection), uDay * 0.9 * mix(vec3(1.0), todSky(rd, 0.0, uSunDirection, 0.0) * 0.6, todK(uSunDirection)), smoothstep(-0.006, 0.030, e));
+            float tk = todK(uSunDirection);
+            vec3 top = uDay * 0.9 * mix(vec3(1.0), todSky(rd, 0.0, uSunDirection, 0.0) * 0.6, tk);
+            // в стратосфере синяя вуаль поверх рыжего заката давала зелёную полосу: там она цвета самого неба
+            if (tk > 0.0) top = mix(top, todSky(rd, max(e, 0.0), uSunDirection, uCamAltKm), tk * (1.0 - smoothstep(60.0, 200.0, uCamAltKm)));
+            vec3 col = mix(hazeAirColor(rd, uSunDirection), top, smoothstep(-0.006, 0.030, e));
             gl_FragColor = vec4(col + (fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) - 0.5) / 255.0 / max(k, 0.25), k);
           }`,
         side: THREE.BackSide,
@@ -3124,7 +3133,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       map.premultiplyAlpha = true; // без этого уменьшенные облачка сереют по краям
 
       this.cloudMat = new THREE.ShaderMaterial({
-        uniforms: { uMap: { value: map }, uInCloud: HAZE_UNIFORMS.uHazeInCloud, uHazeOn: HAZE_UNIFORMS.uHazeOn, uHazeSunDir: HAZE_UNIFORMS.uHazeSunDir, uPxPerUnit: { value: 800 }, uNearFade: { value: 1 }, uClear: { value: 0 }, uClearR: { value: new THREE.Vector2(3, 4.5) } },
+        uniforms: { uMap: { value: map }, uInCloud: HAZE_UNIFORMS.uHazeInCloud, uHazeOn: HAZE_UNIFORMS.uHazeOn, uHazeSunDir: HAZE_UNIFORMS.uHazeSunDir, uTodDip: HAZE_UNIFORMS.uTodDip, uPxPerUnit: { value: 800 }, uNearFade: { value: 1 }, uClear: { value: 0 }, uClearR: { value: new THREE.Vector2(3, 4.5) } },
         vertexShader: `
           uniform float uPxPerUnit;
           uniform float uClear;

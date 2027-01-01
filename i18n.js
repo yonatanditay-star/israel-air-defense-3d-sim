@@ -94,6 +94,8 @@
  "Ночь": "Night",
  "3D-горы": "3D terrain",
  "Границы": "Borders",
+ "Зоны": "Zones",
+ "Показать/скрыть цветные защищённые зоны на карте": "Show/hide colored defense zones on the map",
  "Купола": "Domes",
  "Шлейфы": "Trails",
  "Точки": "Dots",

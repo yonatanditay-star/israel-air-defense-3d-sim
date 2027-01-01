@@ -1781,6 +1781,17 @@
     });
   }
 
+  const btnZones = document.getElementById('btnZones');
+  if (btnZones) { // защищённые зоны: только вид, на перехваты не влияет; выбор запоминается
+    const showZones = (on) => { engine.setShowDefenseZones(on); btnZones.classList.toggle('active', on); };
+    try { if (localStorage.getItem('pvoZones') === '0') showZones(false); } catch (_) {}
+    btnZones.addEventListener('click', () => {
+      const on = !engine.showDefenseZones;
+      showZones(on);
+      try { localStorage.setItem('pvoZones', on ? '1' : '0'); } catch (_) {}
+    });
+  }
+
   if (btnBordersTop) {
     btnBordersTop.addEventListener('click', () => {
       engine.setShowBorders(!engine.showBorders);

@@ -2153,11 +2153,17 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
               float w1 = ph + 0.22 * sin(ph + 0.8) + 0.10 * sin(ph * 2.0 + 2.1), w2 = ph + 0.30 * sin(ph + 3.9);
               float len = 1.0 + 0.30 * sin(ph + 2.2) + 0.22 * sin(ph * 2.0 + 0.6);
               float star = pow(0.5 + 0.5 * cos(w1 * 6.0 + 0.6), 5.0) * exp(-r / (2.1 * len)) + 0.40 * pow(0.5 + 0.5 * cos(w2 * 9.0 + 1.1), 4.0) * exp(-r / (1.3 * len));
-              float g = 0.80 * exp(-r / 0.38) + 0.40 * exp(-r / 1.25) + 0.170 * exp(-r / 3.6) + 0.055 * exp(-r / 9.5) + 0.105 * star * len * smoothstep(0.0, 1.3, r);
+              float g = 1.90 * exp(-r / 0.70) + 0.75 * exp(-r / 2.1) + 0.270 * exp(-r / 5.5) + 0.085 * exp(-r / 13.0) + 0.120 * star * len * smoothstep(0.0, 1.3, r); // засветка камеры: край диска в ней тонет
               g = 1.0 - exp(-g * 1.1); // сияние у диска не ярче самого диска
               g += (fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) - 0.5) * 0.008 * smoothstep(0.0, 0.02, g); // без колец на тёмном небе
-              flare = mix(sunTint(hSun), vec3(1.0, 0.95, 0.88), 0.25) * g * space * smoothstep(-0.6, 0.3, hSun) * mix(0.35, 1.0, smoothstep(0.0, 4.5, hSun)) * (1.0 - smoothstep(24.0, 33.0, a)) * (1.0 - uInCloud);
+              flare = mix(mix(sunTint(hSun), vec3(1.0, 0.86, 0.66), 0.35), vec3(1.0, 0.97, 0.90), g * g) * g * space * smoothstep(-0.6, 0.3, hSun) * mix(0.72, 1.0, smoothstep(0.0, 2.5, hSun)) * (1.0 - smoothstep(24.0, 33.0, a)) * (1.0 - uInCloud);
             }
+            #ifdef SPILL // засветка ложится и на край Земли под солнцем: она рождается в объективе, а не в небе
+              float over = 1.0 - smoothstep(-0.004, 0.006, rd.y + hazeHorizon(uCamAltKm));
+              if (flare.r * over < 0.004) discard;
+              gl_FragColor = vec4(flare * flare * vec3(0.62, 0.50, 0.36) * over, 0.0);
+              return;
+            #endif
             // В воздухе ореол широкий и мягкий, в космосе почти только сам диск
             float halo = 0.60 * exp(-max(a - 0.5, 0.0) / 0.55) + mix(0.22, 0.10, space) * exp(-a / 2.0) + mix(0.06, 0.0, space) * exp(-a / 9.0);
             halo *= ${glslNum(c.haloIntensity)} * (1.0 - smoothstep(18.0, 30.0, a));
@@ -2169,10 +2175,10 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
             float tk = todK(uGroundSun);
             if (tk > 0.0) { // низкое солнце: рыжий диск и широкое тёплое сияние, в космосе диск снова белый
               vec3 glow = todGlow(a, todDeg(uSunDirection.y + hazeHorizon(uCamAltKm))) * (1.0 - space * 0.72) * (1.0 - smoothstep(24.0, 33.0, a)) * (1.0 - uInCloud) * smoothstep(-0.004, 0.006, horizon);
-              vec4 low = vec4(glow * (1.0 - disc * vis) + mix(vec3(1.0, 0.95, 0.74), sunTint(degrees(horizon)), space) * disc * vis, disc * vis);
+              vec4 low = vec4(glow * (1.0 - disc * vis) + mix(vec3(1.0, 0.95, 0.74), mix(sunTint(degrees(horizon)), vec3(1.0, 0.96, 0.86), 0.75 * smoothstep(-0.2, 0.9, hSun)), space) * disc * vis, disc * vis); // камера выбеливает диск, рыжий он только у самой кромки
               vec4 noon = vec4(min(mix(vec3(1.0, 0.92, 0.74), vec3(1.0, 0.985, 0.93), clamp(disc + halo, 0.0, 1.0)), 1.0) * k, k);
               gl_FragColor = mix(noon, low, tk);
-              gl_FragColor.rgb += flare * smoothstep(-0.004, 0.006, horizon) * (1.0 - gl_FragColor.a);
+              gl_FragColor.rgb += flare * smoothstep(-0.004, 0.006, horizon) * (1.0 - gl_FragColor.rgb); // ярче белого не бывает: диск переходит в сияние без ободка и без желтизны
               return;
             }
             if (k < 0.004 && flare.r < 0.004) discard;
@@ -2190,6 +2196,13 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       sun.frustumCulled = false;
       sun.renderOrder = -9.45; // после неба, до карты
       sun.visible = this.showAtmosphere;
+      const spillMat = mat.clone();
+      spillMat.uniforms = mat.uniforms; // те же живые величины, а не их копии
+      spillMat.defines = { SPILL: 1 };
+      const spill = new THREE.Mesh(sun.geometry, spillMat);
+      spill.frustumCulled = false;
+      spill.renderOrder = 15.6; // после карты, облаков и вуали горизонта
+      sun.add(spill);
       this.scene.add(sun);
       this.sunMesh = sun;
     }

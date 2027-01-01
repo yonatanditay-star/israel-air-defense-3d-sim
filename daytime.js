@@ -469,7 +469,7 @@ vec3 todSea(vec3 c, vec3 ray, vec3 v, vec3 n, float fr, float a0, float calm, ve
       this.go = null; // идёт смена времени суток: солнце едет от старого места к новому
       this.bend = 0; // доля поправки на круглую Землю: у дневного солнца её нет
       this.up = new THREE.Vector3();
-      this.q = new THREE.Quaternion();
+      this.look = new THREE.Vector3(); this.q = new THREE.Quaternion();
       this.lamps = null;
       this.streets = new StreetLights(engine);
       this.cpu = null; // огни широкой карты для процессора: засветка неба над городом
@@ -594,11 +594,11 @@ vec3 todSea(vec3 c, vec3 ray, vec3 v, vec3 n, float fr, float a0, float calm, ve
       const seen = km > 0 ? Math.asin((ss(10, 55, km) * km) / Math.hypot(km, dist)) / RAD : 0;
       // «Закат»: камера отъезжает от Израиля на тысячи километров к востоку, где уже ночь, но с высоты солнце
       // всё равно остаётся над краем Земли, а не пропадает посреди подъёма
-      const home = Math.asin(this.world.y) / RAD, keep = ss(15, 120, km) * ss(-12, -2, home), low = 1 - ss(10, 34, home); // к дню поправка сходит на нет
+      const home = Math.asin(this.world.y) / RAD, keep = ss(15, 120, km) * ss(-12, -2, home), sit = ss(6, 35, km) * ss(-12, -2, home), low = 1 - ss(10, 34, home); // к дню поправка сходит на нет
       const lift = (from, to, k) => {
         const el = Math.asin(Math.min(1, Math.max(-1, from.y))) / RAD, h = Math.hypot(from.x, from.z) || 1;
         // выше 6° над краем светило поднимается всё медленнее: с орбиты оно остаётся в кадре рядом с Землёй
-        const real = el + dip, edge = 0.75 + 0.5 * Math.log(1 + Math.exp((real - 0.75) / 0.5)), over = real + (edge - real) * k, near = over > 6 ? 6 + 7 * (1 - Math.exp((6 - over) / 7)) : over;
+        const real = el + dip, edge = 0.75 + 0.5 * Math.log(1 + Math.exp((real - 0.75) / 0.5)), over = real + (edge - real) * Math.max(k, 0), soft = (a, b) => (over > a ? a + b * (1 - Math.exp((a - over) / b)) : over), near = soft(6, 7) + (soft(1.2, 1.5) - soft(6, 7)) * (k < 0 ? 0 : sit); // на закате солнце и с орбиты стоит у самого края Земли
         const up = (el + (near - seen - el) * ss(0, 1, dip) * (1 - ss(12, 30, el)) * low) * RAD, c = Math.cos(up) / h;
         to.set(from.x * c, Math.sin(up), from.z * c);
         return over - el;
@@ -606,11 +606,12 @@ vec3 todSea(vec3 c, vec3 ray, vec3 v, vec3 n, float fr, float a0, float calm, ve
       const drop = lift(this.haze.uHazeSunDir.value, U.uSunView.value, keep);
       U.uTodDip.value = drop * this.bend;
       this._far(cam, Math.sin((0.75 - seen) * RAD));
-      lift(U.uTodMoon.value, this.dome.material.uniforms.uMoon.value, 0);
+      lift(U.uTodMoon.value, this.dome.material.uniforms.uMoon.value, -1);
     }
 
     // Солнце бесконечно далеко: при отъезде и наезде камеры оно стоит на экране на месте, а Земля под ним уходит.
-    // Положение для нового места набирается незаметно, пока камеру поворачивают или ведут над картой.
+    // Положение для нового места набирается, только пока солнце за кадром: при щипке пальцы всегда чуть поворачивают камеру,
+    // и солнце на глазах ползло вверх
     // low — ниже этого видимое солнце не опускается, если по расчёту оно над краем Земли
     _far(cam, low) {
       const S = U.uSunView.value, F = this.far, c = this.e.camera, km = Math.max(0, cam.y / (window.KM_TO_UNITS || 0.25));
@@ -620,8 +621,9 @@ vec3 todSea(vec3 c, vec3 ray, vec3 v, vec3 n, float fr, float a0, float calm, ve
       const turn = F.q.angleTo(turnQ) / RAD, slide = Math.max(0, side - 4 * dy) / h / RAD;
       if (side + dy > 40 + 3 * h) F.v.copy(S); // другое место, а не движение
       F.p.copy(cam); F.q.copy(turnQ);
-      F.v.lerp(S, 1 - Math.exp(-0.022 * (turn + Math.min(slide, 30)))).normalize();
-      const t = Math.min(1, Math.max(0, (km - 15) / 105)), lim = 8 * t * t * (3 - 2 * t) * RAD, off = F.v.angleTo(S); // у земли солнце точно там, где свет
+      const half = Math.tan((c.fov * RAD) / 2), seenIn = this.look.set(0, 0, -1).applyQuaternion(turnQ).angleTo(F.v) < Math.atan(half * Math.hypot(1, c.aspect)) + 3 * RAD;
+      if (!seenIn) F.v.lerp(S, 1 - Math.exp(-0.05 * (turn + Math.min(slide, 30)))).normalize();
+      const t = Math.min(1, Math.max(0, (km - 15) / 105)), lim = 6 * t * t * (3 - 2 * t) * RAD, off = F.v.angleTo(S); // у земли солнце точно там, где свет
       if (off > lim) F.v.lerp(S, 1 - lim / off).normalize();
       const fl = Math.min(low, S.y);
       if (F.v.y < fl) { const n = Math.hypot(F.v.x, F.v.z) || 1, k = Math.sqrt(1 - fl * fl) / n; F.v.set(F.v.x * k, fl, F.v.z * k); }

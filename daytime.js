@@ -123,7 +123,7 @@ vec3 todIllum(vec3 n, vec3 sun, vec3 ray, float km) {
   // ── Земля, море и огни городов: только для шейдера карты ──
   const GROUND = `
 uniform float uTodOn, uNlOn, uNlNear, uTodPath;
-uniform vec3 uTodSun, uTodMoon;
+uniform vec3 uTodSun, uTodMoon, uSunView;
 uniform sampler2D uNlWide, uNlLev;
 uniform vec4 uNlWideR, uNlLevR;
 uniform vec4 uTodFire[4];
@@ -221,7 +221,7 @@ vec3 todSea(vec3 c, vec3 ray, vec3 v, vec3 n, float fr, float a0, float calm, ve
   wv /= 1.0 + 0.10 * length(ray); // с высоты рябь сливается, иначе виден повтор рисунка
   sea *= 1.0 + 0.5 * wv;
   // Дорожка света под солнцем
-  float az = acos(clamp(dot(normalize(ray.xz), normalize(uHazeSunDir.xz)), -1.0, 1.0));
+  float az = acos(clamp(dot(normalize(ray.xz), normalize(uSunView.xz)), -1.0, 1.0)); // ровно под видимым солнцем
   // С высоты дорожка шире и мягче и лежит там, где вода отражает солнце к камере, а не тянется под неё столбом
   float hi = smoothstep(8.0, 60.0, uHazeCamAltKm), wd = 1.0 + 1.6 * hi;
   float band = exp(-pow(az / (0.05 * wd), 2.0)) * mix(0.95, 0.22, hi) + exp(-pow(az / (0.15 * wd), 2.0)) * mix(0.42, 0.34, hi) + exp(-pow(az / 0.45, 2.0)) * 0.10;
@@ -500,13 +500,16 @@ vec3 todSea(vec3 c, vec3 ray, vec3 v, vec3 n, float fr, float a0, float calm, ve
     // Закрыто ли солнце горами для воды под камерой: из Эйлата оно уходит за хребет, а не в залив
     _path(cam) {
       const s = this.haze.uHazeSunDir.value, h = Math.hypot(s.x, s.z) || 1, K = window.KM_TO_UNITS || 0.25;
-      let block = -1;
+      // Загораживают ли солнце горы, смотрим от самой камеры. Раньше считали от земли под ней: с высоты в 20 км холм внизу
+      // гасил всю дорожку, и при каждом движении она то пропадала, то появлялась
+      let block = -90;
+      const up = Math.max(0, cam.y / K);
       for (let km = 1; km < 45; km *= 1.22) {
         const y = this.e.getTerrainY(cam.x + (s.x / h) * km * K, cam.z + (s.z / h) * km * K) / K;
-        block = Math.max(block, Math.atan2(y - (km * km) / 12742, km) / RAD);
+        block = Math.max(block, Math.atan2(y - up - (km * km) / 12742, km) / RAD);
       }
       const el = Math.asin(s.y) / RAD + U.uTodDip.value;
-      U.uTodPath.value = Math.min(1, Math.max(0, (el - block + 0.35) / 0.7));
+      this.pathTo = Math.min(1, Math.max(0, (el - block + 0.35) / 0.7));
     }
 
     // mode: 'day' | 'sunset' | 'night'
@@ -571,6 +574,7 @@ vec3 todSea(vec3 c, vec3 ray, vec3 v, vec3 n, float fr, float a0, float calm, ve
         U.uTodCity.value += (this._cityAt(cam) - U.uTodCity.value) * 0.05; // плавно, без скачков по клеткам карты
         du.uPx.value = (230 * 2 * Math.tan((this.e.camera.fov * RAD) / 2)) / Math.max(1, this.e.canvas.height);
         if (!(now - this.pathAt < 400)) { this.pathAt = now; this._path(cam); }
+        U.uTodPath.value += (this.pathTo - U.uTodPath.value) * 0.06; // гаснет и загорается плавно
       } else {
         // Днём солнце тоже своё для каждого места; ролики поставлены под прежнее, неподвижное
         if (this._film()) sun.copy(this.daySun);

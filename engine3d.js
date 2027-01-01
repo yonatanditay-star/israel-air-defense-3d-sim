@@ -806,6 +806,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
             float seaBlack = smoothstep(0.07, 0.04, seaMx) * smoothstep(-0.009, 0.0, diffuseColor.b - diffuseColor.g);
             float seaK = max(max(smoothstep(0.20, 0.12, seaMx) * seaHue, seaBlack), seaBlue);
             ${seamOn ? WATER_GLSL + '\n            seaK = max(seaK, seaMask);' : ''}
+            ${near ? '// Чёткие плитки у воды уступают нижнему слою раньше, чтобы их края не были видны на море\n            if (uNearFar > 0.0) seaK = smoothstep(0.0, 0.55, seaK);' : ''}
             if (seaK > 0.985) discard;
             diffuseColor.a *= 1.0 - seaK;
           }`
@@ -7440,7 +7441,7 @@ ${LOG_V}${air}${traj}
           const mx = Math.max(r, g, b);
           if (mx < 16 || (mx < 40 && b >= r - 3)) sea++;
         }
-        return sea >= 256 * 0.95;
+        return sea >= 256; // хоть клочок отмели остаётся: иначе она обрывалась прямым краем соседней плитки
       } catch (_) {
         return false;
       }

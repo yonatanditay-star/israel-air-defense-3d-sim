@@ -2148,8 +2148,13 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
             vec3 flare = vec3(0.0);
             if (space > 0.0) {
               float ph = atan(vQ.y, vQ.x), r = max(a - 0.45, 0.0);
-              float star = pow(abs(cos(ph * 3.0 + 0.30)), 26.0) * exp(-r / 2.6) + 0.45 * pow(abs(cos(ph * 5.0 + 1.1)), 40.0) * exp(-r / 1.5);
-              float g = 0.85 * exp(-r / 0.30) + 0.30 * exp(-r / 1.1) + 0.095 * exp(-r / 3.6) + 0.030 * exp(-r / 10.0) + 0.34 * star * smoothstep(0.0, 0.5, r);
+              // лучи размыты, разной длины и стоят неровно: правильная звезда выглядела бы нарисованной
+              float w1 = ph + 0.22 * sin(ph + 0.8) + 0.10 * sin(ph * 2.0 + 2.1), w2 = ph + 0.30 * sin(ph + 3.9);
+              float len = 1.0 + 0.30 * sin(ph + 2.2) + 0.22 * sin(ph * 2.0 + 0.6);
+              float star = pow(0.5 + 0.5 * cos(w1 * 6.0 + 0.6), 5.0) * exp(-r / (2.1 * len)) + 0.40 * pow(0.5 + 0.5 * cos(w2 * 9.0 + 1.1), 4.0) * exp(-r / (1.3 * len));
+              float g = 0.80 * exp(-r / 0.38) + 0.40 * exp(-r / 1.25) + 0.170 * exp(-r / 3.6) + 0.055 * exp(-r / 9.5) + 0.105 * star * len * smoothstep(0.0, 1.3, r);
+              g = 1.0 - exp(-g * 1.1); // сияние у диска не ярче самого диска
+              g += (fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) - 0.5) * 0.008 * smoothstep(0.0, 0.02, g); // без колец на тёмном небе
               flare = mix(sunTint(hSun), vec3(1.0, 0.95, 0.88), 0.25) * g * space * smoothstep(-0.6, 0.3, hSun) * mix(0.35, 1.0, smoothstep(0.0, 4.5, hSun)) * (1.0 - smoothstep(24.0, 33.0, a)) * (1.0 - uInCloud);
             }
             // В воздухе ореол широкий и мягкий, в космосе почти только сам диск

@@ -254,7 +254,7 @@ vec3 todSea(vec3 c, vec3 ray, vec3 v, vec3 n, float fr, float a0, float calm, ve
   // Звёзды и луна: купол вокруг камеры сразу после неба, до карты
   const SKY_FRAG = `
     precision highp float;
-    uniform vec3 uSun, uMoon;
+    uniform vec3 uSun, uMoon, uSunView;
     uniform float uCamAltKm, uInCloud, uCity, uPx;
     varying vec3 vRd;
     float h3(vec3 p) { p = fract(p * 0.3183099 + 0.1); p *= 17.0; return fract(p.x * p.y * p.z * (p.x + p.y + p.z)); }
@@ -264,6 +264,8 @@ vec3 todSea(vec3 c, vec3 ray, vec3 v, vec3 n, float fr, float a0, float calm, ve
       if (e < 0.0) discard;
       float space = smoothstep(12.0, 60.0, uCamAltKm);
       float dark = max(smoothstep(-3.0, -13.0, el), space * smoothstep(0.02, 0.20, e));
+      // рядом с солнцем звёзды тонут в его сиянии
+      dark *= mix(1.0, smoothstep(3.0, 20.0, degrees(acos(clamp(dot(rd, uSunView), -1.0, 1.0)))), smoothstep(-0.03, 0.02, uSunView.y + hazeHorizon(uCamAltKm)));
       vec3 c = vec3(0.062, 0.040, 0.026) * uCity * smoothstep(0.0, 0.07, e) * exp(-e * 5.0) * smoothstep(2.0, -10.0, el); // зарево над городом
       vec3 p = rd * 230.0, i = floor(p);
       float r = h3(i), first = mix(mix(0.984, 0.968, space), 0.992, uCity); // над большим городом видны только яркие
@@ -471,7 +473,7 @@ vec3 todSea(vec3 c, vec3 ray, vec3 v, vec3 n, float fr, float a0, float calm, ve
       this.streets = new StreetLights(engine);
       this.cpu = null; // огни широкой карты для процессора: засветка неба над городом
       const mat = new THREE.ShaderMaterial({
-        uniforms: { uSun: haze.uHazeSunDir, uMoon: { value: new THREE.Vector3(0, -1, 0) }, uCamAltKm: haze.uHazeCamAltKm, uInCloud: haze.uHazeInCloud, uCity: U.uTodCity, uPx: { value: 0.1 }, uTodDip: U.uTodDip },
+        uniforms: { uSun: haze.uHazeSunDir, uMoon: { value: new THREE.Vector3(0, -1, 0) }, uCamAltKm: haze.uHazeCamAltKm, uInCloud: haze.uHazeInCloud, uCity: U.uTodCity, uPx: { value: 0.1 }, uTodDip: U.uTodDip, uSunView: U.uSunView },
         vertexShader: 'varying vec3 vRd; void main() { vRd = position; gl_Position = projectionMatrix * vec4(mat3(viewMatrix) * position * 100.0, 1.0); }',
         fragmentShader: SKY_FRAG.replace('varying vec3 vRd;', 'varying vec3 vRd;\n' + colorGlsl),
         side: THREE.BackSide, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, depthTest: false
@@ -511,7 +513,7 @@ vec3 todSea(vec3 c, vec3 ray, vec3 v, vec3 n, float fr, float a0, float calm, ve
       if (!['day', 'sunset', 'night'].includes(mode)) mode = 'day';
       if (mode === this.mode) return mode;
       const was = this.go || this.mode !== 'day', c = window.MAP_CENTER;
-      if (!was) { this.world.copy(this.daySun).normalize(); this.moon.copy(MOON); this.bend = 0; }
+      if (!was) { this.world.copy(this.daySun).normalize(); this.moon.copy(MOON); this.bend = 1; }
       const to = this.daySun.clone().normalize(), moon = this.moon.clone();
       if (mode !== 'day') {
         const h = eveningHour(mode === 'sunset' ? CFG.sunsetElDeg : CFG.nightElDeg);
@@ -520,7 +522,7 @@ vec3 todSea(vec3 c, vec3 ray, vec3 v, vec3 n, float fr, float a0, float calm, ve
         this._loadLights();
       }
       this.mode = mode;
-      this.go = { t: 0, sec: CFG.changeSec, a: this.world.clone(), b: to, m0: this.moon.clone(), m1: moon, k0: this.bend, k1: mode === 'day' ? 0 : 1 };
+      this.go = { t: 0, sec: CFG.changeSec, a: this.world.clone(), b: to, m0: this.moon.clone(), m1: moon, k0: this.bend, k1: 1 };
       if (now) this._step(1e3); // при загрузке страницы ждать нечего
       this.update();
       return mode;
@@ -538,20 +540,29 @@ vec3 todSea(vec3 c, vec3 ray, vec3 v, vec3 n, float fr, float a0, float calm, ve
       if (x >= 1) this.go = null;
     }
 
+    _film() { return !!(this.e.powerRunning || this.e.trailerRunning || (this.e.power4 && this.e.power4.active)); }
+    // Солнце над точкой под камерой. Дневное не опускается ниже 22°: в режиме «День» день на всей карте
+    _local(from) {
+      const v = (this.tmp || (this.tmp = new THREE.Vector3())).copy(from).applyQuaternion(this.q).normalize();
+      const w = Math.min(1, Math.max(0, (Math.asin(from.y) / RAD - 18) / 18)), el = Math.asin(v.y) / RAD, d = (Math.max(el, 22) - el) * w;
+      if (d > 0) { const h = Math.hypot(v.x, v.z) || 1, c = Math.cos((el + d) * RAD) / h; v.set(v.x * c, Math.sin((el + d) * RAD), v.z * c); }
+      return v;
+    }
+
     // Раз в кадр: солнце и луна над той точкой, где сейчас камера, и свет для моделей
     update() {
       const now0 = performance.now(), dt = Math.min(0.1, Math.max(0, (now0 - (this.at || now0)) / 1000));
       this.at = now0;
       this._step(dt);
       if (this.lights) U.uNlOn.value = Math.min(1, U.uNlOn.value + dt / 1.2); // огни разгораются, а не вспыхивают разом
-      const on = (this.mode !== 'day' || this.go) && !(this.e.powerRunning || this.e.trailerRunning || (this.e.power4 && this.e.power4.active)); // все ролики поставлены под дневной свет
+      const on = (this.mode !== 'day' || this.go) && !this._film(); // все ролики поставлены под дневной свет
       U.uTodOn.value = on ? 1 : 0;
       const sun = this.haze.uHazeSunDir.value, cam = this.e.camera.position;
       if (on) {
         this.up.set(cam.x, R_UNITS, cam.z).normalize();
         this.up.lerp(THREE.Object3D.DefaultUp, 1 - this.bend).normalize();
         this.q.setFromUnitVectors(this.up, THREE.Object3D.DefaultUp);
-        sun.copy(this.world).applyQuaternion(this.q).normalize();
+        sun.copy(this._local(this.world));
         U.uTodSun.value.copy(this.world);
         U.uTodMoon.value.copy(this.moon).applyQuaternion(this.q).normalize();
         this._rise(cam);
@@ -559,7 +570,13 @@ vec3 todSea(vec3 c, vec3 ray, vec3 v, vec3 n, float fr, float a0, float calm, ve
         U.uTodCity.value += (this._cityAt(cam) - U.uTodCity.value) * 0.05; // плавно, без скачков по клеткам карты
         du.uPx.value = (230 * 2 * Math.tan((this.e.camera.fov * RAD) / 2)) / Math.max(1, this.e.canvas.height);
         if (!(now - this.pathAt < 400)) { this.pathAt = now; this._path(cam); }
-      } else { sun.copy(this.daySun); U.uSunView.value.copy(sun); U.uTodDip.value = 0; }
+      } else {
+        // Днём солнце тоже своё для каждого места; ролики поставлены под прежнее, неподвижное
+        if (this._film()) sun.copy(this.daySun);
+        else { this.q.setFromUnitVectors(this.up.set(cam.x, R_UNITS, cam.z).normalize(), THREE.Object3D.DefaultUp); sun.copy(this._local(this.daySun)); }
+        U.uSunView.value.copy(sun);
+        U.uTodDip.value = 0;
+      }
       this._fires(on, sun, cam);
       this.dome.visible = on && this.e.showAtmosphere;
       this.streets.update(on && U.uNlOn.value > 0, cam);
@@ -574,12 +591,12 @@ vec3 todSea(vec3 c, vec3 ray, vec3 v, vec3 n, float fr, float a0, float calm, ve
       const seen = km > 0 ? Math.asin((ss(10, 55, km) * km) / Math.hypot(km, dist)) / RAD : 0;
       // «Закат»: камера отъезжает от Израиля на тысячи километров к востоку, где уже ночь, но с высоты солнце
       // всё равно остаётся над краем Земли, а не пропадает посреди подъёма
-      const keep = ss(15, 120, km) * ss(-12, -2, Math.asin(this.world.y) / RAD);
+      const home = Math.asin(this.world.y) / RAD, keep = ss(15, 120, km) * ss(-12, -2, home), low = 1 - ss(10, 34, home); // к дню поправка сходит на нет
       const lift = (from, to, k) => {
         const el = Math.asin(Math.min(1, Math.max(-1, from.y))) / RAD, h = Math.hypot(from.x, from.z) || 1;
         // выше 6° над краем светило поднимается всё медленнее: с орбиты оно остаётся в кадре рядом с Землёй
-        const real = el + dip, over = real < 5 ? real + (4.9 - real * 0.98) * k : real, near = over > 6 ? 6 + 7 * (1 - Math.exp((6 - over) / 7)) : over;
-        const up = (el + (near - seen - el) * ss(0, 1, dip) * (1 - ss(12, 60, el))) * RAD, c = Math.cos(up) / h;
+        const real = el + dip, over = real < 3.4 ? real + (3.332 - real * 0.98) * k : real, near = over > 6 ? 6 + 7 * (1 - Math.exp((6 - over) / 7)) : over;
+        const up = (el + (near - seen - el) * ss(0, 1, dip) * (1 - ss(12, 30, el)) * low) * RAD, c = Math.cos(up) / h;
         to.set(from.x * c, Math.sin(up), from.z * c);
         return over - el;
       };
@@ -633,9 +650,10 @@ vec3 todSea(vec3 c, vec3 ray, vec3 v, vec3 n, float fr, float a0, float calm, ve
         l, i: l.intensity, c: l.color.clone(), g: l.groundColor && l.groundColor.clone(), p: l.position.clone()
       })));
       if (!on) {
+        if (!this._film()) L[1].l.position.copy(sun).multiplyScalar(400); else if (!this.lit) L[1].l.position.copy(L[1].p);
         if (!this.lit) return;
         this.lit = false;
-        for (const { l, i, c, g, p } of L) { l.intensity = i; l.color.copy(c); if (g) l.groundColor.copy(g); l.position.copy(p); }
+        for (const { l, i, c, g, p } of L) { l.intensity = i; l.color.copy(c); if (g) l.groundColor.copy(g); if (l !== L[1].l || this._film()) l.position.copy(p); }
         this.shade = 1;
         this._pads(false);
         return;

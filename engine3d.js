@@ -192,6 +192,8 @@ float hazeHorizon(float camKm) {
   float dist = min(1.6 * sqrt(12742.0 * camKm + camKm * camKm), 4300.0);
   return hazeOrbit(camKm) * camKm / sqrt(camKm * camKm + dist * dist);
 }
+// Насколько воздух сплющивает солнце: h — градусы центра диска над краем Земли
+float sunPress(float h, float space) { return (1.0 - smoothstep(0.2, 3.2, h)) * mix(0.10, 0.34, space); }
 // 0 за краем Земли, 1 внутри; elev — синус угла вниз
 float hazeEdge(float camKm, float elev) {
   float e = hazeHorizon(camKm);
@@ -2111,7 +2113,9 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
         vertexShader: `
           uniform vec3 uSunDirection;
           varying vec3 vRd;
+          varying vec2 vQ;
           void main() {
+            vQ = position.xy * 0.62;
             vec3 right = normalize(cross(vec3(0.0, 1.0, 0.0), uSunDirection));
             vec3 up = cross(uSunDirection, right);
             vRd = uSunDirection + (right * position.x + up * position.y) * 0.62;
@@ -2122,12 +2126,32 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
           uniform vec3 uSunDirection, uGroundSun;
           uniform float uCamAltKm, uInCloud;
           varying vec3 vRd;
+          varying vec2 vQ;
           ${HAZE_COLOR_GLSL}
+          // Цвет солнца сквозь воздух у края Земли: h — градусы над краем
+          vec3 sunTint(float h) {
+            vec3 c = mix(vec3(1.0, 0.47, 0.15), vec3(1.0, 0.80, 0.44), smoothstep(-0.3, 1.5, h));
+            c = mix(c, vec3(1.0, 0.91, 0.70), smoothstep(1.0, 3.6, h));
+            return mix(c, vec3(1.0, 0.985, 0.95), smoothstep(3.0, 7.0, h));
+          }
           void main() {
             vec3 rd = normalize(vRd);
             float a = degrees(acos(clamp(dot(rd, uSunDirection), -1.0, 1.0)));
             float space = smoothstep(20.0, 90.0, uCamAltKm);
-            float disc = 1.0 - smoothstep(${glslNum(c.discDeg)} * 0.8, ${glslNum(c.discDeg)} * 1.25, a);
+            // Воздух преломляет лучи: у самого края диск сплющен, снизу сильнее
+            float hSun = degrees(asin(clamp(uSunDirection.y, -1.0, 1.0)) + hazeHorizon(uCamAltKm));
+            float press = sunPress(hSun, space);
+            vec2 q = degrees(vQ);
+            q.y /= 1.0 - press * (q.y < 0.0 ? 1.15 : 0.85);
+            float disc = 1.0 - smoothstep(${glslNum(c.discDeg)} * 0.8, ${glslNum(c.discDeg)} * 1.25, a < 3.0 ? length(q) : a);
+            // В космосе солнце слепит: яркое сияние и мягкие лучи; у края Земли воздух их гасит
+            vec3 flare = vec3(0.0);
+            if (space > 0.0) {
+              float ph = atan(vQ.y, vQ.x), r = max(a - 0.45, 0.0);
+              float star = pow(abs(cos(ph * 3.0 + 0.30)), 26.0) * exp(-r / 2.6) + 0.45 * pow(abs(cos(ph * 5.0 + 1.1)), 40.0) * exp(-r / 1.5);
+              float g = 0.85 * exp(-r / 0.30) + 0.30 * exp(-r / 1.1) + 0.095 * exp(-r / 3.6) + 0.030 * exp(-r / 10.0) + 0.34 * star * smoothstep(0.0, 0.5, r);
+              flare = mix(sunTint(hSun), vec3(1.0, 0.95, 0.88), 0.25) * g * space * smoothstep(-0.6, 0.3, hSun) * mix(0.35, 1.0, smoothstep(0.0, 4.5, hSun)) * (1.0 - smoothstep(24.0, 33.0, a)) * (1.0 - uInCloud);
+            }
             // В воздухе ореол широкий и мягкий, в космосе почти только сам диск
             float halo = 0.60 * exp(-max(a - 0.5, 0.0) / 0.55) + mix(0.22, 0.10, space) * exp(-a / 2.0) + mix(0.06, 0.0, space) * exp(-a / 9.0);
             halo *= ${glslNum(c.haloIntensity)} * (1.0 - smoothstep(18.0, 30.0, a));
@@ -2139,13 +2163,14 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
             float tk = todK(uGroundSun);
             if (tk > 0.0) { // низкое солнце: рыжий диск и широкое тёплое сияние, в космосе диск снова белый
               vec3 glow = todGlow(a, todDeg(uSunDirection.y + hazeHorizon(uCamAltKm))) * (1.0 - space * 0.72) * (1.0 - smoothstep(24.0, 33.0, a)) * (1.0 - uInCloud) * smoothstep(-0.004, 0.006, horizon);
-              vec4 low = vec4(glow * (1.0 - disc * vis) + mix(vec3(1.0, 0.95, 0.74), mix(vec3(1.0, 0.66, 0.34), vec3(1.0, 0.98, 0.93), smoothstep(0.0, 0.05, horizon)), space) * disc * vis, disc * vis);
+              vec4 low = vec4(glow * (1.0 - disc * vis) + mix(vec3(1.0, 0.95, 0.74), sunTint(degrees(horizon)), space) * disc * vis, disc * vis);
               vec4 noon = vec4(min(mix(vec3(1.0, 0.92, 0.74), vec3(1.0, 0.985, 0.93), clamp(disc + halo, 0.0, 1.0)), 1.0) * k, k);
               gl_FragColor = mix(noon, low, tk);
+              gl_FragColor.rgb += flare * smoothstep(-0.004, 0.006, horizon) * (1.0 - gl_FragColor.a);
               return;
             }
-            if (k < 0.004) discard;
-            gl_FragColor = vec4(min(mix(vec3(1.0, 0.92, 0.74), vec3(1.0, 0.985, 0.93), clamp(disc + halo, 0.0, 1.0)), 1.0) * k, k);
+            if (k < 0.004 && flare.r < 0.004) discard;
+            gl_FragColor = vec4(flare * smoothstep(-0.004, 0.006, horizon) * (1.0 - k), 0.0) + vec4(min(mix(vec3(1.0, 0.92, 0.74), vec3(1.0, 0.985, 0.93), clamp(disc + halo, 0.0, 1.0)), 1.0) * k, k);
           }`,
         side: THREE.DoubleSide,
         transparent: true,
@@ -2249,7 +2274,12 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
             float x = e / (e < 0.0 ? 0.016 : 0.024);
             float k = 0.92 * exp(-x * x) * smoothstep(12.0, 40.0, uCamAltKm) * (1.0 - uInCloud);
             // диск солнца у самого края не тонет в вуали
-            k *= 1.0 - 0.85 * todK(uSunDirection) * smoothstep(0.0, 0.004, e) * smoothstep(1.3, 0.5, degrees(acos(clamp(dot(rd, uSunView), -1.0, 1.0))));
+            float sa = degrees(acos(clamp(dot(rd, uSunView), -1.0, 1.0)));
+            if (sa < 2.0) {
+              float sy = degrees(asin(clamp(rd.y, -1.0, 1.0)) - asin(clamp(uSunView.y, -1.0, 1.0))), sx2 = max(sa * sa - sy * sy, 0.0);
+              sy /= 1.0 - sunPress(degrees(asin(clamp(uSunView.y, -1.0, 1.0)) + hazeHorizon(uCamAltKm)), smoothstep(20.0, 90.0, uCamAltKm)) * (sy < 0.0 ? 1.15 : 0.85);
+              k *= 1.0 - 0.92 * todK(uSunDirection) * smoothstep(0.0, 0.004, e) * (1.0 - smoothstep(0.48, 0.70, sqrt(sx2 + sy * sy)));
+            }
             if (k < 0.004) discard;
             float tk = todK(uSunDirection);
             vec3 top = uDay * 0.9 * mix(vec3(1.0), todSky(rd, 0.0, uSunDirection, 0.0) * 0.6, tk);

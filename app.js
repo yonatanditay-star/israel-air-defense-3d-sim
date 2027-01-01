@@ -1713,8 +1713,15 @@
   // «Облака 2»: свой переключатель, не связанный с прежними облаками
   const btnClouds2 = document.getElementById('btnClouds2');
   const smToggleClouds2 = document.getElementById('smToggleClouds2');
-  if (btnClouds2) btnClouds2.addEventListener('click', () => { engine.setShowClouds2(!engine.showClouds2); syncVisualToggles(); });
-  if (smToggleClouds2) smToggleClouds2.addEventListener('change', () => { engine.setShowClouds2(smToggleClouds2.checked); syncVisualToggles(); });
+  if (btnClouds2) btnClouds2.addEventListener('click', () => { engine.setShowClouds2(!engine.showClouds2); keepClouds(); syncVisualToggles(); });
+  if (smToggleClouds2) smToggleClouds2.addEventListener('change', () => { engine.setShowClouds2(smToggleClouds2.checked); keepClouds(); syncVisualToggles(); });
+
+  // Какие облака включены, запоминается между входами
+  let savedClouds = null;
+  try { savedClouds = localStorage.getItem('pvoClouds'); } catch (e) {}
+  if (savedClouds === '2') engine.setShowClouds2(true);
+  else if (savedClouds === '0') engine.setShowClouds(false);
+  const keepClouds = () => { try { localStorage.setItem('pvoClouds', engine.showClouds2 ? '2' : engine.showClouds ? '1' : '0'); } catch (e) {} };
 
   function syncVisualToggles() {
     if (btnClouds2) btnClouds2.classList.toggle('active', !!engine.showClouds2);
@@ -1747,6 +1754,7 @@
   if (btnCloudsTop) {
     btnCloudsTop.addEventListener('click', () => {
       engine.setShowClouds(!engine.showClouds);
+      keepClouds();
       syncVisualToggles();
     });
   }
@@ -1768,6 +1776,7 @@
   if (smToggleClouds) {
     smToggleClouds.addEventListener('change', () => {
       engine.setShowClouds(smToggleClouds.checked);
+      keepClouds();
       syncVisualToggles();
     });
   }

@@ -1728,7 +1728,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
         }
       };
       this._buildClouds3D();
-      this.clouds2 = new window.Clouds2(this.scene, HAZE_UNIFORMS, HAZE_COLOR_GLSL);
+      this.clouds2 = new window.Clouds2(this.scene, HAZE_UNIFORMS, HAZE_COLOR_GLSL, this.touchUi);
       this._loadRealCountryBorders();
       this._buildRangeRings();
       this._initDefaultDefenseZones();
@@ -2223,10 +2223,12 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
 
     setShowClouds2(val) {
       this.showClouds2 = !!val;
+      if (val) this.setShowClouds(false); // два слоя друг в друге не рисуются
     }
 
     setShowClouds(val) {
       this.showClouds = !!val;
+      if (val) this.showClouds2 = false;
       if (this.cloudsGroup) {
         this.cloudsGroup.visible = this.showClouds;
       }
@@ -3370,7 +3372,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       const film = !!this.powerRunning || !!this.trailerRunning;
       const oldOn = film ? this.showClouds || this.showClouds2 : this.showClouds;
       this.cloudsGroup.visible = oldOn;
-      this.clouds2.update(simDt, dt, this.cloudAmount, this.showClouds2 && !film);
+      this.clouds2.update(simDt, dt, this.cloudAmount, this.showClouds2 && !film, this.renderer, this.camera, this.dayTime ? this.dayTime.night() : 0, this.solidPlume.fires || [], this.atmoActive || []);
       if (!oldOn) {
         HAZE_UNIFORMS.uHazeInCloud.value = 0;
         return; // выключенные прежние облака не строятся и не обновляются

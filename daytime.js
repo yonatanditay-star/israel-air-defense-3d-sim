@@ -136,15 +136,23 @@ float nlAt(vec2 p, float blur) {
   return mix(v2 * in2, v1, in1);
 }
 // Россыпь огней: по одному на ячейку земли, на экране каждый круглый и не мельче пикселя
-vec3 nlDots(vec2 p, mat2 inv, float cell, float E) {
+vec3 nlGrid(vec2 p, mat2 inv, float cell, float E) {
   vec2 q = p / cell, i = floor(q);
   float h = nlHash(mod(i, 4096.0) + 0.5), h2 = nlHash(mod(i, 4096.0) + 17.5);
   if (h > E * 1.25) return vec3(0.0);
-  vec2 o = (i + 0.25 + 0.5 * vec2(fract(h * 97.0), h2) - q) * cell;
+  vec2 o = (i + 0.16 + 0.68 * vec2(fract(h * 97.0), h2) - q) * cell;
   vec2 s = inv * o;
   float d = dot(s, s);
   vec3 col = h2 < 0.62 ? vec3(1.0, 0.60, 0.26) : (h2 < 0.88 ? vec3(1.0, 0.82, 0.56) : vec3(0.82, 0.92, 1.0));
   return col * exp(-d * 0.75) * (0.35 + 0.9 * fract(h2 * 31.0));
+}
+// Три редкие решётки, повёрнутые друг к другу: рядов не видно. Районы разной яркости, между ними тёмные пятна
+vec3 nlDots(vec2 p, mat2 inv, float cell, float E) {
+  float v = texture2D(uSeaNoise, p * 0.31 + 0.17).r * 0.6 + texture2D(uSeaNoise, p.yx * 1.13).r * 0.4;
+  float e = E * mix(0.12, 0.75, smoothstep(0.36, 0.62, v));
+  const mat2 A = mat2(0.829, 0.559, -0.559, 0.829), B = mat2(0.423, -0.906, 0.906, 0.423);
+  // точка экрана поворачивается вместе с решёткой, поэтому огни остаются круглыми
+  return nlGrid(p, inv, cell, e) + nlGrid(A * p + 5.1, inv * mat2(0.829, -0.559, 0.559, 0.829), cell * 1.13, e) + nlGrid(B * p + 9.7, inv * mat2(0.423, 0.906, -0.906, 0.423), cell * 0.91, e);
 }
 vec3 todLights(vec3 p, float el, float land) {
   float on = smoothstep(3.0, -6.0, el) * uNlOn;

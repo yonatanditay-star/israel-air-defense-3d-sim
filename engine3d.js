@@ -634,16 +634,83 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
             }
           }`;
 
+  // Снимок Земли — 10 м на точку. Ближе его точки растягиваются, и под острым углом это горизонтальные чёрточки.
+  // Поэтому вблизи он увеличивается плавно (кубический фильтр), а мелочь даёт фактура земли: повторяющийся рисунок в двух масштабах
+  const GROUND_DETAIL = { value: null };
+  function groundDetail() {
+    if (GROUND_DETAIL.value) return GROUND_DETAIL;
+    const N = 512, out = new Float32Array(N * N);
+    let seed = 7;
+    const rnd = () => ((seed = (Math.imul(seed, 1664525) + 1013904223) | 0) >>> 0) / 4294967296;
+    for (const [cells, amp] of [[32, 0.7], [64, 1], [128, 1], [256, 0.8]]) {
+      const g = Float32Array.from({ length: cells * cells }, rnd), k = cells / N;
+      for (let y = 0; y < N; y++) {
+        const v = y * k, j = Math.floor(v), fy = v - j, wy = fy * fy * (3 - 2 * fy), j1 = (j + 1) % cells;
+        for (let x = 0; x < N; x++) {
+          const u = x * k, i = Math.floor(u), fx = u - i, wx = fx * fx * (3 - 2 * fx), i1 = (i + 1) % cells;
+          const a = g[j * cells + i] + (g[j * cells + i1] - g[j * cells + i]) * wx, b = g[j1 * cells + i] + (g[j1 * cells + i1] - g[j1 * cells + i]) * wx;
+          out[y * N + x] += (a + (b - a) * wy - 0.5) * amp;
+        }
+      }
+    }
+    const px = new Uint8Array(N * N * 4);
+    for (let i = 0; i < out.length; i++) px[i * 4] = px[i * 4 + 1] = px[i * 4 + 2] = Math.max(0, Math.min(255, 127.5 + out[i] * 150)), px[i * 4 + 3] = 255;
+    const t = new THREE.DataTexture(px, N, N, THREE.RGBAFormat);
+    t.wrapS = t.wrapT = THREE.RepeatWrapping;
+    t.magFilter = THREE.LinearFilter;
+    t.minFilter = THREE.LinearMipmapLinearFilter;
+    t.generateMipmaps = true;
+    t.anisotropy = 8;
+    t.needsUpdate = true;
+    GROUND_DETAIL.value = t;
+    return GROUND_DETAIL;
+  }
+  const NEAR_FADE = 0.55; // с этой доли дальности чёткий слой начинает таять
+  const NEAR_MAP_FRAGMENT = `
+          #ifdef USE_MAP
+          vec4 texelColor = texture2D(map, vUv);
+          vec2 nmX = dFdx(vUv) * 256.0, nmY = dFdy(vUv) * 256.0;
+          float nmBig = sqrt(max(dot(nmX, nmX), dot(nmY, nmY))), nmSmall = sqrt(min(dot(nmX, nmX), dot(nmY, nmY)));
+          float nmK = 1.0 - smoothstep(0.5, 1.1, nmBig);
+          if (nmK > 0.0) { // точка снимка крупнее точки экрана
+            vec2 nmP = vUv * 256.0 - 0.5, nmF = fract(nmP);
+            nmP -= nmF;
+            vec2 nmA = (1.0 - nmF) * (1.0 - nmF) * (1.0 - nmF) / 6.0, nmD = nmF * nmF * nmF / 6.0;
+            vec2 nmB = 2.0 / 3.0 - 0.5 * nmF * nmF * (2.0 - nmF), nmC = 1.0 - nmA - nmB - nmD;
+            vec2 nmG0 = nmA + nmB, nmG1 = nmC + nmD;
+            vec2 nmH0 = (nmP - 0.5 + nmB / nmG0) / 256.0, nmH1 = (nmP + 1.5 + nmD / nmG1) / 256.0;
+            vec4 nmCol = (texture2DLodEXT(map, nmH0, 0.0) * nmG0.x + texture2DLodEXT(map, vec2(nmH1.x, nmH0.y), 0.0) * nmG1.x) * nmG0.y
+              + (texture2DLodEXT(map, vec2(nmH0.x, nmH1.y), 0.0) * nmG0.x + texture2DLodEXT(map, nmH1, 0.0) * nmG1.x) * nmG1.y;
+            texelColor = mix(texelColor, nmCol, nmK);
+          }
+          texelColor = mapTexelToLinear(texelColor);
+          float nmTex = 1.0 - smoothstep(0.2, 0.75, nmSmall);
+          if (nmTex > 0.0) {
+            vec2 nmW = vHazeWorld.xz;
+            float nmV = texture2D(uGroundTex, nmW * 4.1).r + texture2D(uGroundTex, vec2(nmW.x * 0.8 - nmW.y * 0.6, nmW.x * 0.6 + nmW.y * 0.8) * 13.7).r - 1.0;
+            texelColor.rgb *= 1.0 + nmV * 0.5 * nmTex * (1.0 - smoothstep(0.02, 0.06, texelColor.b - texelColor.r));
+          }
+          diffuseColor *= texelColor;
+          // Чёткий слой сходит на нет с расстоянием: иначе его край — прямая линия поперёк карты, которая едет за камерой
+          if (uNearFar > 0.0) {
+            diffuseColor.a *= 1.0 - smoothstep(${glslNum(NEAR_FADE)}, 0.97, distance(vHazeWorld, uHazeCamPos) / uNearFar);
+            if (diffuseColor.a < 0.004) discard;
+          }
+          #endif
+`;
+
   // Свои у каждой плитки только эти; остальное (кроме текстур) общее
-  const TILE_OWN_UNIFORMS = new Set(['diffuse', 'opacity', 'uvTransform', 'uv2Transform', 'reflectivity', 'refractionRatio', 'uTilePull', 'uSeamTile']);
+  const TILE_OWN_UNIFORMS = new Set(['diffuse', 'opacity', 'uvTransform', 'uv2Transform', 'reflectivity', 'refractionRatio', 'uTilePull', 'uSeamTile', 'uNearFar', 'uNearCut']);
   function setupTileShader(mat, seaMode, pullRank, tile, flat) {
-    const seamOn = !!(seaMode && tile);
+    const seamOn = !!(seaMode && tile), near = seaMode === 'cut' && !flat;
     if (seamOn) {
       ensureSeamTexture();
       const k = Math.pow(2, SEAM_RECT.z - tile.z) * 256;
       mat.__seamTile = { value: new THREE.Vector3(tile.x * k, tile.y * k, k) };
     }
     mat.__pull = { value: pullRank * TILE_PULL_STEP };
+    mat.__nearCut = { value: 0 }; // ближе этого пиксели закрыты готовой плиткой точнее и не считаются
+    mat.__nearFar = { value: 0 }; // > 0 — чёткий слой вокруг камеры, до какого расстояния он виден
     mat.__pullBase = pullRank * TILE_PULL_STEP;
     mat.onBeforeCompile = (shader, renderer) => {
       if (renderer.shaderWarm) renderer.shaderWarm.share(mat, TILE_OWN_UNIFORMS); // дымка, вода и районы одни на все плитки
@@ -761,8 +828,17 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
           }`
         );
       }
+      if (near) {
+        shader.uniforms.uGroundTex = groundDetail();
+        shader.uniforms.uNearFar = mat.__nearFar;
+        shader.uniforms.uNearCut = mat.__nearCut;
+        shader.fragmentShader = shader.fragmentShader
+          .replace('#include <common>', '#include <common>\nuniform sampler2D uGroundTex;\nuniform float uNearFar;\nuniform float uNearCut;')
+          .replace('#include <clipping_planes_fragment>', 'if (distance(vHazeWorld, uHazeCamPos) < uNearCut) discard;\n#include <clipping_planes_fragment>')
+          .replace('#include <map_fragment>', NEAR_MAP_FRAGMENT); // последним: остальные вставки держатся за это имя
+      }
     };
-    mat.customProgramCacheKey = () => 'tile_' + (seaMode || 'none') + (seamOn ? '_seam' : '') + (flat ? '_flat' : '');
+    mat.customProgramCacheKey = () => 'tile_' + (seaMode || 'none') + (seamOn ? '_seam' : '') + (flat ? '_flat' : '') + (near ? '_near' : '');
   }
 
   // Узлы плиток Z12 (14 × 14 ячеек). Плитки Z13–Z14 делят эти ячейки пополам и лежат ровно на той же поверхности
@@ -7460,14 +7536,15 @@ ${LOG_V}${air}${traj}
       });
       mat.userData = { targetOpacity: opacity, loaded: false, failed: false, is3DRelief, createdAt: performance.now() };
       if (!transparent) {
-        const pullRank = !is3DRelief ? 0 : isDetailLayer ? 0 : isPinnedLayer ? -1 : isDynamicLayer ? -2 : -3;
+        const pullRank = !is3DRelief ? 0 : isDetailLayer ? (z === 13 ? -0.4 : 0) : isPinnedLayer ? -1 : isDynamicLayer ? -2 : -3;
         const seaMode = !url.includes('eox') ? null : z >= 11 ? 'cut' : 'tint';
         setupTileShader(mat, seaMode, pullRank, seaMode ? { z, x: tx, y: ty } : null, !use3D);
+        if (isDetailLayer && seaMode) mat.__nearFar.value = width * this._nearSpan();
       }
 
       const mesh = new THREE.Mesh(is3DRelief ? new THREE.BufferGeometry() : buildGeo(), mat);
       mesh.position.set(cx, 0, cz);
-      mesh.renderOrder = renderOrder;
+      mesh.renderOrder = isDetailLayer && z === 13 ? renderOrder - 0.05 : renderOrder; // Z14 тает поверх Z13
       if (!transparent) mesh.userData.tile = { z, x: tx, y: ty };
       const show = (tex) => {
         if (mesh.geometry.attributes.position === undefined) mesh.geometry = buildGeo();
@@ -7740,6 +7817,43 @@ ${LOG_V}${air}${traj}
       this.israelPinnedGroup.visible = true;
     }
 
+    // Дальность чёткого слоя в ширинах его плитки
+    _nearSpan() {
+      return this.touchUi ? 3.6 : 6;
+    }
+
+    // Чёткие плитки Z13–Z14 вокруг самой камеры и вперёд по её взгляду. Детальный слой ниже ложится вокруг точки взгляда,
+    // а она бывает в десятках километров: земля под камерой оставалась на грубом Z12 и вытягивалась в полоски
+    _nearTiles() {
+      const cam = this.camera, e = cam.matrixWorld.elements;
+      const ll = window.xzToLatLon(cam.position.x, cam.position.z);
+      const alt = Math.max(0, cam.position.y - this.getTerrainY(cam.position.x, cam.position.z));
+      const fx = -e[8], fz = -e[10], fl = Math.hypot(fx, fz);
+      const sector = fl < 0.35 ? -1 : Math.round((Math.atan2(fz, fx) / (Math.PI * 2)) * 16 + 16) % 16; // -1 — смотрим почти вниз
+      const a = (sector / 16) * Math.PI * 2, dirX = Math.cos(a), dirZ = Math.sin(a), list = [];
+      let key = `${sector}`;
+      for (const z of [13, 14]) {
+        const b = window.latLonToTile(ll.lat, ll.lon, z), t = window.tileToLatLonBounds(z, b.tx, b.ty);
+        const p = window.latLonToXZ(t.latTop, t.lonLeft), q = window.latLonToXZ(t.latBottom, t.lonRight), w = q.x - p.x;
+        const far = w * this._nearSpan();
+        if (alt >= far) { key += `|${z}-`; continue; }
+        const rad = Math.ceil((Math.sqrt(far * far - alt * alt) / w) * 2) / 2;
+        // место камеры с шагом в полплитки: список не меняется от каждого движения
+        const hx = Math.floor(((cam.position.x - p.x) / w) * 2), hy = Math.floor(((cam.position.z - p.z) / (q.z - p.z)) * 2);
+        key += `|${b.tx}:${b.ty}:${hx}:${hy}:${rad}`;
+        const cx = (hx + 0.5) / 2, cy = (hy + 0.5) / 2, n = Math.ceil(rad) + 1;
+        for (let i = -n; i <= n; i++) {
+          for (let j = -n; j <= n; j++) {
+            const dx = i + 0.5 - cx, dy = j + 0.5 - cy, d = Math.hypot(dx, dy);
+            if (d > rad + 0.72) continue;
+            if (d > 1.3 && sector >= 0 && (dx * dirX + dy * dirZ) / d < 0.55 - 1.0 / d) continue; // за спиной и далеко сбоку
+            list.push([z, b.tx + i, b.ty + j, dx, dy]);
+          }
+        }
+      }
+      return { key, list };
+    }
+
     // Умная динамическая загрузка строго по направлению взгляда (Frustum вперёд к горизонту!) + постоянный Zoom 12 по всему Израилю!
     _updateDynamicTiles(distance, skipDetail = false) {
       // Гистерезис уровней детализации: на границе порога зум не прыгает туда-обратно при лёгком
@@ -8001,26 +8115,30 @@ ${LOG_V}${air}${traj}
       this._lodDetailZ = detailZ;
       const satMaxZ = (MAP_STYLES[this.mapStyle] || MAP_STYLES.satellite).maxZoom;
       if (satMaxZ && detailZ > satMaxZ) detailZ = satMaxZ;
-      if (detailZ >= 13) {
-        const dt = window.latLonToTile(center.lat, center.lon, detailZ);
-        const detailKeyNow = `${this.mapStyle}:${detailZ}:${dt.tx}:${dt.ty}`;
+      const near = this.mapStyle === 'satellite' && !skipDetail ? this._nearTiles() : null;
+      if (detailZ >= 13 || (near && near.list.length)) {
+        const dt = detailZ >= 13 && !near ? window.latLonToTile(center.lat, center.lon, detailZ) : null;
+        const detailKeyNow = `${this.mapStyle}:${dt ? `${detailZ}:${dt.tx}:${dt.ty}` : 0}|${near ? near.key : ''}`;
         if (detailKeyNow !== this.lastDetailKey) {
           this.lastDetailKey = detailKeyNow;
           const dRad = 3; // Круговой радиус 3 (~29 ультра-тайлов, центральные с наивысшим приоритетом 0.0!)
-          const dMax = Math.pow(2, detailZ) - 1;
           const dNeeded = new Set();
+          const want = dt ? spiralOffsets(dRad, true).map(([dx, dy]) => [detailZ, dt.tx + dx, dt.ty + dy, dx, dy]) : [];
+          if (near) want.push(...near.list);
 
-          for (const [dx, dy] of spiralOffsets(dRad, true)) {
-              const x = Math.max(0, Math.min(dMax, dt.tx + dx));
-              const y = Math.max(0, Math.min(dMax, dt.ty + dy));
-              const k = `${this.mapStyle}:${detailZ}:${x}:${y}`;
+          for (const [z, wx, wy, dx, dy] of want) {
+              const dMax = Math.pow(2, z) - 1;
+              const x = Math.max(0, Math.min(dMax, wx));
+              const y = Math.max(0, Math.min(dMax, wy));
+              const k = `${this.mapStyle}:${z}:${x}:${y}`;
+              if (dNeeded.has(k)) continue;
               dNeeded.add(k);
               const aMap = this._getEdgeAlphaMap(dx, dy, dRad);
               const detPrio = (dx * dx + dy * dy <= 2 ? 0.0 : 0.7) + Math.hypot(dx, dy) * 0.08;
               if (!this.detailTiles.has(k)) {
                 const baseMesh = this._addTileMesh(
-                  style.baseUrl(detailZ, x, y),
-                  detailZ,
+                  style.baseUrl(z, x, y),
+                  z,
                   x,
                   y,
                   -7.2,
@@ -8030,12 +8148,12 @@ ${LOG_V}${air}${traj}
                   aMap,
                   detPrio
                 );
-                this.detailTiles.set(k, { baseMesh, z: detailZ, retired: false });
+                this.detailTiles.set(k, { baseMesh, z, retired: false });
               } else {
                 const entry = this.detailTiles.get(k);
                 entry.retired = false;
                 setTileRetired(entry.baseMesh, false);
-                entry.baseMesh.renderOrder = -7.2;
+                entry.baseMesh.renderOrder = z === 13 ? -7.25 : -7.2;
                 setTileY(entry.baseMesh, 0);
                 if (!(entry.baseMesh.material.userData && entry.baseMesh.material.userData.is3DRelief) && entry.baseMesh.material.alphaMap !== aMap) {
                   entry.baseMesh.material.alphaMap = aMap;
@@ -8047,7 +8165,7 @@ ${LOG_V}${air}${traj}
             if (!dNeeded.has(k)) {
               entry.retired = true;
               setTileRetired(entry.baseMesh, true);
-              entry.baseMesh.renderOrder = -7.45;
+              entry.baseMesh.renderOrder = entry.z === 13 ? -7.5 : -7.45;
               if (entry.baseMesh.material && entry.baseMesh.material.userData && entry.baseMesh.material.userData.is3DRelief) {
                 setTileY(entry.baseMesh, 0); // та же поверхность, что у новых: порядок держит uTilePull
               }
@@ -8342,6 +8460,24 @@ ${LOG_V}${air}${traj}
       mark(this.midBaseGroup, dyn);
       mark(this.baseGroup5, both);
       mark(this.baseGroup4, both);
+    }
+
+    // Под готовой чёткой плиткой грубая не считает свои пиксели: вблизи слои лежат друг на друге на весь экран
+    _cutUnderNear() {
+      const solid = this._nearSolid || (this._nearSolid = new Map());
+      solid.clear();
+      for (const m of this.detailBaseGroup.children) {
+        const t = m.userData.tile, ud = m.material.userData, far = m.material.__nearFar;
+        if (t && far && far.value > 0 && ud.loaded && m.visible && m.material.opacity >= 1) solid.set(`${t.z}:${t.x}:${t.y}`, far.value);
+      }
+      // Z12 остаётся целым: тёмные поля в чётких плитках полупрозрачны, как вода, и без него сквозь них синело бы море
+      for (const m of this.detailBaseGroup.children) {
+        const t = m.userData.tile, cut = m.material.__nearCut;
+        if (!t || !cut || t.z !== 13) continue;
+        const far = solid.size && solid.get(`${t.z + 1}:${t.x * 2}:${t.y * 2}`);
+        const all = far && solid.has(`${t.z + 1}:${t.x * 2 + 1}:${t.y * 2}`) && solid.has(`${t.z + 1}:${t.x * 2}:${t.y * 2 + 1}`) && solid.has(`${t.z + 1}:${t.x * 2 + 1}:${t.y * 2 + 1}`);
+        cut.value = all ? far * NEAR_FADE * 0.98 : 0;
+      }
     }
 
     _cleanupRetiredTiles(tileMap, baseGroup, labelGroup) {
@@ -20086,6 +20222,7 @@ const flash0 = this.particles.length;
       this._cleanupRetiredTiles(this.dynamicTiles, this.dynamicBaseGroup, this.dynamicLabelGroup);
       this._cleanupRetiredTiles(this.midTiles, this.midBaseGroup, null);
       this._hideCoveredTiles();
+      this._cutUnderNear();
 
       // Живое обновление текущей скорости и высоты в карточке слежения (~6 раз в секунду)
       if (this.focusedThreatId && this.time - this.lastTelemetryPush > 0.16) {

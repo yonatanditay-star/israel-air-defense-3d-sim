@@ -175,7 +175,7 @@ vec3 todLights(vec3 p, float el, float land) {
   c += mix(vec3(1.0, 0.56, 0.24), vec3(1.0, 0.80, 0.56), Ef * Ef) * (pow(Ef, 2.4) * 1.05 + 0.06 * Ef) * far * onF;
   c += (vec3(1.0, 0.50, 0.17) * hf * hf * 0.26 + vec3(1.0, 0.80, 0.52) * smoothstep(0.70, 1.0, Ef) * 0.22) * far * smoothstep(0.02, 0.2, f) * onF;
   float l = log2(max(f * 5.0, 0.011) / 0.011), n = floor(l), b = smoothstep(0.0, 1.0, l - n);
-  if (far < 1.0 && near > 0.0) c += near * (nlDots(p.xz, inv, 0.011 * exp2(n), E) * (1.0 - b) + nlDots(p.xz + 3.7, inv, 0.011 * exp2(n + 1.0), E) * b) * (1.0 - far) * 1.15 * on;
+  if (far < 1.0 && near > 0.0) c += near * (nlDots(p.xz + 3.7 * n, inv, 0.011 * exp2(n), E) * (1.0 - b) + nlDots(p.xz + 3.7 * (n + 1.0), inv, 0.011 * exp2(n + 1.0), E) * b) * (1.0 - far) * 1.15 * on;
   return c;
 }
 // Свет пламени на земле и воде
@@ -190,12 +190,25 @@ vec3 todFires(vec3 c, vec3 p) {
   }
   return (c * 0.85 + 0.03) * vec3(1.0, 0.60, 0.30) * (1.0 - exp(-s * 0.55)) * 1.3;
 }
+// Рябь: слой шума всегда такого размера, чтобы его повтор занимал сотни точек экрана. Прежние слои с постоянным шагом
+// вдали повторялись каждые 13 точек и складывались в плетёный узор с горизонтальными линиями
+float todRip(vec2 p, float f) {
+  const mat2 A = mat2(0.829, 0.559, -0.559, 0.829), B = mat2(0.276, -0.961, 0.961, 0.276);
+  return (texture2D(uSeaNoise, A * p * f + 0.13).r + texture2D(uSeaNoise, B * p * f * 1.37 + 0.71).r) * 0.5;
+}
+float todWaves(vec2 p) {
+  float px = max(length(dFdx(p)), 1e-6);
+  float l = clamp(-log2(px * 420.0), -6.0, 5.5), n = floor(l), b = smoothstep(0.0, 1.0, l - n);
+  float fine = mix(todRip(p + 3.7 * n, exp2(n)), todRip(p + 3.7 * (n + 1.0), exp2(n + 1.0)), b);
+  float big = mix(0.5, todRip(p + 9.1, 0.37), smoothstep(150.0, 500.0, 1.0 / (0.37 * px)));
+  return (fine * 1.5 + big) / 1.25 - 1.0;
+}
 vec3 todSea(vec3 c, vec3 ray, vec3 v, vec3 n, float fr, float a0, float calm, vec2 sp) {
   float el = todDeg(uHazeSunDir.y), t = clamp(1.0 + min(el, 0.0) / 14.0, 0.0, 1.0);
   vec3 r = reflect(-v, n);
   vec3 sea = c * (vec3(0.16, 0.20, 0.32) * t * t + vec3(0.040, 0.054, 0.085)) + todSky(r, max(r.y, 0.0), uHazeSunDir, 0.0) * (0.10 + 0.72 * fr);
   // Волны: чем дальше, тем ровнее (мип-уровни шума сами сходятся к среднему)
-  float wv = (texture2D(uSeaNoise, sp * 0.43).r + texture2D(uSeaNoise, sp * vec2(7.3, 11.1)).r + texture2D(uSeaNoise, sp.yx * vec2(31.0, 47.0)).r) / 1.5 - 1.0;
+  float wv = todWaves(sp);
   wv /= 1.0 + 0.10 * length(ray); // с высоты рябь сливается, иначе виден повтор рисунка
   sea *= 1.0 + 0.5 * wv;
   // Дорожка света под солнцем

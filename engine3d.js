@@ -530,11 +530,19 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
   // Маска открытой воды (tools/water_mask.py): тёмная кайма мозаики у берегов и мусор снимков в море закрашиваются
   // ровным цветом моря. Покрытие в пикселях Z7: тайлы x 71–84, y 46–56
   const WATER_GLSL = `
-            float seaMask = 0.0;
+            float seaMask = 0.0, seaNear = 1.0, seaLake = 0.0;
             #ifdef USE_MAP
             if (uWaterReady > 0.5) {
               vec2 wmUv = (uSeamTile.xy + vec2(vUv.x, 1.0 - vUv.y) * uSeamTile.z - vec2(${(71 * 256).toFixed(1)}, ${(46 * 256).toFixed(1)})) / vec2(${(14 * 256).toFixed(1)}, ${(11 * 256).toFixed(1)});
-              if (wmUv.x > 0.0 && wmUv.x < 1.0 && wmUv.y > 0.0 && wmUv.y < 1.0) seaMask = texture2D(uWaterTex, wmUv).r;
+              if (wmUv.x > 0.0 && wmUv.x < 1.0 && wmUv.y > 0.0 && wmUv.y < 1.0) {
+                vec2 wm = texture2D(uWaterTex, wmUv).rg;
+                seaMask = wm.r;
+                // Кинерет (второй канал маски): на снимке в нём тёмные квадраты и зелёный южный край. Тёмное внутри контура — вода
+                seaLake = smoothstep(0.30, 0.60, wm.g) * smoothstep(0.34, 0.22, seaMx);
+                // Израиль и соседи: вдали от настоящей воды тёмные поля и тени не превращаются в синие озёра
+                vec2 wmIn = smoothstep(vec2(0.3635, 0.4470), vec2(0.3686, 0.4548), wmUv) * (1.0 - smoothstep(vec2(0.4270, 0.6414), vec2(0.4321, 0.6488), wmUv));
+                seaNear = mix(1.0, smoothstep(0.01, 0.12, texture2DLodEXT(uWaterTex, wmUv, 3.0).r), wmIn.x * wmIn.y);
+              }
             }
             #endif`;
   // Сезонный шов Голаны/Иордания — Сирия (зимняя зелень против летней бурой земли): поле с шагом Z9 точно по
@@ -562,7 +570,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       tex.needsUpdate = true;
       SEAM_UNIFORMS.uBorderTex.value = tex;
     });
-    new THREE.TextureLoader().load('tiles/eox-water-mask.png?v=2', (tex) => {
+    new THREE.TextureLoader().load('tiles/eox-water-mask.png?v=3', (tex) => {
       tex.flipY = false;
       tex.generateMipmaps = true; // без мипов берег по маске рябил вдали
       tex.minFilter = THREE.LinearMipmapLinearFilter;
@@ -694,6 +702,10 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
           // Чёткий слой сходит на нет с расстоянием: иначе его край — прямая линия поперёк карты, которая едет за камерой
           if (uNearFar > 0.0) {
             diffuseColor.a *= 1.0 - smoothstep(${glslNum(NEAR_FADE)}, 0.97, distance(vHazeWorld, uHazeCamPos) / uNearFar);
+            // Крайние точки соседних снимков не сглаживаются между собой, и у самой земли стык выглядел прямой чертой:
+            // на полторы точки у края чёткий снимок уступает нижнему слою, у которого стыка здесь нет
+            vec2 nmE = min(vUv, 1.0 - vUv) * 256.0;
+            diffuseColor.a *= mix(1.0, smoothstep(0.0, 1.5, min(nmE.x, nmE.y)), nmK);
             if (diffuseColor.a < 0.004) discard;
           }
           #endif
@@ -805,7 +817,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
             // и сквозь неё острым светлым клином торчал слой карты под ним
             float seaBlack = smoothstep(0.07, 0.04, seaMx) * smoothstep(-0.009, 0.0, diffuseColor.b - diffuseColor.g);
             float seaK = max(max(smoothstep(0.20, 0.12, seaMx) * seaHue, seaBlack), seaBlue);
-            ${seamOn ? WATER_GLSL + '\n            seaK = max(seaK, seaMask);' : ''}
+            ${seamOn ? WATER_GLSL + '\n            seaK = max(max(seaK * seaNear, seaMask), seaLake);' : ''}
             ${near ? '// Чёткие плитки у воды уступают нижнему слою раньше, чтобы их края не были видны на море\n            if (uNearFar > 0.0) seaK = smoothstep(0.0, 0.55, seaK);' : ''}
             if (seaK > 0.985) discard;
             diffuseColor.a *= 1.0 - seaK;
@@ -823,7 +835,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
             float seaBlue = smoothstep(0.06, 0.12, diffuseColor.b - diffuseColor.r) * smoothstep(0.02, 0.06, diffuseColor.b - diffuseColor.g);
             float seaK = max(max(smoothstep(0.20, 0.12, seaMx) * seaHue, smoothstep(0.07, 0.04, seaMx)), seaBlue);
             float seaLum = dot(diffuseColor.rgb, vec3(0.333));
-            ${seamOn ? WATER_GLSL + '\n            seaK = max(seaK, seaMask);\n            seaLum = mix(seaLum, 0.16, seaMask);' : ''}
+            ${seamOn ? WATER_GLSL + '\n            seaK = max(seaK, max(seaMask, seaLake));\n            seaLum = mix(seaLum, 0.16, max(seaMask, seaLake));' : ''}
             diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.082, 0.149, 0.267) + vec3(seaLum - 0.16) * 0.12, seaK);
             gSea = seaK;
           }`
@@ -7374,8 +7386,20 @@ ${LOG_V}${air}${traj}
       this._pumpTileQueue();
     }
 
+    // Сервер снимков отказывает, когда просят слишком часто, и каждый повтор подряд только продлевает отказ.
+    // Поэтому после отказа он получает передышку, всё длиннее с каждым разом; снимки самого сайта грузятся как обычно
+    _pauseEox() {
+      const now = performance.now();
+      if (now < this._eoxHold) return; // остальные отказы той же пачки
+      this._eoxFails = (this._eoxFails || 0) + 1;
+      const ms = Math.min(12000, 400 * Math.pow(2, this._eoxFails));
+      this._eoxHold = now + ms;
+      setTimeout(() => this._pumpTileQueue(), ms + 20);
+    }
+
     _pumpTileQueue() {
       if (!this._tileQueue || !this._tileQueue.length) return;
+      const now = performance.now();
       while (this._tileInFlight < this._maxTileConcurrent && this._tileQueue.length > 0) {
         // Выбираем задачу с наивысшим приоритетом (наименьшее число priority) и отбрасываем уже неактуальные
         let bestIdx = -1;
@@ -7389,6 +7413,7 @@ ${LOG_V}${air}${traj}
             if (bestIdx > i) bestIdx--;
             continue;
           }
+          if (now < this._eoxHold && item.url.includes('eox.at')) continue;
           if (item.priority < bestPrio) {
             bestPrio = item.priority;
             bestIdx = i;
@@ -7404,6 +7429,7 @@ ${LOG_V}${air}${traj}
         this.textureLoader.load(
           job.url,
           (tex) => {
+            if (job.url.includes('eox.at')) this._eoxFails = 0;
             try {
               job.onLoad(tex);
             } finally {
@@ -7412,6 +7438,7 @@ ${LOG_V}${air}${traj}
           },
           undefined,
           () => {
+            if (job.url.includes('eox.at')) this._pauseEox();
             try {
               if (job.onError) job.onError();
             } finally {
@@ -7831,6 +7858,15 @@ ${LOG_V}${air}${traj}
       const alt = Math.max(0, cam.position.y - this.getTerrainY(cam.position.x, cam.position.z));
       const fx = -e[8], fz = -e[10], fl = Math.hypot(fx, fz);
       const sector = fl < 0.35 ? -1 : Math.round((Math.atan2(fz, fx) / (Math.PI * 2)) * 16 + 16) % 16; // -1 — смотрим почти вниз
+      // Скорость камеры над землёй, ед/с: плитка, которую пролетают за секунду, не успеет ни загрузиться, ни пригодиться
+      const now = performance.now(), at = this._nearAt;
+      if (!at) this._nearAt = { t: now, x: cam.position.x, z: cam.position.z, v: 0 };
+      else if (now - at.t > 60) {
+        const v = Math.min(12, Math.hypot(cam.position.x - at.x, cam.position.z - at.z) / ((now - at.t) / 1000)); // прыжок на новое место забывается за полсекунды
+        at.v += (v - at.v) * (v > at.v ? 0.6 : 0.35);
+        at.t = now; at.x = cam.position.x; at.z = cam.position.z;
+      }
+      const speed = this._nearAt.v, style = MAP_STYLES.satellite;
       const a = (sector / 16) * Math.PI * 2, dirX = Math.cos(a), dirZ = Math.sin(a), list = [];
       let key = `${sector}`;
       for (const z of [13, 14]) {
@@ -7841,13 +7877,15 @@ ${LOG_V}${air}${traj}
         const rad = Math.ceil((Math.sqrt(far * far - alt * alt) / w) * 2) / 2;
         // место камеры с шагом в полплитки: список не меняется от каждого движения
         const hx = Math.floor(((cam.position.x - p.x) / w) * 2), hy = Math.floor(((cam.position.z - p.z) / (q.z - p.z)) * 2);
-        key += `|${b.tx}:${b.ty}:${hx}:${hy}:${rad}`;
+        const fast = speed > w * 4; // на такой скорости остаются только уже загруженные
+        key += `|${b.tx}:${b.ty}:${hx}:${hy}:${rad}${fast ? 'f' : ''}`;
         const cx = (hx + 0.5) / 2, cy = (hy + 0.5) / 2, n = Math.ceil(rad) + 1;
         for (let i = -n; i <= n; i++) {
           for (let j = -n; j <= n; j++) {
             const dx = i + 0.5 - cx, dy = j + 0.5 - cy, d = Math.hypot(dx, dy);
             if (d > rad + 0.72) continue;
             if (d > 1.3 && sector >= 0 && (dx * dirX + dy * dirZ) / d < 0.55 - 1.0 / d) continue; // за спиной и далеко сбоку
+            if (fast && !this.detailTiles.has(`satellite:${z}:${b.tx + i}:${b.ty + j}`) && !this.tileTexCache.has(style.baseUrl(z, b.tx + i, b.ty + j))) continue;
             list.push([z, b.tx + i, b.ty + j, dx, dy]);
           }
         }

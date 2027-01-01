@@ -1443,7 +1443,9 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
     accelSec: 4, decel: 0.25, // разгон, с; на сколько гаснет скорость после половины пути
     handle: 0.55, // длина «ручки» на старте (доля дальности): чем больше, тем плавнее разворот
     noseLead: 0.35, flameDim: 0.6,
-    follow: 1 // как быстро дуга идёт за уточнённой точкой встречи
+    follow: 1, // как быстро дуга идёт за уточнённой точкой встречи
+    // Разворот после пуска (игра, не фильмы): выход по пусковой, крутой доворот на цель, дальше почти прямо
+    outKm: 0.12, turnKm: 0.34, loft: 0.014, fix: 0.006
   };
 
   window.TAMIR_ARC_CONFIG = TAMIR_ARC_CONFIG; // сценарий Power 4 временно смягчает дугу
@@ -17980,6 +17982,8 @@ const flash0 = this.particles.length;
         end: this._threatPosAt(threat, hitT), t0: threat.t, t1: Math.max(threat.t + 1e-6, hitT), T: Math.max(0.5, duration)
       };
       const E = a.end, n = a.n0;
+      const film = this.powerRunning || this.trailerRunning || (this.power4 && this.power4.active) || (this.power5 && this.power5.active);
+      if (!film && this._buildTamirTurn(a)) return a;
       const c0 = a.p0.distanceTo(E);
       a.straight = Math.min(0.06 * c0, 0.03);
       const A = a.p0.clone().addScaledVector(n, a.straight);
@@ -18007,6 +18011,56 @@ const flash0 = this.particles.length;
         a.len[i] = i ? a.len[i - 1] + Math.hypot(P[j] - P[j - 3], P[j + 1] - P[j - 2], P[j + 2] - P[j - 1]) : 0;
       }
       return a;
+    }
+
+    // Настоящий «Тамир»: коротко по пусковой, доворот дугой малого радиуса и почти прямая к точке встречи.
+    // Чем дальше цель в стороне от пусковой, тем круче крюк. Только рисунок пути: время и точка встречи те же
+    _buildTamirTurn(a) {
+      const C = TAMIR_ARC_CONFIG, K = window.KM_TO_UNITS, p = a.p0, n = a.n0, E = a.end;
+      const dist = p.distanceTo(E);
+      const h = Math.sin((this._tamirTurns = (this._tamirTurns || 0) + 1) * 12.9898) * 43758.5453;
+      const r1 = h - Math.floor(h), r2 = h * 7.31 - Math.floor(h * 7.31); // пуски залпа чуть разные
+      const s0 = Math.min(C.outKm * K * (0.8 + 0.5 * r1), 0.08 * dist);
+      const A = p.clone().addScaledVector(n, s0);
+      const d = E.clone().sub(A);
+      const ex = d.dot(n);
+      const m = d.clone().addScaledVector(n, -ex); // поперёк пусковой в сторону цели
+      const ey = m.length();
+      if (ey < 1e-6) return false;
+      m.divideScalar(ey);
+      let R = Math.min(C.turnKm * K * (0.85 + 0.45 * r2), 0.22 * dist);
+      let D = Math.hypot(ex, R - ey);
+      if (D <= R * 1.02) { R *= 0.4; D = Math.hypot(ex, R - ey); }
+      if (D <= R * 1.02) return false;
+      let th = Math.asin(R / D) - Math.atan2(R - ey, ex);
+      if (th < 0) th += 2 * Math.PI;
+      if (th > 2.9) return false; // цель почти за пусковой: крюк вышел бы петлёй
+      const pt = (q, out) => out.copy(A).addScaledVector(n, R * Math.sin(q)).addScaledVector(m, R * (1 - Math.cos(q)));
+      const T = pt(th, new THREE.Vector3());
+      const line = E.clone().sub(T);
+      const L = line.length();
+      const f = line.clone().divideScalar(L || 1);
+      const up = new THREE.Vector3(0, 1, 0).addScaledVector(f, -f.y);
+      if (up.lengthSq() < 1e-6) up.set(1, 0, 0);
+      up.normalize();
+      const side = new THREE.Vector3().crossVectors(f, up);
+      const sgn = r1 < 0.5 ? -1 : 1;
+      const P = a.pts, v = new THREE.Vector3();
+      for (let i = 0; i <= 128; i++) {
+        if (i <= 64) pt(th * (i / 64), v);
+        else {
+          const q = (i - 64) / 64;
+          const w = Math.max(0, Math.min(1, (q - 0.62) / 0.38)); // поправка перед встречей
+          v.copy(T).addScaledVector(line, q)
+            .addScaledVector(up, C.loft * L * Math.sin(Math.PI * q) ** 2)
+            .addScaledVector(side, sgn * C.fix * L * Math.sin(Math.PI * w) ** 2);
+        }
+        const j = i * 3;
+        P[j] = v.x; P[j + 1] = v.y; P[j + 2] = v.z;
+        a.len[i] = i ? a.len[i - 1] + Math.hypot(P[j] - P[j - 3], P[j + 1] - P[j - 2], P[j + 2] - P[j - 1]) : 0;
+      }
+      a.straight = s0;
+      return true;
     }
 
     // Исход пуска решается на подлёте: при промахе перехватчик целится не в цель, а рядом, и пролетает мимо

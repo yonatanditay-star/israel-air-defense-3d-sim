@@ -76,14 +76,14 @@ float todK(vec3 sun) { return 1.0 - smoothstep(0.10, 0.30, sun.y); }
 float todDeg(float s) { return degrees(asin(clamp(s, -1.0, 1.0))); }
 // Цвет неба: rd — луч, e — синус угла над горизонтом, km — высота камеры
 vec3 todSky(vec3 rd, float e, vec3 sun, float km) {
-  float az = clamp(dot(rd.xz, sun.xz) / max(length(rd.xz) * length(sun.xz), 1e-5), -1.0, 1.0);
+  float az = clamp(dot(rd.xz, sun.xz) / max(length(rd.xz) * length(sun.xz), 1e-5), -1.0, 1.0) * smoothstep(0.0, 0.45, length(rd.xz)); // в зените и прямо под камерой сторон света нет
   // С высоты край Земли далеко: в стороне солнца там ещё светло, в обратной уже ночь
   float el = todDeg(sun.y) + uTodDip * az, low = max(-el, 0.0);
   float a = 0.5 + 0.5 * az;
   float k = pow(a, 5.0), w = pow(a, 60.0), sp = smoothstep(8.0, 60.0, km);
   // Рыжая полоса тоньше с каждым градусом под горизонтом
   float x = max(e, 0.0) * mix(1.0, 3.4, sp) * (1.0 + 0.09 * low);
-  vec3 lo = mix(mix(vec3(0.20, 0.22, 0.36), vec3(1.05, 0.50, 0.17), k), vec3(1.35, 0.80, 0.34), w * 0.8 * exp(-low * 0.5));
+  vec3 lo = mix(mix(vec3(0.20, 0.22, 0.36), vec3(1.05, 0.50, 0.17), k), vec3(1.20, 0.66, 0.25), w * 0.6 * exp(-low * 0.5));
   vec3 mid = mix(vec3(0.13, 0.17, 0.34), vec3(0.62, 0.30, 0.30), k);
   float noon = smoothstep(3.0, 16.0, el) * sp; // с орбиты под высоким солнцем воздух у края голубой, а не рыжий
   lo = mix(lo, vec3(0.62, 0.66, 0.74), noon * 0.75);
@@ -106,6 +106,13 @@ vec3 todSoft(vec3 c) { return mix(c, 1.0 - exp(-c * 1.25), smoothstep(0.35, 1.1,
 // Теплое сияние вокруг солнца
 vec3 todGlow(float deg, float el) {
   return vec3(1.0, 0.60, 0.28) * (0.70 * exp(-deg / 1.1) + 0.32 * exp(-deg / 5.0) + 0.13 * exp(-deg / 16.0)) * smoothstep(-5.0, 0.5, el);
+}
+// То же сияние для неба: a — доля. Оно замещает синеву, а не складывается с ней, иначе вокруг солнца розовое кольцо
+vec4 todAura(float deg, float el) {
+  float a = 0.62 * exp(-deg / 1.6) + 0.42 * exp(-deg / 5.5) + 0.20 * exp(-deg / 15.0);
+  a = (1.0 - exp(-a * 1.25)) * smoothstep(-5.0, 0.5, el);
+  vec3 c = mix(vec3(1.0, 0.50, 0.20), vec3(1.0, 0.72, 0.36), smoothstep(0.12, 0.45, a));
+  return vec4(mix(c, vec3(1.0, 0.88, 0.62), smoothstep(0.45, 0.78, a)), a);
 }
 // Свет на белом дыме или облаке: n — нормаль, ray — от камеры до точки, km — высота точки.
 // Наверху солнце видно дольше: внизу уже темно, а след на большой высоте ещё горит
@@ -130,7 +137,7 @@ uniform vec4 uTodFire[4];
 float nlHash(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
 float todLocal(vec3 p) { return todDeg(dot(normalize(vec3(p.x, ${R_UNITS.toFixed(2)}, p.z)), uTodSun)); }
 vec3 todLand(vec3 c, vec3 p, vec3 ray, float el) {
-  float a = 0.5 + 0.5 * dot(ray.xz, uHazeSunDir.xz) / max(length(ray.xz) * length(uHazeSunDir.xz), 1e-5);
+  float a = 0.5 + 0.5 * dot(ray.xz, uHazeSunDir.xz) / max(length(ray) * length(uHazeSunDir.xz), 1e-5); // прямо под камерой сторон света нет: оттенок там средний, иначе под ней ехало бы пятно
   vec3 g = pow(max(c, 0.0), vec3(1.35));
   float t = clamp(1.0 + min(el, 0.0) / 14.0, 0.0, 1.0);
   g = mix(vec3(dot(g, vec3(0.30, 0.59, 0.11))), g, mix(0.38, 0.82, t)); // при луне глаз почти не различает цвета

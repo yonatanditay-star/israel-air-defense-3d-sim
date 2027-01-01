@@ -2109,7 +2109,8 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
           uSunDirection: HAZE_UNIFORMS.uSunView,
           uGroundSun: HAZE_UNIFORMS.uHazeSunDir,
           uCamAltKm: HAZE_UNIFORMS.uHazeCamAltKm,
-          uInCloud: HAZE_UNIFORMS.uHazeInCloud
+          uInCloud: HAZE_UNIFORMS.uHazeInCloud,
+          uOpen: window.DayTime.UNIFORMS.uTodPath
         },
         vertexShader: `
           uniform vec3 uSunDirection;
@@ -2125,7 +2126,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
         fragmentShader: `
           precision highp float;
           uniform vec3 uSunDirection, uGroundSun;
-          uniform float uCamAltKm, uInCloud;
+          uniform float uCamAltKm, uInCloud, uOpen;
           varying vec3 vRd;
           varying vec2 vQ;
           ${HAZE_COLOR_GLSL}
@@ -2146,22 +2147,27 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
             q.y /= 1.0 - press * (q.y < 0.0 ? 1.15 : 0.85);
             float disc = 1.0 - smoothstep(${glslNum(c.discDeg)} * 0.8, ${glslNum(c.discDeg)} * 1.25, a < 3.0 ? length(q) : a);
             // В космосе солнце слепит: яркое сияние и мягкие лучи; у края Земли воздух их гасит
+            // На закате камеру слепит с любой высоты: ниже сияние мягче и без лучей
             vec3 flare = vec3(0.0);
-            if (space > 0.0) {
+            float glare = mix(space, mix(0.62, 1.0, space), todK(uGroundSun));
+            if (glare > 0.0) {
               float ph = atan(vQ.y, vQ.x), r = max(a - 0.45, 0.0);
               // лучи размыты, разной длины и стоят неровно: правильная звезда выглядела бы нарисованной
               float w1 = ph + 0.22 * sin(ph + 0.8) + 0.10 * sin(ph * 2.0 + 2.1), w2 = ph + 0.30 * sin(ph + 3.9);
               float len = 1.0 + 0.30 * sin(ph + 2.2) + 0.22 * sin(ph * 2.0 + 0.6);
               float star = pow(0.5 + 0.5 * cos(w1 * 6.0 + 0.6), 5.0) * exp(-r / (2.1 * len)) + 0.40 * pow(0.5 + 0.5 * cos(w2 * 9.0 + 1.1), 4.0) * exp(-r / (1.3 * len));
-              float g = 1.90 * exp(-r / 0.70) + 0.75 * exp(-r / 2.1) + 0.270 * exp(-r / 5.5) + 0.085 * exp(-r / 13.0) + 0.120 * star * len * smoothstep(0.0, 1.3, r); // засветка камеры: край диска в ней тонет
+              float g = 1.90 * exp(-r / 0.70) + 0.75 * exp(-r / 2.1) + 0.270 * exp(-r / 5.5) + 0.085 * exp(-r / 13.0) + 0.120 * space * star * len * smoothstep(0.0, 1.3, r); // засветка камеры: край диска в ней тонет
               g = 1.0 - exp(-g * 1.1); // сияние у диска не ярче самого диска
               g += (fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) - 0.5) * 0.008 * smoothstep(0.0, 0.02, g); // без колец на тёмном небе
-              flare = mix(mix(sunTint(hSun), vec3(1.0, 0.86, 0.66), 0.35), vec3(1.0, 0.97, 0.90), g * g) * g * space * smoothstep(-0.6, 0.3, hSun) * mix(0.72, 1.0, smoothstep(0.0, 2.5, hSun)) * (1.0 - smoothstep(24.0, 33.0, a)) * (1.0 - uInCloud);
+              flare = mix(mix(mix(sunTint(hSun), vec3(1.0, 0.86, 0.66), 0.35), vec3(1.0, 0.66, 0.36), (1.0 - space) * 0.85), vec3(1.0, 0.97, 0.90), g * g) * g * glare * smoothstep(-0.6, 0.3, hSun) * mix(0.72, 1.0, smoothstep(0.0, 2.5, hSun)) * (1.0 - smoothstep(24.0, 33.0, a)) * (1.0 - uInCloud);
             }
             #ifdef SPILL // засветка ложится и на край Земли под солнцем: она рождается в объективе, а не в небе
               float over = 1.0 - smoothstep(-0.004, 0.006, rd.y + hazeHorizon(uCamAltKm));
-              if (flare.r * over < 0.004) discard;
-              gl_FragColor = vec4(flare * flare * vec3(0.62, 0.50, 0.36) * over, 0.0);
+              vec4 wash = todAura(a, hSun) * todK(uGroundSun); // сияние неба не обрывается на линии горизонта, а тает под ней
+              wash.a *= (1.0 - space) * exp(-max(-degrees(rd.y + hazeHorizon(uCamAltKm)), 0.0) / 2.2) * (1.0 - uInCloud) * smoothstep(0.3, 3.0, uCamAltKm);
+              vec3 add = (flare * flare * vec3(0.62, 0.50, 0.36) + wash.rgb * wash.a * vec3(0.30, 0.42, 0.34)) * over * mix(uOpen, 1.0, space);
+              if (add.r < 0.003) discard;
+              gl_FragColor = vec4(add, 0.0);
               return;
             #endif
             // В воздухе ореол широкий и мягкий, в космосе почти только сам диск
@@ -2174,8 +2180,9 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
             float k = clamp(disc + halo * 1.15, 0.0, 1.0) * vis;
             float tk = todK(uGroundSun);
             if (tk > 0.0) { // низкое солнце: рыжий диск и широкое тёплое сияние, в космосе диск снова белый
-              vec3 glow = todGlow(a, todDeg(uSunDirection.y + hazeHorizon(uCamAltKm))) * (1.0 - space * 0.72) * (1.0 - smoothstep(24.0, 33.0, a)) * (1.0 - uInCloud) * smoothstep(-0.004, 0.006, horizon);
-              vec4 low = vec4(glow * (1.0 - disc * vis) + mix(vec3(1.0, 0.95, 0.74), mix(sunTint(degrees(horizon)), vec3(1.0, 0.96, 0.86), 0.75 * smoothstep(-0.2, 0.9, hSun)), space) * disc * vis, disc * vis); // камера выбеливает диск, рыжий он только у самой кромки
+              vec4 aura = todAura(a, todDeg(uSunDirection.y + hazeHorizon(uCamAltKm)));
+              aura.a *= (1.0 - space * 0.72) * (1.0 - smoothstep(24.0, 33.0, a)) * (1.0 - uInCloud) * smoothstep(-0.004, 0.006, horizon);
+              vec4 low = vec4(aura.rgb * aura.a * (1.0 - disc * vis) + mix(vec3(1.0, 0.97, 0.84), mix(sunTint(degrees(horizon)), vec3(1.0, 0.96, 0.86), 0.75 * smoothstep(-0.2, 0.9, hSun)), space) * disc * vis, disc * vis + aura.a * (1.0 - disc * vis)); // камера выбеливает диск, рыжий он только у самой кромки
               vec4 noon = vec4(min(mix(vec3(1.0, 0.92, 0.74), vec3(1.0, 0.985, 0.93), clamp(disc + halo, 0.0, 1.0)), 1.0) * k, k);
               gl_FragColor = mix(noon, low, tk);
               gl_FragColor.rgb += flare * smoothstep(-0.004, 0.006, horizon) * (1.0 - gl_FragColor.rgb); // ярче белого не бывает: диск переходит в сияние без ободка и без желтизны
@@ -2201,7 +2208,8 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       spillMat.defines = { SPILL: 1 };
       const spill = new THREE.Mesh(sun.geometry, spillMat);
       spill.frustumCulled = false;
-      spill.renderOrder = 15.6; // после карты, облаков и вуали горизонта
+      spill.renderOrder = 13.97; // порядок по высоте камеры выбирает основной цикл
+      this.sunSpill = spill;
       sun.add(spill);
       this.scene.add(sun);
       this.sunMesh = sun;
@@ -20238,6 +20246,8 @@ const flash0 = this.particles.length;
 
       // Высота камеры над уровнем моря для дымки (км)
       HAZE_UNIFORMS.uHazeCamAltKm.value = Math.max(0, this.camera.position.y) * 4.0;
+      // среди облаков сияние под горизонтом лежит за ними, выше слоя облаков — поверх вуали горизонта
+      if (this.sunSpill) this.sunSpill.renderOrder = HAZE_UNIFORMS.uHazeCamAltKm.value > 12 ? 15.6 : 13.97;
       HAZE_UNIFORMS.uHazeCamPos.value.copy(this.camera.position);
       HAZE_UNIFORMS.uHazeAgl.value = Math.max(0, this.camera.position.y - (this.showTerrain3D ? this.getTerrainY(this.camera.position.x, this.camera.position.z) : 0));
       HAZE_UNIFORMS.uSeaTime.value = (performance.now() / 1000) % 1000;

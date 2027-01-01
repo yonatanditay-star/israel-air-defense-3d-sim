@@ -54,6 +54,7 @@
     uTodCity: { value: 0 },                        // насколько ярок город под камерой, 0..1
     uTodDip: { value: 0 },                         // насколько ниже из-за высоты камеры лежит край Земли, градусы
     uSunView: { value: new THREE.Vector3(0, 1, 0) }, // где солнце видно с высоты камеры; uHazeSunDir — то же солнце для земли под ней
+    uZoneDim: { value: 0 },                        // насколько приглушены зоны обороны: 0 днём, 1 ночью
     uNlOn: { value: 0 },
     uNlNear: { value: 0 },                         // радиус отдельных фонарей вокруг камеры: внутри него россыпь из шейдера гаснет
     uTodPath: { value: 1 },                        // дорожка солнца на воде: 0, если солнце над водой закрыто горами
@@ -131,10 +132,10 @@ float todLocal(vec3 p) { return todDeg(dot(normalize(vec3(p.x, ${R_UNITS.toFixed
 vec3 todLand(vec3 c, vec3 p, vec3 ray, float el) {
   float a = 0.5 + 0.5 * dot(ray.xz, uHazeSunDir.xz) / max(length(ray.xz) * length(uHazeSunDir.xz), 1e-5);
   vec3 g = pow(max(c, 0.0), vec3(1.35));
-  g = mix(vec3(dot(g, vec3(0.30, 0.59, 0.11))), g, 0.82);
   float t = clamp(1.0 + min(el, 0.0) / 14.0, 0.0, 1.0);
+  g = mix(vec3(dot(g, vec3(0.30, 0.59, 0.11))), g, mix(0.38, 0.82, t)); // при луне глаз почти не различает цвета
   vec3 lit = mix(vec3(0.30, 0.36, 0.62), vec3(0.95, 0.62, 0.46), a * a) * mix(0.62, 1.15, smoothstep(0.0, 9.0, el)) * t * t;
-  vec3 moon = vec3(0.125, 0.155, 0.240) * (0.55 + 0.9 * max(uTodMoon.y, 0.0));
+  vec3 moon = vec3(0.205, 0.240, 0.330) * (0.55 + 0.9 * max(uTodMoon.y, 0.0));
   return mix(c, g * (lit + moon), 1.0 - smoothstep(3.0, 17.0, el));
 }
 float nlAt(vec2 p, float blur) {
@@ -214,7 +215,7 @@ float todWaves(vec2 p) {
 vec3 todSea(vec3 c, vec3 ray, vec3 v, vec3 n, float fr, float a0, float calm, vec2 sp) {
   float el = todLocal(vHazeWorld), t = clamp(1.0 + min(el, 0.0) / 14.0, 0.0, 1.0);
   vec3 r = reflect(-v, n);
-  vec3 sea = c * (vec3(0.16, 0.20, 0.32) * t * t + vec3(0.040, 0.054, 0.085)) + todSky(r, max(r.y, 0.0), uHazeSunDir, 0.0) * (0.10 + 0.72 * fr);
+  vec3 sea = c * (vec3(0.16, 0.20, 0.32) * t * t + vec3(0.085, 0.115, 0.175)) + todSky(r, max(r.y, 0.0), uHazeSunDir, 0.0) * (0.10 + 0.72 * fr) + vec3(0.018, 0.030, 0.056) * (1.0 - t); // ночью вода отражает и небо над головой
   // Волны: чем дальше, тем ровнее (мип-уровни шума сами сходятся к среднему)
   float wv = todWaves(sp);
   wv /= 1.0 + 0.10 * length(ray); // с высоты рябь сливается, иначе виден повтор рисунка
@@ -297,7 +298,7 @@ vec3 todSea(vec3 c, vec3 ray, vec3 v, vec3 n, float fr, float a0, float calm, ve
       this.e = engine;
       this.size = 1;
       this.radius = engine.touchUi ? 4 : 7;
-      this.perCell = engine.touchUi ? 34 : 105; // огней на самый яркий квадрат 500 × 500 м
+      this.perCell = engine.touchUi ? 60 : 105; // огней на самый яркий квадрат 500 × 500 м
       this.cells = new Map();
       this.u = { uPx: { value: 1 }, uGain: { value: 0 }, uR: { value: this.radius } };
       this.group = new THREE.Group();
@@ -577,6 +578,7 @@ vec3 todSea(vec3 c, vec3 ray, vec3 v, vec3 n, float fr, float a0, float calm, ve
         U.uSunView.value.copy(sun);
         U.uTodDip.value = 0;
       }
+      U.uZoneDim.value = on ? Math.min(1, Math.max(0, (4 - Math.asin(sun.y) / RAD) / 10)) : 0;
       this._fires(on, sun, cam);
       this.dome.visible = on && this.e.showAtmosphere;
       this.streets.update(on && U.uNlOn.value > 0, cam);

@@ -3887,6 +3887,17 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
         }
       }
 
+      // Ночью зоны тусклее, а вдали почти гаснут: иначе они сливаются в цветную полосу и забивают огни городов
+      const nightDim = (mat, far) => {
+        mat.onBeforeCompile = (sh) => {
+          sh.uniforms.uZoneDim = window.DayTime.UNIFORMS.uZoneDim;
+          sh.fragmentShader = sh.fragmentShader
+            .replace('#include <common>', '#include <common>\nuniform float uZoneDim;')
+            .replace('#include <color_fragment>', `#include <color_fragment>\n  diffuseColor.a *= mix(1.0, mix(0.42, ${far}, smoothstep(2.0, 18.0, 1.0 / gl_FragCoord.w)), uZoneDim);`);
+        };
+        mat.customProgramCacheKey = () => 'zone' + far;
+        return mat;
+      };
       for (const preset of Object.keys(buckets)) {
         const bk = buckets[preset];
         const hex = DEFENSE_ZONE_COLORS[preset] || 0x38bdf8;
@@ -3905,7 +3916,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
         }
         const fillGeo = new THREE.BufferGeometry();
         fillGeo.setAttribute('position', new THREE.BufferAttribute(fp, 3));
-        const fillMesh = new THREE.Mesh(fillGeo, new THREE.MeshBasicMaterial({
+        const fillMesh = new THREE.Mesh(fillGeo, nightDim(new THREE.MeshBasicMaterial({
           color: hex,
           transparent: true,
           opacity: 0.16,
@@ -3915,7 +3926,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
           polygonOffsetFactor: -2 - (3 - prio),
           polygonOffsetUnits: -2 - (3 - prio),
           side: THREE.DoubleSide
-        }));
+        }), '0.35'));
         fillMesh.renderOrder = 12;
         fillMesh.frustumCulled = false;
         fillMesh.userData.zonePreset = preset;
@@ -3933,13 +3944,13 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
         }
         const lineGeo = new THREE.BufferGeometry();
         lineGeo.setAttribute('position', new THREE.BufferAttribute(lp, 3));
-        const outline = new THREE.LineSegments(lineGeo, new THREE.LineBasicMaterial({
+        const outline = new THREE.LineSegments(lineGeo, nightDim(new THREE.LineBasicMaterial({
           color: hex,
           transparent: true,
           opacity: 0.8,
           depthTest: true,
           depthWrite: false
-        }));
+        }), '0.10'));
         outline.renderOrder = 13;
         outline.frustumCulled = false;
         outline.userData.zonePreset = preset;

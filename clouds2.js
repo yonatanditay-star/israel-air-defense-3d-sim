@@ -326,7 +326,7 @@
             if (n > 0.0) n *= smoothstep(mix(-0.035, -0.10, tiny), mix(0.025, 0.0, tiny), s) / (1.0 + 9.0 * n); // оторванные клочья над куполом не висят
             else n /= 1.0 - 4.5 * n; // глубокая складка не отрезает макушку от облака
             float core = smoothstep(0.02, 0.12, cell.r - 0.35 - dry) * (1.0 - smoothstep(0.35, 0.70, q.y / max(cell.g, 0.05))); // толща облака: складки не пробивают её насквозь
-            if (n < 0.0) n *= 1.0 - 0.8 * core;
+            if (n < 0.0) n *= 1.0 - 0.93 * core;
             n *= 1.0 - 0.35 * hem() * (1.0 - tiny);
             s += n - 0.02 * old;
             // мелкие клубы читаем только у самой поверхности: дальше они ничего не решают
@@ -343,7 +343,7 @@
               }
             }
             else if (fine > 0.0) s += 0.034 + 0.03 * tiny; // насколько мелкие клубы могли бы выдвинуться: шаг не перескочит край
-            if (m < 0.0) m *= 1.0 - 0.8 * core;
+            if (m < 0.0) m *= 1.0 - 0.93 * core;
             m *= 1.0 - 0.6 * hem(); // тонкая кромка тает дымкой, а не рассыпается крошкой
             return min(s + m * min(1.0, amp * 4.0) * (1.0 + 1.2 * old), flatBase);
           }
@@ -370,10 +370,11 @@
           void main() {
             vec3 rd = normalize(vRd);
             vec3 ro = cameraPosition;
-            // высота вдоль луча над круглой Землёй: alt(t) ≈ A t² + B t + alt0
+            // высота вдоль луча над круглой Землёй: alt(t) ≈ A t² + B t + alt0. Изгиб отсчитывается от камеры: карта плоская,
+            // и при счёте от Тель-Авива слой над Эйлатом и дальше уходил бы под землю
             float A = max(dot(rd.xz, rd.xz) / (2.0 * R), 1e-10);
-            float B = rd.y + dot(ro.xz, rd.xz) / R;
-            float alt0 = ro.y + dot(ro.xz, ro.xz) / (2.0 * R);
+            float B = rd.y;
+            float alt0 = ro.y;
             vec2 rb = roots(A, B, alt0 - BASE), rt = roots(A, B, alt0 - TOP);
             float ground = firstAhead(roots(A, B, alt0));
             float t0, t1;
@@ -397,7 +398,7 @@
               float cEl = todDeg(sun.y) + 1.6, tw = clamp(1.0 + min(cEl, 0.0) / 14.0, 0.0, 1.0); // с высоты облаков солнце видно чуть дольше
               tw *= tw;
               vec3 low = mix(vec3(2.6, 0.98, 0.42), vec3(2.3, 1.55, 1.00), smoothstep(1.0, 12.0, cEl)) * smoothstep(-1.5, 2.4, cEl);
-              sunCol = mix(sunCol, low + vec3(0.042, 0.054, 0.082) * night, tk);
+              sunCol = mix(sunCol, low + vec3(0.066, 0.080, 0.112) * night, tk);
               skyCol = mix(skyCol, mix(vec3(0.0034, 0.0050, 0.0098), vec3(0.070, 0.088, 0.175), tw), tk);
               gndCol = mix(gndCol, mix(vec3(0.0012, 0.0016, 0.0026), vec3(0.090, 0.062, 0.088), tw), tk);
             }
@@ -453,6 +454,7 @@
               hits++;
               float ao = mix(mix(0.44, 1.10, smoothstep(0.48, 0.90, cr)) * mix(0.50, 1.10, smoothstep(0.46, 0.88, vl)), 0.84, max(smoothstep(0.03, 0.16, px0) * 0.8, 0.7 - 0.7 * thin));
               ao *= sqrt(max(ao, 0.0));
+              ao = mix(ao, 0.80, 0.55 * night); // ночью мелкие ямки между клубами смотрелись бы чёрными дырками
               float inner = exp(-ds * 9.0);
               vec3 c = sunCol * lit * mix(0.42, 1.08, ao) + skyCol * mix(0.30, 1.0, hgt) * mix(0.45, 1.0, inner) * ao;
               vec3 up = gndCol;
@@ -478,6 +480,10 @@
             vec3 col = pow(1.0 - exp(-sum / alpha * 0.42), vec3(0.4545));
             vec3 hard = pow(col, vec3(1.75)) * 1.32 + vec3(0.055, 0.065, 0.085); // тени голубовато-серые, верх белый
             col = mix(mix(hard, pow(col, vec3(1.22)) * 1.10, tk), col, night);
+            if (night > 0.0) {
+              vec3 deep = pow(col, vec3(1.75)) * 3.5;
+              col = mix(col, mix(vec3(dot(deep, vec3(0.25, 0.60, 0.15))) * vec3(0.95, 1.0, 1.12), deep, 0.45), night);
+            } // под луной макушки светлые, складки тёмные
             col -= 0.55 * max(col - 0.90, 0.0); // плёночное сжатие яркости
             alpha = min(alpha / 0.965, 1.0);
             float haze = smoothstep(4.0, fade1 * 0.75, tc) * (1.0 - 0.45 * smoothstep(8.0, 40.0, ro.y)); // сверху воздуха на пути мало

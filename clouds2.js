@@ -125,13 +125,15 @@
         uint hash(uint x) { x ^= x >> 16; x *= 0x7feb352dU; x ^= x >> 15; x *= 0x846ca68bU; x ^= x >> 16; return x; }
         uint seed;
         float rnd() { seed = hash(seed + 0x9e3779b9U); return float(seed >> 8) / 16777216.0; }
-        void setSeed(ivec2 c, ivec2 n, int k) { c = ((c % n) + n) % n; seed = hash(uint(c.x) + hash(uint(c.y) + hash(uint(k)))); }
-        float latt(vec2 x, ivec2 n, int k) { // повторяющийся плавный шум, n ячеек на карту
-          x *= vec2(n) / L;
+        void setId(int id, int k) { seed = hash(uint(id) + hash(uint(k) * 7919U)); }
+        // Сетка ячеек повёрнута на целочисленный вектор ab: карта остаётся повторяющейся, а ряды не идут вдоль осей
+        int wrapId(ivec2 c, ivec2 ab) { int N = ab.x * ab.x + ab.y * ab.y, v = (ab.y * c.x + ab.x * c.y) % N; return v < 0 ? v + N : v; }
+        vec2 toCell(vec2 x, vec2 ab) { return vec2(ab.x * x.x + ab.y * x.y, ab.x * x.y - ab.y * x.x) / L; }
+        float corner(ivec2 i, ivec2 ab, int k) { setId(wrapId(i, ab), k); return rnd(); }
+        float latt(vec2 x, ivec2 ab, int k) { // повторяющийся плавный шум
+          x = toCell(x, vec2(ab));
           ivec2 i = ivec2(floor(x)); vec2 f = fract(x); f = f * f * (3.0 - 2.0 * f);
-          setSeed(i, n, k); float a = rnd(); setSeed(i + ivec2(1, 0), n, k); float b = rnd();
-          setSeed(i + ivec2(0, 1), n, k); float c = rnd(); setSeed(i + ivec2(1, 1), n, k); float d = rnd();
-          return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+          return mix(mix(corner(i, ab, k), corner(i + ivec2(1, 0), ab, k), f.x), mix(corner(i + ivec2(0, 1), ab, k), corner(i + ivec2(1, 1), ab, k), f.x), f.y);
         }
         float F = -0.35, H = 0.25, E = -0.65, Age = 0.5;
         vec3 ring = vec3(0.0); // с каких сторон стоят купола: xy — сумма направлений, z — сколько их
@@ -145,21 +147,27 @@
           F = mix(F, f, m) + k * m * (1.0 - m) * 0.5;
           H = mix(H, h, m); Age = mix(Age, age, m);
         }
-        // n — ячеек на карту, cnt — куполов в облаке, size — размер, tall — высота
-        void layer(int n, int near, int k, int cnt, float size, float tall, float prob) {
-          float cs = L / float(n);
-          ivec2 c0 = ivec2(floor(vXz / cs));
-          for (int j = -near; j <= near; j++) for (int i = -near; i <= near; i++) {
+        // Где облакам быть: скопления и просветы разного размера, от сотен до десятка километров
+        float crowd(vec2 o) {
+          o += 9.0 * (vec2(latt(o, ivec2(5, 2), 80), latt(o, ivec2(4, 3), 81)) - 0.5); // границы скоплений извилисты
+          float a = latt(o, ivec2(3, 2), 90), b = latt(o, ivec2(6, 5), 91), c = latt(o, ivec2(9, 14), 92), d = latt(o, ivec2(31, 18), 93);
+          return 0.5 + 1.25 * (0.32 * a + 0.30 * b + 0.22 * c + 0.16 * d - 0.5);
+        }
+        // ab — сетка поиска (ab.x² + ab.y² ячеек на карту), cnt — куполов в облаке, size — размер, tall — высота, many — облаков на ячейку
+        void layer(ivec2 ab, int near, int k, int cnt, float size, float tall, float many) {
+          vec2 fab = vec2(ab);
+          float N = dot(fab, fab);
+          ivec2 c0 = ivec2(floor(toCell(vXz, fab)));
+          for (int j = -near; j <= near; j++) for (int i = -near; i <= near; i++) for (int t = 0; t < 4; t++) {
+            // в ячейке от нуля до четырёх облаков в случайных местах: где-то они сбиваются в кучу, где-то пусто
             ivec2 c = c0 + ivec2(i, j);
-            setSeed(c, ivec2(n), k);
-            vec2 o = (vec2(c) + vec2(rnd(), rnd())) * cs;
-            // скопления и просветы в сотни километров, внутри них гряды вдоль ветра
-            float field = 0.55 * latt(o, ivec2(3, 4), 90) + 0.45 * latt(o + 7.0, ivec2(8, 7), 91);
-            float rows = latt(o + vec2(o.y * 0.0, sin(o.x * 6.28318 * 3.0 / L) * 1.5), ivec2(7, 26), 92);
-            float meso = field * 0.70 + rows * 0.30;
-            setSeed(c, ivec2(n), k + 50);
-            float chance = rnd();
-            float want = prob * smoothstep(0.43, 0.62, meso + (uCover - 0.8) * (uCover < 0.8 ? 0.33 : 1.5));
+            int id = wrapId(c, ab);
+            setId(id, k + t);
+            float chance = rnd() * 4.0 / many;
+            if (chance > 1.0) continue;
+            vec2 g = vec2(c) + vec2(rnd(), rnd());
+            vec2 o = vec2(fab.x * g.x - fab.y * g.y, fab.y * g.x + fab.x * g.y) * L / N;
+            float want = smoothstep(0.40, 0.66, crowd(o) + (uCover - 0.8) * (uCover < 0.8 ? 0.33 : 1.5));
             if (chance > want) continue;
             float big = rnd();
             float s = size * mix(0.32, 1.45, big * big) * mix(0.70, 1.15, smoothstep(0.0, 0.5, want - chance)) * (1.0 + 2.4 * max(uCover - 0.8, 0.0)); // почти сплошная облачность — облака шире и смыкаются
@@ -167,7 +175,7 @@
             float ht = tall * mix(0.35, 1.0, rnd() * rnd()) * s / size;
             float ang = rnd() * 3.14159, el = mix(0.45, 1.0, rnd());
             vec2 ax = vec2(cos(ang), sin(ang));
-            vec2 d0 = vXz - o;
+            vec2 d0 = vXz - o; // o уже возле точки: ячейки не заворачиваются
             if (dot(d0, d0) > 4.0 * s * s + 1.0) { E = max(E, 1.45 * s - length(d0)); continue; }
             for (int b = 0; b < cnt; b++) {
               float a = rnd() * 6.28318, rr = sqrt(float(b) / float(cnt)) * mix(0.75, 1.1, rnd());
@@ -180,9 +188,9 @@
           }
         }
         void main() {
-          layer(36, 1, 1, 20, 1.05, 0.74, 1.0);
-          layer(80, 2, 2, 10, 0.42, 0.38, 1.0);
-          layer(170, 2, 3, 5, 0.17, 0.14, 0.95);
+          layer(ivec2(33, 14), 1, 10, 20, 1.05, 0.74, 1.5);
+          layer(ivec2(54, 59), 2, 20, 10, 0.42, 0.38, 1.6);
+          layer(ivec2(155, 71), 2, 30, 5, 0.17, 0.14, 1.6);
           // просвет, со всех сторон окружённый куполами, затянут: сквозных дыр посреди облака нет
           float shut = smoothstep(1.5, 2.3, ring.z) * (1.0 - smoothstep(0.35, 0.65, length(ring.xy) / max(ring.z, 1e-3)));
           F = mix(F, max(F, 0.07), shut);
@@ -297,6 +305,7 @@
             float h = max(cell.g, 0.04), v = q.y - 0.16 * h; // бока чуть шире основания
             return cell.r - 0.35 - dry - 0.016 * (1.0 - smoothstep(0.05, 0.10, cell.g)) - (v < h ? v * v / (2.0 * h) : v - 0.5 * h);
           }
+          float hem() { return 1.0 - smoothstep(0.01, 0.11, cell.r - 0.35 - dry); } // 1 у тонкой кромки облака
           float valley; // то же для крупных куполов
           float crease; // 0 в складке между клубами, 1 на макушке клуба
           // Настоящая поверхность: до девяти размеров клубов на грубой форме. px — размер точки экрана в мире
@@ -317,6 +326,7 @@
             else n /= 1.0 - 4.5 * n; // глубокая складка не отрезает макушку от облака
             float core = smoothstep(0.02, 0.12, cell.r - 0.35 - dry) * (1.0 - smoothstep(0.35, 0.70, q.y / max(cell.g, 0.05))); // толща облака: складки не пробивают её насквозь
             if (n < 0.0) n *= 1.0 - 0.8 * core;
+            n *= 1.0 - 0.35 * hem() * (1.0 - tiny);
             s += n - 0.02 * old;
             // мелкие клубы читаем только у самой поверхности: дальше они ничего не решают
             if (fine > 0.0 && min(s, flatBase) > -0.05 - 0.05 * old - 0.05 * tiny) {
@@ -333,10 +343,11 @@
             }
             else if (fine > 0.0) s += 0.034 + 0.03 * tiny; // насколько мелкие клубы могли бы выдвинуться: шаг не перескочит край
             if (m < 0.0) m *= 1.0 - 0.8 * core;
+            m *= 1.0 - 0.6 * hem(); // тонкая кромка тает дымкой, а не рассыпается крошкой
             return min(s + m * min(1.0, amp * 4.0) * (1.0 + 1.2 * old), flatBase);
           }
           // Толщина края: макушки резкие, низ и старые облака размытые
-          float soft(float y) { return min(mix(0.42, 0.16, smoothstep(0.08, 0.28, cell.g)) * cell.g, mix(0.017, 0.0058, smoothstep(0.0, 0.14, y)) * mix(0.8, 2.0, cell.a * cell.a * cell.a)); }
+          float soft(float y) { return min(mix(0.42, 0.16, smoothstep(0.08, 0.28, cell.g)) * cell.g, mix(0.017, 0.0058, smoothstep(0.0, 0.14, y)) * mix(0.8, 2.0, cell.a * cell.a * cell.a) * (1.0 + 2.2 * hem())); }
 
           // Корни A t² + B t + C = 0 без потери точности; (1e9, 1e9), если луч до высоты не доходит
           vec2 roots(float A, float B, float C) {

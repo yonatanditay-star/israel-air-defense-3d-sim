@@ -18013,7 +18013,7 @@ const flash0 = this.particles.length;
       return a;
     }
 
-    // Настоящий «Тамир»: коротко по пусковой, доворот дугой малого радиуса и почти прямая к точке встречи.
+    // Настоящий «Тамир»: коротко по пусковой, крутой плавный доворот и почти прямой путь к точке встречи.
     // Чем дальше цель в стороне от пусковой, тем круче крюк. Только рисунок пути: время и точка встречи те же
     _buildTamirTurn(a) {
       const C = TAMIR_ARC_CONFIG, K = window.KM_TO_UNITS, p = a.p0, n = a.n0, E = a.end;
@@ -18028,33 +18028,42 @@ const flash0 = this.particles.length;
       const ey = m.length();
       if (ey < 1e-6) return false;
       m.divideScalar(ey);
-      let R = Math.min(C.turnKm * K * (0.85 + 0.45 * r2), 0.22 * dist);
-      let D = Math.hypot(ex, R - ey);
-      if (D <= R * 1.02) { R *= 0.4; D = Math.hypot(ex, R - ey); }
-      if (D <= R * 1.02) return false;
-      let th = Math.asin(R / D) - Math.atan2(R - ey, ex);
-      if (th < 0) th += 2 * Math.PI;
-      if (th > 2.9) return false; // цель почти за пусковой: крюк вышел бы петлёй
-      const pt = (q, out) => out.copy(A).addScaledVector(n, R * Math.sin(q)).addScaledVector(m, R * (1 - Math.cos(q)));
-      const T = pt(th, new THREE.Vector3());
-      const line = E.clone().sub(T);
-      const L = line.length();
-      const f = line.clone().divideScalar(L || 1);
+      const R = Math.min(C.turnKm * K * (0.85 + 0.45 * r2), 0.22 * dist);
+      // Путь в плоскости «пусковая — цель»: руль отклоняется плавно, круче всего вначале, затем поворот сходит на нет.
+      // Кривизна нигде не скачет, поэтому у следа нет углов и переломов
+      const ds = R / 40, X = [0], Y = [0];
+      let x = 0, y = 0, head = 0, run = 0;
+      for (;;) {
+        const left = Math.hypot(ex - x, ey - y);
+        if (left <= ds) break;
+        let err = Math.atan2(ey - y, ex - x) - head;
+        err = Math.atan2(Math.sin(err), Math.cos(err));
+        const g = Math.min(1, run / (1.2 * R)), ramp = 0.04 + 0.96 * g * g * (3 - 2 * g);
+        head += Math.max(-1, Math.min(1, err / 0.8)) * ramp * (ds / R);
+        x += Math.cos(head) * ds; y += Math.sin(head) * ds; run += ds;
+        X.push(x); Y.push(y);
+        if (run > 2 * dist + 8 * R || Math.abs(head) > 2.9) return false; // цель почти за пусковой: крюк вышел бы петлёй
+      }
+      X.push(ex); Y.push(ey);
+      const S = [0];
+      for (let i = 1; i < X.length; i++) S.push(S[i - 1] + Math.hypot(X[i] - X[i - 1], Y[i] - Y[i - 1]));
+      const L = S[S.length - 1];
+      const f = d.clone().normalize();
       const up = new THREE.Vector3(0, 1, 0).addScaledVector(f, -f.y);
       if (up.lengthSq() < 1e-6) up.set(1, 0, 0);
       up.normalize();
       const side = new THREE.Vector3().crossVectors(f, up);
       const sgn = r1 < 0.5 ? -1 : 1;
       const P = a.pts, v = new THREE.Vector3();
-      for (let i = 0; i <= 128; i++) {
-        if (i <= 64) pt(th * (i / 64), v);
-        else {
-          const q = (i - 64) / 64;
-          const w = Math.max(0, Math.min(1, (q - 0.62) / 0.38)); // поправка перед встречей
-          v.copy(T).addScaledVector(line, q)
-            .addScaledVector(up, C.loft * L * Math.sin(Math.PI * q) ** 2)
-            .addScaledVector(side, sgn * C.fix * L * Math.sin(Math.PI * w) ** 2);
-        }
+      for (let i = 0, k = 1; i <= 128; i++) {
+        const u = (i / 128) ** 1.5, at = u * L; // у старта точки чаще: там разворот
+        while (k < S.length - 1 && S[k] < at) k++;
+        const t = (at - S[k - 1]) / (S[k] - S[k - 1] || 1);
+        const q = Math.max(0, Math.min(1, (u - 0.25) / 0.75));
+        const w = Math.max(0, Math.min(1, (u - 0.62) / 0.38)); // поправка перед встречей
+        v.copy(A).addScaledVector(n, X[k - 1] + (X[k] - X[k - 1]) * t).addScaledVector(m, Y[k - 1] + (Y[k] - Y[k - 1]) * t)
+          .addScaledVector(up, C.loft * L * Math.sin(Math.PI * q) ** 2)
+          .addScaledVector(side, sgn * C.fix * L * Math.sin(Math.PI * w) ** 2);
         const j = i * 3;
         P[j] = v.x; P[j + 1] = v.y; P[j + 2] = v.z;
         a.len[i] = i ? a.len[i - 1] + Math.hypot(P[j] - P[j - 3], P[j + 1] - P[j - 2], P[j + 2] - P[j - 1]) : 0;

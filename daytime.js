@@ -277,12 +277,13 @@ vec3 todSea(vec3 c, vec3 ray, vec3 v, vec3 n, float fr, float a0, float calm, ve
       dark *= mix(1.0, smoothstep(3.0, 20.0, degrees(acos(clamp(dot(rd, uSunView), -1.0, 1.0)))), smoothstep(-0.03, 0.02, uSunView.y + hazeHorizon(uCamAltKm)));
       vec3 c = vec3(0.062, 0.040, 0.026) * uCity * smoothstep(0.0, 0.07, e) * exp(-e * 5.0) * smoothstep(2.0, -10.0, el); // зарево над городом
       vec3 p = rd * 230.0, i = floor(p);
-      float r = h3(i), first = mix(mix(0.984, 0.968, space), 0.992, uCity); // над большим городом видны только яркие
+      // из Израиля из-за городского света видна лишь горстка ярких звёзд, над большим городом ещё меньше; в космосе — вся россыпь
+      float r = h3(i), first = mix(mix(0.9965, 0.9986, uCity), mix(0.968, 0.992, uCity), space);
       if (r > first) {
         vec3 o = vec3(h3(i + 3.0), h3(i + 7.0), h3(i + 11.0)) * 0.6 + 0.2;
         float m = (r - first) / (1.0 - first), tint = h3(i + 19.0);
         vec3 col = tint < 0.2 ? vec3(1.0, 0.82, 0.62) : (tint < 0.7 ? vec3(0.95, 0.96, 1.0) : vec3(0.74, 0.84, 1.0));
-        c += col * smoothstep(max(0.17, uPx * 1.45), 0.02, length(fract(p) - o)) * (0.26 + 1.25 * pow(m, 3.5)) * dark * mix(smoothstep(0.02, 0.35, e), 1.0, space);
+        c += col * smoothstep(max(0.17, uPx * 1.45), 0.02, length(fract(p) - o)) * (0.26 + 1.25 * pow(m, 3.5)) * dark * mix(1.3 * smoothstep(0.06, 0.50, e), 1.0, space); // у горизонта их гасит засветка
       }
       // Луна: первая четверть, освещён бок, обращённый к солнцу
       float md = degrees(acos(clamp(dot(rd, uMoon), -1.0, 1.0)));

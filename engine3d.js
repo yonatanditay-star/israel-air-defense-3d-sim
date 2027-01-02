@@ -16581,8 +16581,10 @@ ${LOG_V}${air}${traj}
       // Реальные физические длины (уменьшаются при отдалении камеры в диапазоне 50–150 км):
       const plasmaLenUnits = (isShahab ? 0.72 : 0.48) * (0.22 + 0.78 * intensity) * distSizeScale;
       const smokeLenUnits = (isShahab ? 1.22 : 0.85) * (0.25 + 0.75 * intensity) * distSizeScale;
-      const dtPlasma = Math.min(maxAvailDt, plasmaLenUnits / dsPerT);
-      const dtSmoke = Math.min(maxAvailDt, smokeLenUnits / dsPerT);
+      // Ночью глаз и камера видят только короткий светящийся след: впятеро короче дневного (по съёмке настоящих перехватов)
+      const nightLen = 1 - 0.8 * (this.dayTime ? this.dayTime.night() : 0);
+      const dtPlasma = Math.min(maxAvailDt, (plasmaLenUnits * nightLen) / dsPerT);
+      const dtSmoke = Math.min(maxAvailDt, (smokeLenUnits * nightLen) / dsPerT);
 
       const camPos = this.camera.position;
       const fwdDir = nextPos.clone().sub(pos);

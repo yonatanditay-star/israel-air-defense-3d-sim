@@ -269,7 +269,7 @@
       const tl = this.tail.material.uniforms;
       // Размеры в метрах и от расстояния не растут. Меньше пикселя линия рвётся, поэтому там она держит ширину, но тускнеет
       const wide = Math.max(2.6 * M, 1.1 * dot);
-      tl.uSize.value.set(420 * heat * M, wide);
+      tl.uSize.value.set(420 * heat * M * (1 - 0.65 * (e.dayTime ? e.dayTime.night() : 0)), wide); // ночью штрих короче
       tl.uLead.value = -L * U;
       tl.uDim.value = Math.sqrt((2.6 * M) / wide) * seen;
       tl.uSkip.value = near;

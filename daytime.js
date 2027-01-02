@@ -63,6 +63,7 @@
     uNlWideR: { value: new THREE.Vector4() },
     uNlLevR: { value: new THREE.Vector4() }
   };
+  window.DAYTIME_UNIFORMS = U; // свет вспышек на земле (sky-flash.js)
 
   // Куда светит луна ночью: в шейдерах дыма и облаков хватает одного направления на всю карту
   const MOON = direction(eveningHour(CFG.nightElDeg), window.MAP_CENTER.lat, window.MAP_CENTER.lon, 90).normalize();

@@ -1,0 +1,160 @@
+// Свет от вспышки перехвата ночью: на доли секунды загорается дымка вокруг взрыва и светлеет земля под ним.
+// Форма пятна, цвет и время сняты с настоящей ночной съёмки: подъём ~0,08 с, спад в e раз за ~0,13 с, рядом со взрывом ярко,
+// в 30° от него свет слабее вчетверо. Сила — по массе взрывчатки, расстоянию и воздуху между камерой и взрывом.
+// Облака рядом со вспышкой освещает clouds2.js. Днём и в роликах Power не работает.
+// Движок не правится: подключается после entry-glow.js
+(function () {
+  'use strict';
+  const Engine = window.DefenseEngine3D;
+  if (!Engine) return;
+
+  const CFG = {
+    amp: 0.80,              // прибавка к небу у самого взрыва: 8 кг тротила в 5 км от камеры
+    maxAmp: 0.50,           // предел для всех вспышек вместе: залп не превращает экран в стробоскоп
+    refKg: 8, refKm: 5, kgPow: 0.25, kmPow: 0.7,
+    riseSec: 0.05, holdSec: 0.08, tauSec: 0.13, endSec: 0.9,
+    coreDeg: 14, widePow: 1.7,
+    bloom: 0.95, bloomDeg: 1.9, // засветка вокруг самой вспышки, как в глазу и объективе
+    closeK: 0.45,           // камера вплотную (кинокадр в замедлении): небо светится слабее, чтобы не закрыть сам взрыв
+    airKm: 7,               // выше воздух редеет, и светиться нечему
+    color: [1.0, 0.45, 0.12],
+    groundKm: 2.4,          // радиус заметного света на земле для той же вспышки 8 кг
+    share: 0.5,             // доля заряда цели, которая сработала
+    chargeKg: { 'iron-dome': 5, 'davids-sling': 15, 'arrow-2': 150 }, // «Праща» бьёт корпусом: взрывчатки нет, света меньше
+    targetKg: { rocket: 6.4, uav: 40, cruise: 300, ghadr: 500, ballistic: 700, other: 0, stage: 0 }
+  };
+  window.SKY_FLASH_CONFIG = CFG;
+  const N = 4;
+  const clamp01 = (x) => Math.max(0, Math.min(1, x));
+
+  class SkyFlash {
+    constructor(e) {
+      this.e = e;
+      this.list = [];
+      const T = THREE, g = new T.BufferGeometry();
+      g.setAttribute('position', new T.Float32BufferAttribute([-1, -1, 0, 3, -1, 0, -1, 3, 0], 3));
+      this.u = {
+        uF: { value: Array.from({ length: N }, () => new T.Vector4()) }, // куда смотреть и сила
+        uCol: { value: new T.Vector3(...CFG.color) }, uMax: { value: CFG.maxAmp }, uDip: { value: 0 }, uBloom: { value: new T.Vector2(CFG.bloom, (CFG.bloomDeg * Math.PI) / 180) },
+        uShape: { value: new T.Vector2((CFG.coreDeg * Math.PI) / 180, CFG.widePow) },
+        uX: { value: new T.Vector3() }, uY: { value: new T.Vector3() }, uZ: { value: new T.Vector3() }
+      };
+      this.mesh = new T.Mesh(g, new T.ShaderMaterial({
+        uniforms: this.u,
+        vertexShader: `uniform vec3 uX, uY, uZ; varying vec3 vR;
+          void main() { vR = uZ + uX * position.x + uY * position.y; gl_Position = vec4(position.xy, 0.0, 1.0); }`,
+        fragmentShader: `uniform vec4 uF[${N}]; uniform vec3 uCol; uniform float uMax; uniform vec2 uShape, uBloom; uniform float uDip; varying vec3 vR;
+          void main() {
+            vec3 r = normalize(vR);
+            float s = 0.0, b = 0.0;
+            for (int i = 0; i < ${N}; i++) {
+              if (uF[i].w <= 0.0) break;
+              float a = 2.0 * asin(clamp(0.5 * distance(r, uF[i].xyz), 0.0, 1.0));
+              s += uF[i].w / (1.0 + pow(a / uShape.x, uShape.y));
+              b += (1.0 - exp(-uF[i].w * 1.6)) / (1.0 + pow(a / uBloom.y, 2.4));
+            }
+            s *= mix(0.85, 1.12, exp(-max(r.y, 0.0) * 4.0)); // у горизонта дымка гуще
+            s *= mix(0.22, 1.0, exp(-max(-(r.y + uDip), 0.0) * 13.0)); // ниже горизонта дымки на пути мало: свет плавно сходит на нет
+            s = uMax * (1.0 - exp(-s / uMax));
+            float n = (fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) - 0.5) / 255.0; // без ступеней
+            gl_FragColor = vec4(max(mix(uCol, vec3(1.0, 0.62, 0.30), smoothstep(0.30, 0.55, s)) * s + vec3(1.0, 0.62, 0.18) * uBloom.x * min(b, 1.0) + n, 0.0), 1.0);
+          }`,
+        transparent: true, depthWrite: false, depthTest: false, blending: T.CustomBlending, blendSrc: T.OneFactor, blendDst: T.OneFactor
+      }));
+      this.mesh.name = 'sky-flash';
+      this.mesh.frustumCulled = false;
+      this.mesh.renderOrder = 15.3; // после карты и облаков: дымка перед ними тоже светится; следы, ракеты и сама вспышка поверх
+      this.mesh.visible = false;
+      e.scene.add(this.mesh);
+      this.night = 0;
+      this.warm = 2; // шейдер собирается заранее, а не в миг первого взрыва
+      const fires = e.dayTime && e.dayTime._fires;
+      if (fires) e.dayTime._fires = (on, ...a) => { fires.call(e.dayTime, on, ...a); if (on) this.ground(); };
+    }
+
+    add(pos, kg) {
+      if (this.list.length > 60) this.list.shift();
+      this.list.push({ pos: pos.clone(), k: Math.pow(Math.max(kg, 0.5) / CFG.refKg, CFG.kgPow), age: 0, fresh: true, v: 0 });
+    }
+
+    step(dt) {
+      if (!(dt > 0)) return;
+      for (let i = this.list.length - 1; i >= 0; i--) {
+        const f = this.list[i];
+        f.age += f.fresh ? Math.min(dt, CFG.riseSec) : dt; // на ускорении первый кадр показывает пик
+        f.fresh = false;
+        if (f.age > CFG.endSec) this.list.splice(i, 1);
+      }
+    }
+
+    light(f) {
+      const t = f.age, r = clamp01(t / CFG.riseSec);
+      return r * r * (3 - 2 * r) * (t < CFG.holdSec ? 1 : Math.exp(-(t - CFG.holdSec) / CFG.tauSec));
+    }
+
+    // Самая яркая вспышка занимает на земле место самого слабого из четырёх огней
+    ground() {
+      const F = window.DAYTIME_UNIFORMS && window.DAYTIME_UNIFORMS.uTodFire.value;
+      if (!F || !this.list.length) return;
+      const K = window.KM_TO_UNITS, c = this.e.camera.position, seen = (x, y, z, R) => R / (Math.hypot(x - c.x, y - c.y, z - c.z) + R);
+      for (const f of this.list) {
+        const R = CFG.groundKm * K * f.k * Math.sqrt(this.light(f)) * this.night;
+        if (R < 0.02 * K) continue;
+        let b = 0;
+        for (let i = 1; i < N; i++) if ((F[i].w > 0 ? seen(F[i].x, F[i].y, F[i].z, F[i].w) : 0) < (F[b].w > 0 ? seen(F[b].x, F[b].y, F[b].z, F[b].w) : 0)) b = i;
+        if (!(F[b].w > 0) || seen(f.pos.x, f.pos.y, f.pos.z, R) > seen(F[b].x, F[b].y, F[b].z, F[b].w)) F[b].set(f.pos.x, f.pos.y, f.pos.z, R);
+      }
+    }
+
+    draw(night) {
+      const c = this.e.camera, K = window.KM_TO_UNITS, F = this.u.uF.value;
+      this.night = night;
+      for (const f of this.list) {
+        const km = Math.max(0.05, c.position.distanceTo(f.pos) / K), low = Math.max(0, Math.min(c.position.y, f.pos.y) / K);
+        f.v = CFG.amp * f.k * Math.pow(CFG.refKm / Math.max(km, 1.5), CFG.kmPow) * Math.exp(-low / CFG.airKm) * this.light(f) * night * (CFG.closeK + (1 - CFG.closeK) * clamp01((km - 0.3) / 1.2));
+      }
+      if (this.list.length > 1) this.list.sort((a, b) => b.v - a.v);
+      let n = 0;
+      for (let i = 0; i < N; i++) {
+        const f = this.list[i];
+        if (!f || !(f.v > 0.003)) break;
+        const x = f.pos.x - c.position.x, y = f.pos.y - c.position.y, z = f.pos.z - c.position.z, l = Math.hypot(x, y, z) || 1;
+        F[n++].set(x / l, y / l, z / l, f.v);
+      }
+      for (let i = n; i < N; i++) F[i].w = 0;
+      this.mesh.visible = n > 0 || this.warm > 0;
+      if (this.warm > 0) this.warm--;
+      if (!n) return;
+      c.updateMatrixWorld();
+      const m = c.matrixWorld.elements, p = c.projectionMatrix.elements;
+      this.u.uX.value.set(m[0], m[1], m[2]).multiplyScalar(1 / p[0]);
+      this.u.uY.value.set(m[4], m[5], m[6]).multiplyScalar(1 / p[5]);
+      this.u.uDip.value = Math.sqrt((2 * Math.max(0, c.position.y / K)) / 6371); // на сколько горизонт ниже с высоты
+      this.u.uZ.value.set(-m[8], -m[9], -m[10]).addScaledVector(this.u.uX.value, p[8]).addScaledVector(this.u.uY.value, p[9]); // на телефоне центр кадра сдвинут
+    }
+  }
+
+  const P = Engine.prototype, of = (e) => e.skyFlash || (e.skyFlash = new SkyFlash(e));
+  const night = (e) => (e.dayTime && e._simFxOn() ? e.dayTime.night() : 0);
+  const spawn = P._spawnAtmoIntercept;
+  P._spawnAtmoIntercept = function (pos, cls, modelType) {
+    spawn.apply(this, arguments);
+    if (night(this) > 0.01) of(this).add(pos, (CFG.chargeKg[cls] || 5) + CFG.share * (CFG.targetKg[modelType === undefined ? 'rocket' : modelType] || 0));
+  };
+  const reset = P._resetAtmoIntercepts;
+  P._resetAtmoIntercepts = function () {
+    reset.apply(this, arguments);
+    if (this.skyFlash) this.skyFlash.list.length = 0;
+  };
+  const step = P._updateAtmoIntercepts;
+  P._updateAtmoIntercepts = function (simDt) {
+    step.apply(this, arguments);
+    if (this.skyFlash) this.skyFlash.step(simDt);
+  };
+  const update = P._update;
+  P._update = function (dt) {
+    if (this.dayTime) of(this);
+    update.call(this, dt);
+    if (this.skyFlash) this.skyFlash.draw(night(this));
+  };
+})();

@@ -1120,6 +1120,7 @@ float hazeAmount(vec3 ray, float groundKm, float dKm) {
       other: { soot: 1, sparks: 0 }
     }
   };
+  window.ATMO_BLAST_CONFIG = ATMOSPHERIC_INTERCEPT_VFX_CONFIG.blast; // sky-flash.js решает, взорвался ли заряд цели
 
   // Замедленные перехваты в самом симуляторе (трейлер и сцены Power это не затрагивает)
   const SIM_SLOWMO_FX_CONFIG = {

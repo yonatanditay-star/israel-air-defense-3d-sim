@@ -17,7 +17,7 @@
 | `power4.js`, `staging3d.js`, `solid-plume.js` | Сцена Power 4, ступени, дымные следы |
 | `warhead-fire.js`, `stage-plasma.js`, `entry-glow.js` | Вход в атмосферу: огонь вблизи и свет издалека ночью |
 | `intercept-debris.js` | Раскалённые и горящие обломки после перехвата ночью |
-| `sky-flash.js` | Свет от вспышки перехвата ночью: дымка в небе и земля |
+| `sky-flash.js` | Вспышка ночью: зарево в дымке и на земле, догорание огня в дыме, взорвался ли заряд цели, белая вспышка «Хец-3» в космосе |
 | `intercept-audio.js`, `plume-audio.js`, `reentry-sound.js` | Звук |
 | `i18n.js` | Перевод RU / EN |
 | `mobile.js`, `mobile.css` | Интерфейс для телефона |

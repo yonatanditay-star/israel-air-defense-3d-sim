@@ -1,6 +1,8 @@
 // Свет от вспышки перехвата ночью: на доли секунды загорается дымка вокруг взрыва и светлеет земля под ним.
 // Форма пятна, цвет и время сняты с настоящей ночной съёмки: подъём ~0,08 с, спад в e раз за ~0,13 с, рядом со взрывом ярко,
 // в 30° от него свет слабее вчетверо. Сила — по массе взрывчатки, расстоянию и воздуху между камерой и взрывом.
+// Огонь внутри клуба остывает не сразу: вспышка сжимается в точку и догорает ещё ~0,5 с, у большого заряда дольше.
+// Удары о землю светят так же. «Хец-3» бьёт в пустоте: короткая белая вспышка без зарева, дымки там нет.
 // Облака рядом со вспышкой освещает clouds2.js. Днём и в роликах Power не работает.
 // Движок не правится: подключается после entry-glow.js
 (function () {
@@ -18,10 +20,15 @@
     coreDeg: 14, widePow: 1.7,
     bloom: 0.95, bloomDeg: 1.9, // засветка вокруг самой вспышки, как в глазу и объективе
     closeK: 0.45,           // камера вплотную (кинокадр в замедлении): небо светится слабее, чтобы не закрыть сам взрыв
+    fireTauSec: 0.20, fireEndSec: 0.8, fireK: 2.6, // догорание огня: спад, полный конец и яркость внутри дыма (для 8 кг)
+    exo: { kb: 1.25, refKm: 30, kmPow: 0.25, tauSec: 0.10, size: 0.42 }, // «Хец-3»: яркость, расстояние для неё, спад, ширина засветки (дальше — мельче)
+    groundSky: 0.6, groundBloom: 0.45,      // удар о землю: засветку частью закрывают земля и пыль
     airKm: 7,               // выше воздух редеет, и светиться нечему
     color: [1.0, 0.45, 0.12],
     groundKm: 2.4,          // радиус заметного света на земле для той же вспышки 8 кг
-    share: 0.5,             // доля заряда цели, которая сработала
+    // Взрывается ли заряд самой цели. Да — большая оранжевая вспышка на полнеба. Нет — только короткий хлопок перехватчика:
+    // осколочная часть светит миллисекунды, неба почти не зажигает. Доля подобрана так, чтобы средний взрыв остался прежним
+    cookOff: 0.5, popSky: 0.22, popGlow: 0.45, popFire: 0.35,
     chargeKg: { 'iron-dome': 5, 'davids-sling': 15, 'arrow-2': 150 }, // «Праща» бьёт корпусом: взрывчатки нет, света меньше
     targetKg: { rocket: 6.4, uav: 40, cruise: 300, ghadr: 500, ballistic: 700, other: 0, stage: 0 }
   };
@@ -38,6 +45,7 @@
       this.u = {
         uF: { value: Array.from({ length: N }, () => new T.Vector4()) }, // куда смотреть и сила
         uB: { value: new Array(N).fill(0) }, // сияние вокруг самого взрыва: от воздуха не зависит
+        uW: { value: new Array(N).fill(0) }, // больше нуля — белая вспышка в космосе, число — её ширина
         uCol: { value: new T.Vector3(...CFG.color) }, uMax: { value: CFG.maxAmp }, uDip: { value: 0 }, uBloom: { value: new T.Vector2(CFG.bloom, (CFG.bloomDeg * Math.PI) / 180) },
         uShape: { value: new T.Vector2((CFG.coreDeg * Math.PI) / 180, CFG.widePow) },
         uX: { value: new T.Vector3() }, uY: { value: new T.Vector3() }, uZ: { value: new T.Vector3() }
@@ -46,21 +54,22 @@
         uniforms: this.u,
         vertexShader: `uniform vec3 uX, uY, uZ; varying vec3 vR;
           void main() { vR = uZ + uX * position.x + uY * position.y; gl_Position = vec4(position.xy, 0.0, 1.0); }`,
-        fragmentShader: `uniform vec4 uF[${N}]; uniform float uB[${N}]; uniform vec3 uCol; uniform float uMax; uniform vec2 uShape, uBloom; uniform float uDip; varying vec3 vR;
+        fragmentShader: `uniform vec4 uF[${N}]; uniform float uB[${N}], uW[${N}]; uniform vec3 uCol; uniform float uMax; uniform vec2 uShape, uBloom; uniform float uDip; varying vec3 vR;
           void main() {
             vec3 r = normalize(vR);
-            float s = 0.0, b = 0.0;
+            float s = 0.0, b = 0.0, w = 0.0;
             for (int i = 0; i < ${N}; i++) {
               if (uF[i].w <= 0.0 && uB[i] <= 0.0) break;
               float a = 2.0 * asin(clamp(0.5 * distance(r, uF[i].xyz), 0.0, 1.0));
               s += uF[i].w / (1.0 + pow(a / uShape.x, uShape.y));
-              b += (1.0 - exp(-uB[i] * 1.6)) / (1.0 + pow(a / uBloom.y, 2.4));
+              float q = (1.0 - exp(-uB[i] * 1.6)) / (1.0 + pow(a / (uBloom.y * (uW[i] > 0.0 ? uW[i] : 1.0)), 2.4));
+              if (uW[i] > 0.0) w += q; else b += q;
             }
             s *= mix(0.85, 1.12, exp(-max(r.y, 0.0) * 4.0)); // у горизонта дымка гуще
             s *= mix(0.22, 1.0, exp(-max(-(r.y + uDip), 0.0) * 13.0)); // ниже горизонта дымки на пути мало: свет плавно сходит на нет
             s = uMax * (1.0 - exp(-s / uMax));
             float n = (fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) - 0.5) / 255.0; // без ступеней
-            gl_FragColor = vec4(max(mix(uCol, vec3(1.0, 0.62, 0.30), smoothstep(0.30, 0.55, s)) * s + vec3(1.0, 0.62, 0.18) * uBloom.x * min(b, 1.0) + n, 0.0), 1.0);
+            gl_FragColor = vec4(max(mix(uCol, vec3(1.0, 0.62, 0.30), smoothstep(0.30, 0.55, s)) * s + vec3(1.0, 0.62, 0.18) * uBloom.x * min(b, 1.0) + vec3(0.92, 0.95, 1.0) * min(w, 1.0) + n, 0.0), 1.0);
           }`,
         transparent: true, depthWrite: false, depthTest: false, blending: T.CustomBlending, blendSrc: T.OneFactor, blendDst: T.OneFactor
       }));
@@ -75,10 +84,10 @@
       if (fires) e.dayTime._fires = (on, ...a) => { fires.call(e.dayTime, on, ...a); if (on) this.ground(); };
     }
 
-    add(pos, kg) {
+    add(pos, kg, kind, sky = 1, glow = 1) {
       if (this.list.length > 60) this.list.shift();
       const m = Math.max(kg, 0.5) / CFG.refKg;
-      this.list.push({ pos: pos.clone(), k: Math.pow(m, CFG.kgPow), kb: Math.pow(m, CFG.bloomKgPow), dur: Math.min(CFG.durMax, Math.max(0.7, Math.pow(m, CFG.durPow))), age: 0, fresh: true, v: 0, b: 0 });
+      this.list.push({ pos: pos.clone(), k: sky * Math.pow(m, CFG.kgPow), kb: glow * (kind === 'exo' ? 1 : Math.pow(m, CFG.bloomKgPow)), dur: Math.min(CFG.durMax, Math.max(0.7, Math.pow(m, CFG.durPow))), age: 0, fresh: true, v: 0, b: 0, kind });
     }
 
     step(dt) {
@@ -93,6 +102,7 @@
 
     light(f) {
       const t = f.age, r = clamp01(t / CFG.riseSec);
+      if (f.kind === 'exo') return Math.exp(-Math.max(0, t - 0.03) / CFG.exo.tauSec);
       return r * r * (3 - 2 * r) * (t < CFG.holdSec ? 1 : Math.exp(-(t - CFG.holdSec) / (CFG.tauSec * f.dur)));
     }
 
@@ -102,6 +112,7 @@
       if (!F || !this.list.length) return;
       const K = window.KM_TO_UNITS, c = this.e.camera.position, seen = (x, y, z, R) => R / (Math.hypot(x - c.x, y - c.y, z - c.z) + R);
       for (const f of this.list) {
+        if (f.kind === 'exo') continue;
         const R = CFG.groundKm * K * f.k * Math.sqrt(this.light(f)) * this.night;
         if (R < 0.02 * K) continue;
         let b = 0;
@@ -115,9 +126,16 @@
       this.night = night;
       for (const f of this.list) {
         const km = Math.max(0.05, c.position.distanceTo(f.pos) / K), low = Math.max(0, Math.min(c.position.y, f.pos.y) / K);
+        if (f.kind === 'exo') {
+          f.v = 0;
+          f.size = CFG.exo.size * Math.min(1, Math.max(0.3, Math.sqrt((2 * CFG.exo.refKm) / km)));
+          f.b = f.kb * CFG.exo.kb * Math.pow(CFG.exo.refKm / Math.max(km, CFG.exo.refKm / 4), CFG.exo.kmPow) * this.light(f) * night;
+          continue;
+        }
         const a = CFG.amp * Math.pow(CFG.refKm / Math.max(km, 1.5), CFG.kmPow) * this.light(f) * night * (CFG.closeK + (1 - CFG.closeK) * clamp01((km - 0.3) / 1.2));
         f.v = a * f.k * Math.exp(-low / CFG.airKm);
-        f.b = a * f.kb;
+        // удар о землю за горизонтом: самого огня не видно, остаётся зарево
+        f.b = a * f.kb * (f.kind === 'ground' ? CFG.groundBloom * (1 - clamp01((km / (113 * Math.sqrt(Math.max(0, c.position.y / K)) + 4) - 0.8) / 0.4)) : 1);
       }
       if (this.list.length > 1) this.list.sort((a, b) => b.v + b.b - a.v - a.b);
       let n = 0;
@@ -126,6 +144,7 @@
         if (!f || !(f.v + f.b > 0.006)) break;
         const x = f.pos.x - c.position.x, y = f.pos.y - c.position.y, z = f.pos.z - c.position.z, l = Math.hypot(x, y, z) || 1;
         this.u.uB.value[n] = f.b;
+        this.u.uW.value[n] = f.kind === 'exo' ? f.size : 0;
         F[n++].set(x / l, y / l, z / l, f.v);
       }
       for (let i = n; i < N; i++) F[i].w = this.u.uB.value[i] = 0;
@@ -145,11 +164,35 @@
   const night = (e) => (e.dayTime && e._simFxOn() ? e.dayTime.night() : 0);
   const spawn = P._spawnAtmoIntercept;
   P._spawnAtmoIntercept = function (pos, cls, modelType) {
+    const warhead = CFG.targetKg[modelType === undefined ? 'rocket' : modelType] || 0, own = CFG.chargeKg[cls] || 5;
+    const B = this._simFxOn() && window.ATMO_BLAST_CONFIG, share = B && B.share;
+    const cook = warhead > 0 && Math.random() < CFG.cookOff, kg = own + (cook ? warhead : 0);
+    if (B) B.share = cook ? 1 : 0; // размер клуба и вспышки вблизи — по тому же исходу
     spawn.apply(this, arguments);
-    const kg = (CFG.chargeKg[cls] || 5) + CFG.share * (CFG.targetKg[modelType === undefined ? 'rocket' : modelType] || 0);
-    const A = this.atmoActive && this.atmoActive[this.atmoActive.length - 1];
-    if (A && A.fresh && A.origin.equals(pos)) A.seenK = Math.min(CFG.pxMax, Math.pow(kg / CFG.refKg, CFG.pxKgPow));
-    if (night(this) > 0.01) of(this).add(pos, kg);
+    if (B) B.share = share;
+    const A = this.atmoActive && this.atmoActive[this.atmoActive.length - 1], big = cook || own >= 100; // «Хец-2» яркий и сам по себе
+    if (A && A.fresh && A.origin.equals(pos)) {
+      A.seenK = Math.min(CFG.pxMax, Math.pow(kg / CFG.refKg, CFG.pxKgPow));
+      A.fireDur = Math.min(CFG.durMax, Math.max(0.7, Math.cbrt(kg / CFG.refKg)));
+      A.fireK = big ? 1 : CFG.popFire;
+      A.cook = cook;
+    }
+    if (night(this) > 0.01) of(this).add(pos, kg, 'air', big ? 1 : CFG.popSky, big ? 1 : CFG.popGlow);
+  };
+  const exo = P._spawnExoInterceptHalo;
+  P._spawnExoInterceptHalo = function (pos, impulse, sysId, ic, threat) {
+    exo.apply(this, arguments);
+    if (sysId === 'arrow-3' && night(this) > 0.01) of(this).add(pos, 100, 'exo', 1, threat ? 1 : 0.25); // промах: самоликвидация без столкновения почти не светит
+  };
+  const boom = P._spawnExplosionFX;
+  P._spawnExplosionFX = function (pos, colorHex, isMiss, modelType) {
+    boom.apply(this, arguments);
+    const kg = isMiss ? CFG.targetKg[modelType === undefined ? 'rocket' : modelType] : 0;
+    if (kg > 0 && night(this) > 0.01) {
+      const at = pos.clone();
+      at.y = Math.max(at.y, this.showTerrain3D ? this.getTerrainY(pos.x, pos.z) : 0) + 0.003 * Math.cbrt(kg) * window.KM_TO_UNITS; // середина огненного шара
+      of(this).add(at, kg, 'ground', CFG.groundSky);
+    }
   };
   // Издалека размер вспышки на экране зависел только от расстояния: «Град» и крылатая ракета выглядели одинаково
   const drawAtmo = P._drawAtmoIntercepts;
@@ -159,8 +202,17 @@
     if (!(nk > 0.01) || !this.atmoActive) return;
     const c = this.camera, px = this.renderer.domElement.height / (2 * Math.tan((c.fov * Math.PI) / 360));
     for (const A of this.atmoActive) {
+      const d = c.position.distanceTo(A.group.position), dur = A.fireDur || 1;
+      if (A.age < CFG.fireEndSec * dur) { // огонь догорает: пятно сжимается, дым ещё светится изнутри
+        const x = A.age / dur, g = Math.exp(-Math.max(0, x - 0.06) / CFG.fireTauSec) * (1 - clamp01((x / CFG.fireEndSec - 0.7) / 0.3)), far = nk * (A.fireK || 1) * (1 - 0.75 * clamp01((d / window.KM_TO_UNITS - 20) / 120));
+        A.fu.uSize.value *= (0.6 + 0.4 * Math.min(1, g * 1.5)) * (A.fireK < 1 ? 0.7 : 1);
+        A.fu.uK.value = Math.max(A.flash.visible ? A.fu.uK.value : 0, 1.5 * far * Math.pow(g, 0.7));
+        A.flash.visible = A.fu.uK.value > 0.02;
+        A.cu.uGlow.value = Math.max(A.cu.uGlow.value, CFG.fireK * far * g);
+        A.u.uGlow.value = Math.max(A.u.uGlow.value, 0.7 * CFG.fireK * far * g);
+      }
       if (!A.flash.visible || !(A.seenK > 1)) continue;
-      const d = c.position.distanceTo(A.group.position), t = clamp01((d / window.KM_TO_UNITS - 12) / 78), far = t * t * (3 - 2 * t);
+      const t = clamp01((d / window.KM_TO_UNITS - 12) / 78), far = t * t * (3 - 2 * t);
       A.fu.uSize.value = Math.max(A.fu.uSize.value, ((3 + 14 * (1 - far)) * nk * d * A.seenK) / px);
     }
   };

@@ -16,6 +16,7 @@
 | `app.js` | Логика UI, сценарии, статистика |
 | `power4.js`, `staging3d.js`, `solid-plume.js` | Сцена Power 4, ступени, дымные следы |
 | `warhead-fire.js`, `stage-plasma.js`, `entry-glow.js` | Вход в атмосферу: огонь вблизи и свет издалека ночью |
+| `intercept-debris.js` | Раскалённые и горящие обломки после перехвата ночью |
 | `intercept-audio.js`, `plume-audio.js`, `reentry-sound.js` | Звук |
 | `i18n.js` | Перевод RU / EN |
 | `mobile.js`, `mobile.css` | Интерфейс для телефона |

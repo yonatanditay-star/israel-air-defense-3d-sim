@@ -34,7 +34,7 @@
     attribute vec4 iP, iD, iC; // место и сила 0…1; куда летит и длина хвоста; цвет и сила хвоста
     uniform vec2 uPx;          // единиц сцены в пикселе на единице глубины; пикселей экрана на один пиксель высоты 1080
     uniform vec4 uSize;        // ядро (от, до), ореол (от, до)
-    uniform float uBias;
+    uniform float uBias, uFlame; // uFlame — полуширина языка огня у горящих обломков, 0 — хвост толщиной в пиксели
     varying vec2 vQ; varying vec4 vC; varying vec3 vS;
     void main() {
       vC = iC;
@@ -42,6 +42,7 @@
       mv.xyz *= 1.0 - min(0.3, uBias / max(length(mv.xyz), 1e-6)); // на 20 м ближе к камере: сам корпус не вырезает в свете тёмное пятно
       float q = iP.w, px = uPx.x * max(-mv.z, 1e-6);
       float core = mix(uSize.x, uSize.y, q) * uPx.y, halo = mix(uSize.z, uSize.w, q * q) * uPx.y;
+      float vW = 0.0; // толщина хвоста, пикселей
       if (position.z < 0.5) {
         float R = halo + core * 2.5;
         vQ = position.xy * R;
@@ -51,18 +52,19 @@
         vec2 side = vec2(-back.y, back.x);
         float l = length(side);
         side = l > 1e-9 ? side / l : vec2(0.0);
-        float u = position.x * 0.5 + 0.5, w = max(core * 1.5, 1.3);
+        float u = position.x * 0.5 + 0.5, w = max(core * 1.5, max(1.3, min(iD.w * 0.10, uFlame) * (0.35 + 0.65 * sin(2.6 * min(1.0, u + 0.18))) / px));
+        vW = w / uPx.y;
         mv.xyz += back * u;
         mv.xy += side * position.y * w * px;
         vQ = vec2(u, position.y);
       }
-      vS = vec3(core, halo, position.z < 0.5 ? q : q + 2.0);
+      vS = vec3(core, position.z < 0.5 ? halo : vW, position.z < 0.5 ? q : q + 2.0);
       gl_Position = projectionMatrix * mv;
       #include <logdepthbuf_vertex>
     }`;
   const FRAG = `
     #include <logdepthbuf_pars_fragment>
-    uniform float uHalo, uNight;
+    uniform float uHalo, uNight, uFlame, uTime;
     varying vec2 vQ; varying vec4 vC; varying vec3 vS;
     void main() {
       #include <logdepthbuf_fragment>
@@ -75,6 +77,7 @@
       } else {
         float u = vQ.x, v = vQ.y;
         c = vC.rgb * mix(vec3(1.0, 0.90, 0.76), vec3(1.0, 0.56, 0.30), smoothstep(0.0, 0.6, u)) * exp(-v * v * 4.5) * (1.0 - v * v) * exp(-u * 4.2) * (1.0 - u) * vC.a;
+        if (uFlame > 0.0) c *= mix(vec3(1.0), vec3(2.6, 2.9, 2.6) * (1.0 + 1.2 * exp(-u * 9.0)), smoothstep(1.5, 6.0, vS.y)) * smoothstep(0.0, 0.05, u - 0.045 * v * v + 0.012) * 0.85 + 0.35 * sin(u * 11.0 - uTime * 23.0 + vC.g * 90.0) * sin(u * 23.0 - uTime * 37.0 + v * 2.0);
       }
       c *= uNight;
       if (c.r < 0.003) discard;
@@ -82,14 +85,15 @@
     }`;
 
   class EntryGlow {
-    constructor(e) {
+    constructor(e, max = CFG.max) {
+      this.max = max;
       const T = THREE, g = new T.InstancedBufferGeometry(), v = [];
       for (const z of [1, 0]) for (const [x, y] of [[-1, -1], [1, -1], [1, 1], [-1, -1], [1, 1], [-1, 1]]) v.push(x, y, z);
       g.setAttribute('position', new T.Float32BufferAttribute(v, 3));
       this.a = {};
-      for (const n of ['iP', 'iD', 'iC']) g.setAttribute(n, (this.a[n] = new T.InstancedBufferAttribute(new Float32Array(CFG.max * 4), 4).setUsage(T.DynamicDrawUsage)));
+      for (const n of ['iP', 'iD', 'iC']) g.setAttribute(n, (this.a[n] = new T.InstancedBufferAttribute(new Float32Array(max * 4), 4).setUsage(T.DynamicDrawUsage)));
       g.instanceCount = 0;
-      this.u = { uPx: { value: new T.Vector2() }, uSize: { value: new T.Vector4(...CFG.corePx, ...CFG.haloPx) }, uHalo: { value: CFG.haloMax }, uNight: { value: 0 }, uBias: { value: 0.02 * KM() } };
+      this.u = { uPx: { value: new T.Vector2() }, uSize: { value: new T.Vector4(...CFG.corePx, ...CFG.haloPx) }, uHalo: { value: CFG.haloMax }, uNight: { value: 0 }, uBias: { value: 0.02 * KM() }, uFlame: { value: 0 }, uTime: { value: 0 } };
       this.mesh = new T.Mesh(g, new T.ShaderMaterial({ uniforms: this.u, vertexShader: VERT, fragmentShader: FRAG, transparent: true, depthWrite: false, side: T.DoubleSide, blending: T.CustomBlending, blendSrc: T.OneFactor, blendDst: T.OneFactor }));
       this.mesh.frustumCulled = false;
       this.mesh.renderOrder = 22.6; // поверх хвостов и ступеней, под вспышками
@@ -99,7 +103,7 @@
 
     // Сила света (Вт) в точке pos → место на шкале экрана 0…1 и цвет с учётом воздуха на пути
     _add(pos, dir, watts, C, cam, near, gas = 1) { // gas — доля света от газа: хвост есть только у него, раскалённый металл просто рыжая точка
-      if (this.n >= CFG.max || !(watts > 0) || near <= 0.002) return;
+      if (this.n >= this.max || !(watts > 0) || near <= 0.002) return;
       const km = Math.max(0.02, cam.distanceTo(pos) / KM()), h0 = Math.max(0, cam.y / KM()), h1 = Math.max(0, pos.y / KM()), dh = Math.abs(h1 - h0);
       const air = (km / H) * (dh > 0.05 ? (Math.abs(rho(h0) - rho(h1)) * H) / dh : rho(h0)); // сколько вертикальных толщ атмосферы на луче
       const E = (watts / (4 * Math.PI * km * km * 1e6)) * Math.exp(-CFG.extinction * air);
@@ -107,15 +111,19 @@
       if (q < 0.01) return;
       const i = this.n++ * 4, red = 1 - Math.exp(-0.10 * air); // у горизонта свет желтеет, как у заходящей звезды
       const A = this.a;
-      A.iP.array.set([pos.x, pos.y, pos.z, q], i);
-      A.iD.array.set([dir.x, dir.y, dir.z, (C.trailM / 1000) * KM()], i);
-      const M = C.metalColor || C.color, mix = (k) => M[k] + (C.color[k] - M[k]) * gas;
-      A.iC.array.set([mix(0), mix(1) * (1 - 0.22 * red), mix(2) * (1 - 0.50 * red), 0.75 * Math.pow(q, 0.9) * gas], i);
+      const P = A.iP.array, D = A.iD.array, L = A.iC.array;
+      P[i] = pos.x; P[i + 1] = pos.y; P[i + 2] = pos.z; P[i + 3] = q;
+      D[i] = dir.x; D[i + 1] = dir.y; D[i + 2] = dir.z; D[i + 3] = (C.trailM / 1000) * KM();
+      const M = C.metalColor || C.color, F = C.color;
+      L[i] = M[0] + (F[0] - M[0]) * gas;
+      L[i + 1] = (M[1] + (F[1] - M[1]) * gas) * (1 - 0.22 * red);
+      L[i + 2] = (M[2] + (F[2] - M[2]) * gas) * (1 - 0.50 * red);
+      L[i + 3] = 0.75 * Math.pow(q, 0.9) * gas;
     }
 
     update(e, night) {
       this.n = 0;
-      const cam = e.camera, c = cam.position, K = KM(), g = this.mesh.geometry;
+      const c = e.camera.position, K = KM();
       if (night > 0.01) {
         const W = CFG.warhead, S = CFG.stage;
         for (const th of e.threats) {
@@ -136,7 +144,13 @@
           this._add(b.pos, this.v.copy(b.vel).normalize(), w * turn, S, c, ss(S.nearKm[0], S.nearKm[1], c.distanceTo(b.pos) / K), gas / Math.max(gas + S.metalW * Math.pow(b.heat, 4), 1e-9));
         }
       }
-      g.instanceCount = this.n;
+      this._flush(e, night);
+    }
+
+    // Размер пикселя, сила ночи и собранный список — на видеокарту
+    _flush(e, night) {
+      const cam = e.camera;
+      this.mesh.geometry.instanceCount = this.n;
       if (!this.n) return;
       const hpx = e.canvas.height;
       this.u.uPx.value.set((2 * Math.tan((cam.fov * Math.PI) / 360)) / hpx, hpx / 1080);
@@ -144,6 +158,8 @@
       for (const k in this.a) this.a[k].needsUpdate = true;
     }
   }
+
+  window.EntryGlow = EntryGlow; // этим же светом рисуются обломки (intercept-debris.js)
 
   const update = Engine.prototype._update;
   Engine.prototype._update = function (dt) {

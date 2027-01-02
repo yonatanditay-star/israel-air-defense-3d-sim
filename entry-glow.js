@@ -12,7 +12,7 @@
     max: 96,
     // Боевая часть: видимая мощность на высоте refKm при скорости refKmS. Газ светит тем сильнее, чем плотнее воздух и выше скорость
     // 10 кВт: в 1,7 кВт на 30 км это нижняя граница по формуле IDA D-4792 (чистый воздух, 3,7 км/с), с испарением обшивки реальный свет сильнее
-    warhead: { watts: 10000, refKm: 18, refKmS: 3.7, airPow: 1.05, speedPow: 3, /* было 4,5: «Гадр» почти не светил */ capKm: 11, color: [1.0, 0.74, 0.36], trailM: 320, nearKm: [0.2, 1.0], tailPow: 0.35 }, // хвост короткий: на съёмке настоящих перехватов он всего в несколько раз длиннее головы
+    warhead: { watts: 10000, refKm: 18, refKmS: 3.7, airPow: 1.05, speedPow: 3, /* было 4,5: «Гадр» почти не светил */ capKm: 11, color: [1.0, 0.74, 0.36], trailM: 320, nearKm: [0.2, 1.0], tailPow: 0.35, gamma: 0.55 }, // хвост короткий: на съёмке настоящих перехватов он всего в несколько раз длиннее головы
     // Ступень: крупнее и холоднее, поэтому рыжее. Газ — по силе плазмы, металл — по нагреву
     stage: { gasW: 4000, metalW: 1500, color: [1.0, 0.68, 0.38], metalColor: [1.0, 0.42, 0.13], trailM: 1100, nearKm: [0.5, 3.0] },
     mag0: 1e-8,           // Вт/м² видимого света у звезды нулевой величины
@@ -124,7 +124,7 @@
       const km = Math.max(0.02, cam.distanceTo(pos) / KM()), h0 = Math.max(0, cam.y / KM()), h1 = Math.max(0, pos.y / KM()), dh = Math.abs(h1 - h0);
       const air = (km / H) * (dh > 0.05 ? (Math.abs(rho(h0) - rho(h1)) * H) / dh : rho(h0)); // сколько вертикальных толщ атмосферы на луче
       const E = (watts / (4 * Math.PI * km * km * 1e6)) * Math.exp(-CFG.extinction * air);
-      const m = -2.5 * Math.log10(E / CFG.mag0), R = CFG.magRange, q = clamp01((R[0] - m) / (R[0] - R[1])) * near;
+      const m = -2.5 * Math.log10(E / CFG.mag0), R = CFG.magRange, q = Math.pow(clamp01((R[0] - m) / (R[0] - R[1])), C.gamma || 1) * near; // gamma < 1: тусклый свет виден крупнее, как на съёмке телефоном
       if (q < 0.01) return;
       const i = this.n++ * 4, red = 1 - Math.exp(-0.10 * air); // у горизонта свет желтеет, как у заходящей звезды
       const A = this.a;
@@ -176,7 +176,7 @@
         }
       }
       this._flush(e, night);
-      war._flush(e, night);
+      war._flush(e, Math.min(1, night * 4.5)); // на закате огонь боевой части уже хорошо виден
     }
 
     // Размер пикселя, сила ночи и собранный список — на видеокарту

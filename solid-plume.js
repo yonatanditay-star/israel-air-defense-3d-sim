@@ -1604,11 +1604,17 @@
         const ember = !mo && st.K.flameSec && dark > 0.05 && st.on === false && st.el > 1 && st.o.mesh.userData.solidMotors;
         if (ember && ember[0]) mo = st.ember || (st.ember = { m: ember[0], k: 0, len: 0.4 });
         if (ember && mo) mo.k = 0.7 * dark;
-        // «Станнер»: после импульса давление падает за доли секунды, факел укорачивается и гаснет, сопло ещё несколько секунд тлеет
-        if (!mo && st.kind === 'stunner' && st.offM) {
-          const t = st.el - st.offAt, s2 = st.o.stage1Sep && st.o.mesh.userData.stunnerStages.stage2Plume, g = Math.exp(-t / 0.35);
-          const m = s2 ? st.o.mesh.userData.solidMotors.find((x) => x.o.parent === s2) : st.offM;
-          if (m && t >= 0) { mo = st.ember || (st.ember = { m, k: 0, len: 0.4 }); mo.m = m; mo.k = Math.max(st.offK * g, 0.28 * dark * Math.exp(-t / 5)); mo.len = 0.3 + 0.7 * g; }
+        // Перехватчики: после выключения давление падает за доли секунды, факел укорачивается и гаснет, сопло ещё тлеет
+        // («Тамир» — ночью до самого перехвата, у «Пращи» и «Хецов» — несколько секунд)
+        if ((!mo || mo === st.ember) && st.offM && (st.kind === 'stunner' || st.kind === 'tamir' || st.kind === 'arrow2' || st.kind === 'arrow3')) {
+          const ud = st.o.mesh.userData, stages = ud.stunnerStages || ud.arrow2Stages || ud.arrow3Stages;
+          const t = st.el - st.offAt, g = Math.exp(-t / 0.35), s2 = st.o.stage1Sep && stages && stages.stage2Plume;
+          const m = s2 ? ud.solidMotors.find((x) => x.o.parent === s2) : st.offM;
+          if (m && t >= 0) {
+            const tail = st.K.flameSec ? 0.7 * dark : 0.28 * dark * Math.exp(-t / 5);
+            mo = st.ember || (st.ember = { m, k: 0, len: 0.4 });
+            mo.m = m; mo.k = Math.max(st.offK * g, tail); mo.len = 0.3 + 0.7 * g;
+          }
         }
         if (!mo || !st.o.alive || n >= this.maxFlames || mo.k < 0.02) continue;
         const pos = this._where(st);

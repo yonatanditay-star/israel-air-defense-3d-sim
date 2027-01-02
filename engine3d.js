@@ -16582,7 +16582,7 @@ ${LOG_V}${air}${traj}
       const plasmaLenUnits = (isShahab ? 0.72 : 0.48) * (0.22 + 0.78 * intensity) * distSizeScale;
       const smokeLenUnits = (isShahab ? 1.22 : 0.85) * (0.25 + 0.75 * intensity) * distSizeScale;
       // Ночью глаз и камера видят только короткий светящийся след: впятеро короче дневного (по съёмке настоящих перехватов)
-      const nightLen = 1 - 0.8 * (this.dayTime ? this.dayTime.night() : 0);
+      const nightLen = 1 - 0.8 * Math.min(1, (this.dayTime ? this.dayTime.night() : 0) * 4.5); // и на закате
       const dtPlasma = Math.min(maxAvailDt, (plasmaLenUnits * nightLen) / dsPerT);
       const dtSmoke = Math.min(maxAvailDt, (smokeLenUnits * nightLen) / dsPerT);
 

@@ -11,8 +11,10 @@
   const CFG = {
     amp: 0.80,              // прибавка к небу у самого взрыва: 8 кг тротила в 5 км от камеры
     maxAmp: 0.50,           // предел для всех вспышек вместе: залп не превращает экран в стробоскоп
-    refKg: 8, refKm: 5, kgPow: 0.25, kmPow: 0.7,
-    riseSec: 0.05, holdSec: 0.08, tauSec: 0.13, endSec: 0.9,
+    refKg: 8, refKm: 5, kgPow: 0.25, kmPow: 0.7, // небо: сила от массы и расстояния
+    bloomKgPow: 0.35, durPow: 1 / 3, durMax: 1.8, // сияние вокруг взрыва и длительность: большой заряд ярче и гаснет дольше (как корень кубический из массы)
+    pxKgPow: 0.22, pxMax: 2,  // издалека взрыв 165 кг виден крупнее, чем 8 кг
+    riseSec: 0.05, holdSec: 0.08, tauSec: 0.13, endSec: 1.3,
     coreDeg: 14, widePow: 1.7,
     bloom: 0.95, bloomDeg: 1.9, // засветка вокруг самой вспышки, как в глазу и объективе
     closeK: 0.45,           // камера вплотную (кинокадр в замедлении): небо светится слабее, чтобы не закрыть сам взрыв
@@ -35,6 +37,7 @@
       g.setAttribute('position', new T.Float32BufferAttribute([-1, -1, 0, 3, -1, 0, -1, 3, 0], 3));
       this.u = {
         uF: { value: Array.from({ length: N }, () => new T.Vector4()) }, // куда смотреть и сила
+        uB: { value: new Array(N).fill(0) }, // сияние вокруг самого взрыва: от воздуха не зависит
         uCol: { value: new T.Vector3(...CFG.color) }, uMax: { value: CFG.maxAmp }, uDip: { value: 0 }, uBloom: { value: new T.Vector2(CFG.bloom, (CFG.bloomDeg * Math.PI) / 180) },
         uShape: { value: new T.Vector2((CFG.coreDeg * Math.PI) / 180, CFG.widePow) },
         uX: { value: new T.Vector3() }, uY: { value: new T.Vector3() }, uZ: { value: new T.Vector3() }
@@ -43,15 +46,15 @@
         uniforms: this.u,
         vertexShader: `uniform vec3 uX, uY, uZ; varying vec3 vR;
           void main() { vR = uZ + uX * position.x + uY * position.y; gl_Position = vec4(position.xy, 0.0, 1.0); }`,
-        fragmentShader: `uniform vec4 uF[${N}]; uniform vec3 uCol; uniform float uMax; uniform vec2 uShape, uBloom; uniform float uDip; varying vec3 vR;
+        fragmentShader: `uniform vec4 uF[${N}]; uniform float uB[${N}]; uniform vec3 uCol; uniform float uMax; uniform vec2 uShape, uBloom; uniform float uDip; varying vec3 vR;
           void main() {
             vec3 r = normalize(vR);
             float s = 0.0, b = 0.0;
             for (int i = 0; i < ${N}; i++) {
-              if (uF[i].w <= 0.0) break;
+              if (uF[i].w <= 0.0 && uB[i] <= 0.0) break;
               float a = 2.0 * asin(clamp(0.5 * distance(r, uF[i].xyz), 0.0, 1.0));
               s += uF[i].w / (1.0 + pow(a / uShape.x, uShape.y));
-              b += (1.0 - exp(-uF[i].w * 1.6)) / (1.0 + pow(a / uBloom.y, 2.4));
+              b += (1.0 - exp(-uB[i] * 1.6)) / (1.0 + pow(a / uBloom.y, 2.4));
             }
             s *= mix(0.85, 1.12, exp(-max(r.y, 0.0) * 4.0)); // у горизонта дымка гуще
             s *= mix(0.22, 1.0, exp(-max(-(r.y + uDip), 0.0) * 13.0)); // ниже горизонта дымки на пути мало: свет плавно сходит на нет
@@ -74,7 +77,8 @@
 
     add(pos, kg) {
       if (this.list.length > 60) this.list.shift();
-      this.list.push({ pos: pos.clone(), k: Math.pow(Math.max(kg, 0.5) / CFG.refKg, CFG.kgPow), age: 0, fresh: true, v: 0 });
+      const m = Math.max(kg, 0.5) / CFG.refKg;
+      this.list.push({ pos: pos.clone(), k: Math.pow(m, CFG.kgPow), kb: Math.pow(m, CFG.bloomKgPow), dur: Math.min(CFG.durMax, Math.max(0.7, Math.pow(m, CFG.durPow))), age: 0, fresh: true, v: 0, b: 0 });
     }
 
     step(dt) {
@@ -89,7 +93,7 @@
 
     light(f) {
       const t = f.age, r = clamp01(t / CFG.riseSec);
-      return r * r * (3 - 2 * r) * (t < CFG.holdSec ? 1 : Math.exp(-(t - CFG.holdSec) / CFG.tauSec));
+      return r * r * (3 - 2 * r) * (t < CFG.holdSec ? 1 : Math.exp(-(t - CFG.holdSec) / (CFG.tauSec * f.dur)));
     }
 
     // Самая яркая вспышка занимает на земле место самого слабого из четырёх огней
@@ -111,17 +115,20 @@
       this.night = night;
       for (const f of this.list) {
         const km = Math.max(0.05, c.position.distanceTo(f.pos) / K), low = Math.max(0, Math.min(c.position.y, f.pos.y) / K);
-        f.v = CFG.amp * f.k * Math.pow(CFG.refKm / Math.max(km, 1.5), CFG.kmPow) * Math.exp(-low / CFG.airKm) * this.light(f) * night * (CFG.closeK + (1 - CFG.closeK) * clamp01((km - 0.3) / 1.2));
+        const a = CFG.amp * Math.pow(CFG.refKm / Math.max(km, 1.5), CFG.kmPow) * this.light(f) * night * (CFG.closeK + (1 - CFG.closeK) * clamp01((km - 0.3) / 1.2));
+        f.v = a * f.k * Math.exp(-low / CFG.airKm);
+        f.b = a * f.kb;
       }
-      if (this.list.length > 1) this.list.sort((a, b) => b.v - a.v);
+      if (this.list.length > 1) this.list.sort((a, b) => b.v + b.b - a.v - a.b);
       let n = 0;
       for (let i = 0; i < N; i++) {
         const f = this.list[i];
-        if (!f || !(f.v > 0.003)) break;
+        if (!f || !(f.v + f.b > 0.006)) break;
         const x = f.pos.x - c.position.x, y = f.pos.y - c.position.y, z = f.pos.z - c.position.z, l = Math.hypot(x, y, z) || 1;
+        this.u.uB.value[n] = f.b;
         F[n++].set(x / l, y / l, z / l, f.v);
       }
-      for (let i = n; i < N; i++) F[i].w = 0;
+      for (let i = n; i < N; i++) F[i].w = this.u.uB.value[i] = 0;
       this.mesh.visible = n > 0 || this.warm > 0;
       if (this.warm > 0) this.warm--;
       if (!n) return;
@@ -139,7 +146,23 @@
   const spawn = P._spawnAtmoIntercept;
   P._spawnAtmoIntercept = function (pos, cls, modelType) {
     spawn.apply(this, arguments);
-    if (night(this) > 0.01) of(this).add(pos, (CFG.chargeKg[cls] || 5) + CFG.share * (CFG.targetKg[modelType === undefined ? 'rocket' : modelType] || 0));
+    const kg = (CFG.chargeKg[cls] || 5) + CFG.share * (CFG.targetKg[modelType === undefined ? 'rocket' : modelType] || 0);
+    const A = this.atmoActive && this.atmoActive[this.atmoActive.length - 1];
+    if (A && A.fresh && A.origin.equals(pos)) A.seenK = Math.min(CFG.pxMax, Math.pow(kg / CFG.refKg, CFG.pxKgPow));
+    if (night(this) > 0.01) of(this).add(pos, kg);
+  };
+  // Издалека размер вспышки на экране зависел только от расстояния: «Град» и крылатая ракета выглядели одинаково
+  const drawAtmo = P._drawAtmoIntercepts;
+  P._drawAtmoIntercepts = function () {
+    drawAtmo.apply(this, arguments);
+    const nk = night(this);
+    if (!(nk > 0.01) || !this.atmoActive) return;
+    const c = this.camera, px = this.renderer.domElement.height / (2 * Math.tan((c.fov * Math.PI) / 360));
+    for (const A of this.atmoActive) {
+      if (!A.flash.visible || !(A.seenK > 1)) continue;
+      const d = c.position.distanceTo(A.group.position), t = clamp01((d / window.KM_TO_UNITS - 12) / 78), far = t * t * (3 - 2 * t);
+      A.fu.uSize.value = Math.max(A.fu.uSize.value, ((3 + 14 * (1 - far)) * nk * d * A.seenK) / px);
+    }
   };
   const reset = P._resetAtmoIntercepts;
   P._resetAtmoIntercepts = function () {

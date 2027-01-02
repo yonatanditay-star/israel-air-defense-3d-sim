@@ -19,12 +19,12 @@
     exposureSec: 0.07,        // смаз за время, которое глаз или камера «держит» свет
     tailM: [1, 260], flameM: [0, 2, 6], flameHalfM: 0.7, // язык пламени: у искры нет, у куска, у крупного остова; полуширина
     nearKm: [0.04, 1.6], nearK: 0.55, // вблизи кусок — горящая точка с хвостом, а не большой шар света
-    // spark: [штук], Вт света, жизнь (с); burn: то же для горящих кусков, air — нужен ли воздух для огня (керосин и бензин);
+    // spark: [штук], Вт света, жизнь (с); burn: то же для горящих кусков, air — какой доле огня нужен воздух (керосин, бензин — всей; взрывчатка и твёрдое топливо горят и без него);
     // kick — разлёт, м/с; beta — масса на площадь, кг/м²; own — доля обломков перехватчика
     rocket:    { spark: [12, 18], sparkW: [15, 110], sparkSec: [0.4, 1.9], burn: [1, 3], burnW: [30, 160], burnSec: [2, 6], kick: [50, 330], beta: [18, 120], own: 0.5 },
     uav:       { spark: [9, 14], sparkW: [12, 90], sparkSec: [0.4, 1.6], burn: [2, 4], burnW: [50, 260], burnSec: [4, 11], wreck: [1, 2], wreckW: [350, 800], wreckSec: [25, 60], air: 1, kick: [25, 190], beta: [20, 90], own: 0.35 },
     cruise:    { spark: [10, 16], sparkW: [15, 120], sparkSec: [0.4, 1.8], burn: [3, 5], burnW: [60, 320], burnSec: [4, 12], wreck: [1, 2], wreckW: [500, 1100], wreckSec: [20, 50], air: 1, kick: [40, 240], beta: [25, 140], own: 0.35 },
-    ballistic: { spark: [14, 20], sparkW: [25, 200], sparkSec: [0.6, 2.6], burn: [5, 9], burnW: [60, 420], burnSec: [4, 14], kick: [90, 520], beta: [22, 260], own: 0.3 },
+    ballistic: { spark: [14, 20], sparkW: [25, 200], sparkSec: [0.6, 2.6], burn: [5, 9], burnW: [60, 420], burnSec: [2, 7], air: 0.75, kick: [90, 520], beta: [22, 260], own: 0.3 },
     stage:     { spark: [6, 10], sparkW: [12, 80], sparkSec: [0.4, 1.6], burn: [0, 2], burnW: [20, 90], burnSec: [2, 5], kick: [50, 300], beta: [15, 80], own: 0.5 },
     exo:       { spark: [0, 0], burn: [14, 20], burnW: [0, 0], burnSec: [420, 420], kick: [60, 420], beta: [12, 220], own: 0.2, massKg: 60 }, // в пустоте не горит: светится только при входе
     miss:      { spark: [6, 10], sparkW: [12, 80], sparkSec: [0.4, 1.6], burn: [1, 2], burnW: [25, 120], burnSec: [2, 5], kick: [40, 260], beta: [18, 90], own: 1 }
@@ -122,7 +122,7 @@
         else {
           const wob = Math.sin(t * 17 + p.seed) * Math.sin(t * 29 + p.seed * 1.7), turn = Math.sin(t * 5.3 + p.seed);
           w *= (0.8 + 0.28 * wob + 0.14 * turn) * (1 - ss(0.62, 1, x)); // огонь мерцает, кусок кувыркается
-          if (p.air) w *= Math.min(1, Math.exp(-Math.max(0, p.pos.y / K - 8) / CFG.scaleKm)); // выше 8 км пламени не хватает воздуха
+          if (p.air) w *= 1 - p.air * (1 - Math.exp(-Math.max(0, p.pos.y / K - 8) / CFG.scaleKm)); // выше 8 км пламени не хватает воздуха
         }
         const all = w + p.aero;
         if (!(all > 0.02)) continue;

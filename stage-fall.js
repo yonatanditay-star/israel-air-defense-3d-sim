@@ -203,6 +203,11 @@
       float lit = 0.35 + 0.65 * max(dot(normalize(normal), uFlow), 0.0);
       totalEmissiveRadiance += diffuseColor.rgb * vec3(1.0, 0.62, 0.34) * uHeat * 1.3 * lit;
     }
+    float sNight = 1.0 - smoothstep(-0.14, 0.06, uSunY);
+    if (uHeat > 0.01 && sNight > 0.0) { // в темноте видно, что сам металл раскалён: тёмно-красный, с наветренной стороны оранжевый
+      float hot = uHeat * (0.45 + 0.75 * max(dot(normalize(normal), uFlow), 0.0)) * (0.75 + 0.5 * sN);
+      totalEmissiveRadiance += mix(vec3(0.55, 0.06, 0.01), vec3(1.0, 0.40, 0.10), smoothstep(0.1, 0.75, hot)) * smoothstep(0.04, 0.70, hot) * 0.85 * sNight;
+    }
     float sFill = (0.12 + 0.06 * uPlain) * sAge; // рассеянный свет неба в тени
     totalEmissiveRadiance += diffuseColor.rgb * sFill * smoothstep(-0.12, 0.2, uSunY);
     if (uEmber > 0.004) { // тление на кромках обломка
@@ -228,7 +233,7 @@
         .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\n' + BURN_EMIT);
     };
     if (u.uPaint) mat.defines = Object.assign(mat.defines || {}, { STAGE_WRECK: 1 });
-    mat.customProgramCacheKey = () => (u.uPaint ? 'stage-wreck-4' : 'stage-burn-6');
+    mat.customProgramCacheKey = () => (u.uPaint ? 'stage-wreck-5' : 'stage-burn-7');
     mat.needsUpdate = true;
   }
   const SUN = { value: 1 }; // высота Солнца, общая для всех кусков

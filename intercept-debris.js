@@ -18,13 +18,14 @@
     hotColor: [1.0, 0.80, 0.52], coolColor: [1.0, 0.36, 0.10], airColor: [1.0, 0.86, 0.64],
     exposureSec: 0.07,        // смаз за время, которое глаз или камера «держит» свет
     tailM: [1, 260], flameM: [0, 2, 6], flameHalfM: 0.7, // язык пламени: у искры нет, у куска, у крупного остова; полуширина
+    corePx: [0.7, 1.7], haloPx: [3, 22], halo: 0.42, // пятно света на экране: кусок в килограммы не может выглядеть как боевая часть (у неё 2,9 и 62)
     nearKm: [0.04, 1.6], nearK: 0.55, // вблизи кусок — горящая точка с хвостом, а не большой шар света
     // spark: [штук], Вт света, жизнь (с); burn: то же для горящих кусков, air — какой доле огня нужен воздух (керосин, бензин — всей; взрывчатка и твёрдое топливо горят и без него);
     // kick — разлёт, м/с; beta — масса на площадь, кг/м²; own — доля обломков перехватчика
-    rocket:    { spark: [12, 18], sparkW: [15, 110], sparkSec: [0.4, 1.9], burn: [1, 3], burnW: [30, 160], burnSec: [2, 6], kick: [50, 330], beta: [18, 120], own: 0.5 },
-    uav:       { spark: [9, 14], sparkW: [12, 90], sparkSec: [0.4, 1.6], burn: [2, 4], burnW: [50, 260], burnSec: [4, 11], wreck: [1, 2], wreckW: [350, 800], wreckSec: [25, 60], air: 1, kick: [25, 190], beta: [20, 90], own: 0.35 },
-    cruise:    { spark: [10, 16], sparkW: [15, 120], sparkSec: [0.4, 1.8], burn: [3, 5], burnW: [60, 320], burnSec: [4, 12], wreck: [1, 2], wreckW: [500, 1100], wreckSec: [20, 50], air: 1, kick: [40, 240], beta: [25, 140], own: 0.35 },
-    ballistic: { spark: [14, 20], sparkW: [25, 200], sparkSec: [0.6, 2.6], burn: [5, 9], burnW: [60, 420], burnSec: [2, 7], air: 0.75, kick: [90, 520], beta: [22, 260], own: 0.3 },
+    rocket:    { spark: [12, 18], sparkW: [15, 110], sparkSec: [0.4, 1.9], burn: [1, 3], burnW: [30, 160], burnSec: [1.2, 3.5], kick: [50, 330], beta: [18, 120], own: 0.5 },
+    uav:       { spark: [9, 14], sparkW: [12, 90], sparkSec: [0.4, 1.6], burn: [2, 4], burnW: [50, 260], burnSec: [2, 6], wreck: [1, 1], wreckW: [250, 600], wreckSec: [12, 30], air: 1, kick: [25, 190], beta: [20, 90], own: 0.35 },
+    cruise:    { spark: [10, 16], sparkW: [15, 120], sparkSec: [0.4, 1.8], burn: [3, 5], burnW: [60, 320], burnSec: [2, 6], wreck: [1, 1], wreckW: [350, 800], wreckSec: [10, 26], air: 1, kick: [40, 240], beta: [25, 140], own: 0.35 },
+    ballistic: { spark: [14, 20], sparkW: [25, 200], sparkSec: [0.6, 2.6], burn: [5, 9], burnW: [60, 420], burnSec: [1.5, 4.5], air: 0.75, kick: [90, 520], beta: [22, 260], own: 0.3 },
     stage:     { spark: [6, 10], sparkW: [12, 80], sparkSec: [0.4, 1.6], burn: [0, 2], burnW: [20, 90], burnSec: [2, 5], kick: [50, 300], beta: [15, 80], own: 0.5 },
     exo:       { spark: [0, 0], burn: [14, 20], burnW: [0, 0], burnSec: [420, 420], kick: [60, 420], beta: [12, 220], own: 0.2, massKg: 60 }, // в пустоте не горит: светится только при входе
     miss:      { spark: [6, 10], sparkW: [12, 80], sparkSec: [0.4, 1.6], burn: [1, 2], burnW: [25, 120], burnSec: [2, 5], kick: [40, 260], beta: [18, 90], own: 1 }
@@ -42,6 +43,8 @@
       this.max = e.touchUi ? CFG.maxMobile : CFG.max;
       this.glow = new Glow(e, this.max);
       this.glow.mesh.name = 'intercept-debris';
+      this.glow.u.uSize.value.set(...CFG.corePx, ...CFG.haloPx);
+      this.glow.u.uHalo.value = CFG.halo;
       this.glow.u.uFlame.value = (CFG.flameHalfM / 1000) * window.KM_TO_UNITS;
       this.time = 0;
       this.list = [];

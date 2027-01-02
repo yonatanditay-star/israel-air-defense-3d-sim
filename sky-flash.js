@@ -29,6 +29,7 @@
     // Взрывается ли заряд самой цели. Да — большая оранжевая вспышка на полнеба. Нет — только короткий хлопок перехватчика:
     // осколочная часть светит миллисекунды, неба почти не зажигает. Доля подобрана так, чтобы средний взрыв остался прежним
     cookOff: 0.5, popSky: 0.22, popGlow: 0.45, popFire: 0.35,
+    slingFire: 0.7, slingDur: 1.25, // «Праща»: удар корпусом на огромной скорости раскаляет обломки, свет гаснет не сразу
     chargeKg: { 'iron-dome': 5, 'davids-sling': 15, 'arrow-2': 150 }, // «Праща» бьёт корпусом: взрывчатки нет, света меньше
     targetKg: { rocket: 6.4, uav: 40, cruise: 300, ghadr: 500, ballistic: 700, other: 0, stage: 0 }
   };
@@ -174,7 +175,8 @@
     if (A && A.fresh && A.origin.equals(pos)) {
       A.seenK = Math.min(CFG.pxMax, Math.pow(kg / CFG.refKg, CFG.pxKgPow));
       A.fireDur = Math.min(CFG.durMax, Math.max(0.7, Math.cbrt(kg / CFG.refKg)));
-      A.fireK = big ? 1 : CFG.popFire;
+      A.fireK = big ? 1 : cls === 'davids-sling' ? CFG.slingFire : CFG.popFire;
+      if (cls === 'davids-sling') A.fireDur = Math.max(A.fireDur, CFG.slingDur);
       A.cook = cook;
     }
     if (night(this) > 0.01) of(this).add(pos, kg, 'air', big ? 1 : CFG.popSky, big ? 1 : CFG.popGlow);

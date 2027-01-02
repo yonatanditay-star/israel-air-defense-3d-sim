@@ -1331,6 +1331,7 @@
       const el = o.elapsedSim || 0;
       const motor = this._motor(st);
       st.motor = o.alive ? motor : null;
+      if (motor) { st.offM = motor.m; st.offK = motor.k; st.offAt = o.elapsedSim || 0; }
       const d = this._heading(st, pos);
       const hit = !o.alive && !!o.burst;
       const tail = hit ? 0 : K.tail * (o.mesh ? o.mesh.scale.x : 0.0002);
@@ -1603,6 +1604,12 @@
         const ember = !mo && st.K.flameSec && dark > 0.05 && st.on === false && st.el > 1 && st.o.mesh.userData.solidMotors;
         if (ember && ember[0]) mo = st.ember || (st.ember = { m: ember[0], k: 0, len: 0.4 });
         if (ember && mo) mo.k = 0.7 * dark;
+        // «Станнер»: после импульса давление падает за доли секунды, факел укорачивается и гаснет, сопло ещё несколько секунд тлеет
+        if (!mo && st.kind === 'stunner' && st.offM) {
+          const t = st.el - st.offAt, s2 = st.o.stage1Sep && st.o.mesh.userData.stunnerStages.stage2Plume, g = Math.exp(-t / 0.35);
+          const m = s2 ? st.o.mesh.userData.solidMotors.find((x) => x.o.parent === s2) : st.offM;
+          if (m && t >= 0) { mo = st.ember || (st.ember = { m, k: 0, len: 0.4 }); mo.m = m; mo.k = Math.max(st.offK * g, 0.28 * dark * Math.exp(-t / 5)); mo.len = 0.3 + 0.7 * g; }
+        }
         if (!mo || !st.o.alive || n >= this.maxFlames || mo.k < 0.02) continue;
         const pos = this._where(st);
         if (cam.position.distanceTo(pos) > 170) continue;

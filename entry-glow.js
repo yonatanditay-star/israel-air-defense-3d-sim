@@ -141,7 +141,11 @@
     update(e, night) {
       const war = this.war || (this.war = new EntryGlow(e, 40)); // боевые части: капля с длинным хвостом
       war.u.uComet.value = CFG.stretch;
-      war.mesh.renderOrder = 24.5; // поверх газа у корпуса: иначе сам корпус вырезал бы в голове тёмное пятно
+      if (!war.top) { // группа после огня у корпуса (у него своя группа с порядком 21): иначе корпус вырезал бы в голове тёмное пятно
+        e.scene.add((war.top = new THREE.Group()));
+        war.top.renderOrder = 21.5;
+        war.top.add(war.mesh);
+      }
       war.n = 0;
       this.n = 0;
       const c = e.camera.position, K = KM();

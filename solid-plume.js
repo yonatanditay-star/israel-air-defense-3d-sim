@@ -667,6 +667,8 @@
             dim = mix(1.0, 0.8, step(r, w)) * (1.0 - 0.75 * smoothstep(60.0, 160.0, dist));
             vec3 X = vec3(viewMatrix[0][0], viewMatrix[1][0], viewMatrix[2][0]);
             vec3 Y = vec3(viewMatrix[0][1], viewMatrix[1][1], viewMatrix[2][1]);
+            // Вблизи (пятно крупнее нескольких пикселей) свет вытянут вдоль струи; y, z — куда она идёт на экране
+            vN = vec3(smoothstep(4.0, 22.0, r * px), dot(iB.xyz, X), dot(iB.xyz, Y));
             w *= mix(1.0, 16.0, nk);
             p = iA.xyz + iB.xyz * spot * 0.7 + (X * position.x + Y * position.y) * w + to * r;
           }
@@ -694,6 +696,12 @@
               float ko = pow(max(1.0 - d * 11.0, 0.0), 1.1), ha = 0.62 * exp(-d * 9.0) + 0.14 * pow(1.0 - d, 2.0);
               ha *= smoothstep(1.0, 0.6, d);
               float an = min(1.0, ko * 1.9 + ha);
+              // Вблизи вместо ровного диска: небольшое ядро у среза сопла и ореол, который плавно сходит на нет
+              float fs = length(vN.yz), al = fs > 1e-3 ? dot(vQ.xy, vN.yz) / fs : 0.0, ac = sqrt(max(d * d - al * al, 0.0));
+              float rr = 24.0 * length(vec2(ac, (al - 0.03 * fs) / (1.0 + 1.3 * fs)));
+              float cn = exp(-rr * rr / 0.55), hn = (0.40 / (1.0 + rr * rr / 2.6) + 0.13 * exp(-d * 4.5)) * pow(1.0 - d, 2.0);
+              an = mix(an, min(1.0, 0.95 * cn + hn), vN.x);
+              ko = mix(ko, cn * 0.8 + 0.10 * hn, vN.x);
               c = mix(c, mix(vec3(1.0, 0.50, 0.16), vec3(1.0, 0.95, 0.82), clamp(ko * 1.6 + 0.3 * exp(-d * 9.0), 0.0, 1.0)), vF.w);
               a = mix(a, an, vF.w);
             }
